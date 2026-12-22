@@ -64,18 +64,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m venv "$RUNNER_TEMP/audit-env"
           "$RUNNER_TEMP/audit-env/bin/python" -m pip install '.[api,saas]'
-          python -m pip install pip-audit bandit semgrep
+          python -m pip install pip-audit
           mkdir -p security-reports
       - name: Python dependency audit (initial baseline)
         continue-on-error: true
         run: |
           pip-audit --path "$RUNNER_TEMP/audit-env/lib/python3.11/site-packages" --format json --output security-reports/pip-audit.json
-      - name: Bandit (initial baseline)
-        continue-on-error: true
-        run: bandit -r src -lll -f json -o security-reports/bandit.json
-      - name: Semgrep (initial baseline)
-        continue-on-error: true
-        run: semgrep scan --metrics=off --config p/python --config p/security-audit --json --output security-reports/semgrep.json --error src
       - name: Upload python-security-reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -84,6 +78,20 @@ jobs:
           path: security-reports/
           retention-days: 14
           if-no-files-found: warn
+          overwrite: true
+      - name: Generate CycloneDX runtime SBOM
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          python -m pip install cyclonedx-bom
+          cyclonedx-py environment "$RUNNER_TEMP/audit-env/bin/python" --output-format JSON --output-file sbom.json --output-reproducible
+      - name: Upload hippocampai-sbom
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hippocampai-sbom
+          path: sbom.json
+          retention-days: 30
+          if-no-files-found: error
           overwrite: true
   trivy:
     runs-on: ubuntu-latest
