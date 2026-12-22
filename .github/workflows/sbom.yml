@@ -1,0 +1,39 @@
+name: SBOM
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 8 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sbom:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Generate CycloneDX runtime SBOM
+        run: |
+          python -m venv "$RUNNER_TEMP/sbom-env"
+          "$RUNNER_TEMP/sbom-env/bin/python" -m pip install '.[api,saas]'
+          python -m pip install cyclonedx-bom
+          cyclonedx-py environment "$RUNNER_TEMP/sbom-env/bin/python" --output-format JSON --output-file sbom.json --output-reproducible
+      - name: Upload hippocampai-sbom
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hippocampai-sbom
+          path: sbom.json
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
