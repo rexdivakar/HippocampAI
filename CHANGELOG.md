@@ -12,9 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **MCP server**: `hippocampai-mcp` (`pip install "hippocampai[mcp]"`) exposes `remember`, `recall`, `get_memories`, `update_memory` and `delete_memory` to local MCP hosts such as Claude Code and Cursor over stdio. Each server process serves one user, set with `--user-id` or `HIPPOCAMPAI_USER_ID`. See [docs/MCP_SERVER.md](docs/MCP_SERVER.md), which `docs/INTEGRATIONS.md` already linked to.
 - `MemoryClient.get_memory()`, `get_memories()`, `update_memory()` and `delete_memory()` accept `raise_on_error=True` to raise storage errors instead of reporting them as a missing memory, an empty list or `False`. The default behaviour is unchanged.
 - `MemoryClient.update_memory()` accepts `confidence`.
+- `MemoryClient.write_lock(user_id)` keeps other writers, on any machine sharing the Qdrant server, from adding memories for a user.
+
+### Changed
+
+- Requires `qdrant-client>=1.16`, for conditional upserts.
+- `remember()` and the REST API's memory service check for duplicates and insert under a per-user lock, stored in a new `<facts collection>_locks` collection in Qdrant. A Qdrant API key restricted to certain collections needs access to it.
 
 ### Fixed
 
+- **Simultaneous writers could store the same memory twice**, because each checked for duplicates before the other had inserted.
 - **`remember()` could lose a memory**: a smart merge deleted the existing memory before storing the merged one. Merges now overwrite the existing record in place.
 - **`remember()` hid failed writes**: when updating a similar memory failed, it still returned as if it had worked. It now raises.
 - **`remember()` returned an id that was never stored** when it skipped a duplicate. It now returns the existing memory.

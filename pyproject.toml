@@ -37,7 +37,7 @@ dependencies = [
     "python-dotenv>=1.0,<2.0",
     "httpx>=0.25,<1.0",
     "cachetools>=5.3,<6.0",
-    "qdrant-client>=1.7,<2.0",
+    "qdrant-client>=1.16,<2.0",
     "rank-bm25>=0.2,<1.0",
     "sentence-transformers>=2.2,<3.0",
     "tenacity>=8.2,<9.0",
@@ -111,13 +111,11 @@ groq = [
     "groq>=0.4,<1.0",
 ]
 mcp = [
-    "filelock>=3.12,<4.0",
     "mcp>=2.0,<3.0",
 ]
 dev = [
     "black>=24.4,<26.0",
     "bandit[toml]>=1.7,<2.0",
-    "filelock>=3.12,<4.0",
     "liccheck>=0.7,<1.0",
     "mcp>=2.0,<3.0",
     "mypy>=1.8,<2.0",

@@ -16,37 +16,33 @@ Example:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import logging
 import os
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Annotated, Any, Callable, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 try:
-    from filelock import FileLock, Timeout
     from mcp.server.mcpserver import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
     from mcp.types import ToolAnnotations
 except ImportError as exc:  # pragma: no cover
     raise ImportError(
-        "The HippocampAI MCP server requires extra packages. Install them with: "
+        "The HippocampAI MCP server requires the 'mcp' package (2.x). Install it with: "
         'pip install "hippocampai[mcp]"'
     ) from exc
 
 from hippocampai.models.memory import Memory, MemoryType
+from hippocampai.vector.write_lock import WriteLockError
 
 logger = logging.getLogger(__name__)
 
 ENV_USER_ID = "HIPPOCAMPAI_USER_ID"
-DEFAULT_LOCK_DIR = Path("~/.hippocampai/locks")
-LOCK_TIMEOUT_SECONDS = 60.0
 
 INSTRUCTIONS = (
     "Long-term memory for the current user. Call `recall` before answering when past "
@@ -116,7 +112,6 @@ def _default_client_factory() -> Any:
 def build_server(
     user_id: str,
     client_factory: Callable[[], Any] = _default_client_factory,
-    lock_dir: Optional[Path] = None,
 ) -> MCPServer[Any]:
     """Build an MCP server whose tools act on ``user_id``'s memories only.
 
@@ -125,8 +120,6 @@ def build_server(
         client_factory: Creates the ``MemoryClient``. Called once, on the first tool
             call, because loading the embedding models can take longer than a host is
             willing to wait for the MCP handshake.
-        lock_dir: Where to keep the lock file that serializes writes for ``user_id``
-            between server processes on this machine. Defaults to ``DEFAULT_LOCK_DIR``.
     """
     if not user_id.strip():
         raise ValueError("user_id must not be empty")
@@ -134,14 +127,6 @@ def build_server(
     # The SDK runs these synchronous tools in worker threads. MemoryClient is not
     # documented as thread-safe, so the lock lets one call through at a time.
     lock = threading.Lock()
-    # Each MCP host starts its own server process. This lock makes remember()'s check for
-    # similar memories and its insert one step for all of them.
-    lock_name = hashlib.sha256(user_id.encode()).hexdigest()
-    write_lock = FileLock(
-        (lock_dir or DEFAULT_LOCK_DIR).expanduser() / f"{lock_name}.lock",
-        timeout=LOCK_TIMEOUT_SECONDS,
-        thread_local=False,
-    )
     cached_client: Any = None
 
     def get_client() -> Any:
@@ -159,21 +144,19 @@ def build_server(
         return cached_client
 
     @contextmanager
-    def engine(write: bool = False) -> Iterator[Any]:
+    def engine() -> Iterator[Any]:
         """Yield the client for one operation, reporting engine failures as tool errors."""
         with lock:
             client = get_client()
             try:
-                if not write:
-                    yield client
-                    return
-                Path(write_lock.lock_file).parent.mkdir(parents=True, exist_ok=True)
-                with write_lock:
-                    yield client
+                yield client
             except ToolError:
                 raise
-            except Timeout as exc:
-                raise ToolError("Another HippocampAI server is busy; try again.") from exc
+            except WriteLockError as exc:
+                raise ToolError(
+                    "Nothing was changed, because another program is writing to this user's "
+                    "memories. Try again."
+                ) from exc
             except Exception as exc:
                 logger.exception("HippocampAI operation failed")
                 raise ToolError(
@@ -221,7 +204,7 @@ def build_server(
         """
         if not text.strip():
             raise ToolError("text must not be blank.")
-        with engine(write=True) as client:
+        with engine() as client:
             started_at = datetime.now(timezone.utc)
             memory = client.remember(
                 text=text,
@@ -293,7 +276,7 @@ def build_server(
             raise ToolError("Nothing to update: pass text, importance or tags.")
         if text is not None and not text.strip():
             raise ToolError("text must not be blank.")
-        with engine(write=True) as client:
+        with engine() as client, client.write_lock(user_id):
             require_owned(client, memory_id)
             memory = client.update_memory(
                 memory_id=memory_id,
@@ -313,7 +296,7 @@ def build_server(
     )
     def delete_memory(memory_id: MemoryId) -> DeleteResult:
         """Permanently delete one memory. This cannot be undone."""
-        with engine(write=True) as client:
+        with engine() as client, client.write_lock(user_id):
             require_owned(client, memory_id)
             deleted = client.delete_memory(memory_id, user_id=user_id, raise_on_error=True)
         if not deleted:

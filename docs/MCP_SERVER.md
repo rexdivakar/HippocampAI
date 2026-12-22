@@ -81,10 +81,12 @@ several users over a network would need authentication first.
 
 ## Several hosts at once
 
-Each host starts its own server process. Processes on the same machine take turns writing
-for the same user, using a lock file in `~/.hippocampai/locks`, so two hosts remembering
-the same thing do not create duplicates. The lock does not cover other machines, or other
-HippocampAI clients such as the REST API, that share the same Qdrant.
+Each host starts its own server process. They take turns writing for the same user, so two
+hosts remembering the same thing do not create duplicates. This also covers other machines
+and the REST API, as long as they share the same Qdrant and run this version or later.
+
+The lock is kept in Qdrant, in a collection named after the facts collection with `_locks`
+added. If a writer crashes while holding it, the next one takes over after 30 seconds.
 
 ## Troubleshooting
 

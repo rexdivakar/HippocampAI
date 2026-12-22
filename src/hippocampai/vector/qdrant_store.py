@@ -25,6 +25,7 @@ from qdrant_client.models import (
 )
 
 from hippocampai.utils.retry import get_qdrant_retry_decorator
+from hippocampai.vector.write_lock import WriteLock
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,8 @@ class QdrantStore:
         self.hnsw_m = hnsw_m
         self.ef_construction = ef_construction
         self.ef_search = ef_search
+        self.collection_locks = f"{collection_facts}_locks"
+        self._locks_ready = False
 
         logger.info(f"Connected to Qdrant at {resolved_url}")
         self._ensure_collections()
@@ -575,6 +578,22 @@ class QdrantStore:
         except Exception as e:
             logger.error(f"Failed to update point {id}: {e}")
             return False
+
+    def write_lock(self, user_id: str) -> WriteLock:
+        """Lock one user's memories against other writers on any machine.
+
+        Use it as a context manager around a duplicate check and the insert that depends
+        on it.
+        """
+        if not self._locks_ready:
+            try:
+                self.client.create_collection(self.collection_locks, vectors_config={})
+            except Exception:
+                # Usually it exists already, or another writer is creating it right now
+                if not self.client.collection_exists(self.collection_locks):
+                    raise
+            self._locks_ready = True
+        return WriteLock(self.client, self.collection_locks, user_id)
 
     def create_snapshot(self, collection_name: str) -> str:
         """Create collection snapshot."""

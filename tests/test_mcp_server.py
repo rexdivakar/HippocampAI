@@ -1,9 +1,7 @@
 """Tests for the MCP server. They use a fake client, so no Qdrant or models are needed."""
 
 import asyncio
-import subprocess
-import sys
-import textwrap
+from contextlib import contextmanager
 from datetime import timedelta
 from uuid import uuid4
 
@@ -15,6 +13,7 @@ from mcp.client import Client  # noqa: E402
 
 from hippocampai.mcp_server import ENV_USER_ID, build_server, main  # noqa: E402
 from hippocampai.models.memory import Memory, MemoryType, RetrievalResult  # noqa: E402
+from hippocampai.vector.write_lock import WriteLockError  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -28,6 +27,9 @@ class FakeClient:
         self.reminders = []
         self.vanish = False
         self.outage = False
+        self.busy = False
+        self.locked = False
+        self.locked_users = []
 
     def add(self, text, user_id="alice", **kwargs):
         memory = Memory(text=text, user_id=user_id, type=kwargs.pop("type", "fact"), **kwargs)
@@ -38,6 +40,15 @@ class FakeClient:
         assert raise_on_error, "the server must be able to tell errors from missing memories"
         if self.outage:
             raise ConnectionError("secret-host refused")
+
+    @contextmanager
+    def write_lock(self, user_id):
+        if self.busy:
+            raise WriteLockError("busy")
+        self.locked = True
+        yield
+        self.locked = False
+        self.locked_users.append(user_id)
 
     def remember(self, text, user_id, type, importance, tags, ttl_days):
         self.check()
@@ -65,6 +76,7 @@ class FakeClient:
         ][:limit]
 
     def update_memory(self, memory_id, text, importance, tags, raise_on_error=False):
+        assert self.locked
         self.check(raise_on_error)
         if self.vanish:
             return None
@@ -74,17 +86,12 @@ class FakeClient:
         return self.store[memory_id]
 
     def delete_memory(self, memory_id, user_id, raise_on_error=False):
+        assert self.locked
         self.check(raise_on_error)
         if self.vanish:
             return False
         del self.store[memory_id]
         return True
-
-
-@pytest.fixture(autouse=True)
-def lock_dir(monkeypatch, tmp_path):
-    monkeypatch.setattr("hippocampai.mcp_server.DEFAULT_LOCK_DIR", tmp_path / "locks")
-    return tmp_path / "locks"
 
 
 @pytest.fixture
@@ -257,41 +264,20 @@ def test_storage_outage_is_not_reported_as_a_missing_memory(fake, tool, argument
     assert "secret-host" not in message
 
 
-def test_writes_wait_for_other_server_processes(tmp_path, lock_dir):
-    """Two processes check for a duplicate, then insert. Only one may insert."""
-    script = textwrap.dedent(
-        """
-        import asyncio, sys, time
-        from pathlib import Path
-        from mcp.client import Client
-        from hippocampai.mcp_server import build_server
-        from hippocampai.models.memory import Memory
+def test_update_and_delete_hold_the_write_lock(fake):
+    """remember() takes the lock in the engine, so only these two need it here."""
+    memory = fake.add("Likes tea")
+    call(fake, "update_memory", memory_id=memory.id, text="Likes coffee")
+    assert fake.locked_users == ["alice"]
+    call(fake, "delete_memory", memory_id=memory.id)
+    assert fake.locked_users == ["alice", "alice"]
 
-        store, locks, me = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 
-        class SlowClient:
-            def remember(self, text, user_id, **kwargs):
-                is_duplicate = any(store.glob("row-*"))
-                time.sleep(0.5)
-                if not is_duplicate:
-                    (store / f"row-{me}").touch()
-                return Memory(text=text, user_id=user_id, type="fact")
-
-        async def run():
-            async with Client(build_server("alice", SlowClient, lock_dir=locks)) as client:
-                (store / f"ready-{me}").touch()
-                while len(list(store.glob("ready-*"))) < 2:
-                    time.sleep(0.01)
-                result = await client.call_tool("remember", {"text": "Likes tea"})
-                assert not result.is_error, result
-
-        asyncio.run(run())
-        """
-    )
-    command = [sys.executable, "-c", script, str(tmp_path), str(lock_dir)]
-    processes = [subprocess.Popen([*command, name]) for name in ("a", "b")]
-    assert [process.wait(timeout=50) for process in processes] == [0, 0]
-    assert len(list(tmp_path.glob("row-*"))) == 1
+def test_a_busy_store_is_reported_as_unchanged(fake):
+    memory = fake.add("Likes tea")
+    fake.busy = True
+    assert "Nothing was changed" in error_text(call(fake, "delete_memory", memory_id=memory.id))
+    assert memory.id in fake.store
 
 
 @pytest.mark.parametrize(

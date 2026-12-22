@@ -1,0 +1,204 @@
+"""Mutual exclusion between all processes that share a Qdrant server.
+
+``remember()`` looks for similar memories and then inserts. Two writers doing that at the
+same time can both find nothing and both insert. The lock here makes the two steps one,
+for writers on any machine, using nothing but the Qdrant server they already share.
+
+Each lock is a point without vectors. Qdrant applies the updates to a point one after the
+other and evaluates an update's filter as part of applying it, so "set the holder where
+the holder is still X" succeeds for exactly one of several competing writers.
+
+A holder keeps changing the point while it works. If the point stops changing for
+``LEASE_SECONDS``, the holder has crashed and a waiting writer takes over. Waiting writers
+measure that on their own clock, so clocks do not need to agree between machines.
+"""
+
+import asyncio
+import logging
+import random
+import threading
+import time
+from typing import Any, Optional
+from uuid import NAMESPACE_URL, uuid4, uuid5
+
+from qdrant_client import QdrantClient
+from qdrant_client.models import (
+    FieldCondition,
+    Filter,
+    HasIdCondition,
+    MatchValue,
+    PointStruct,
+    ReadConsistencyType,
+    WriteOrdering,
+)
+
+logger = logging.getLogger(__name__)
+
+LEASE_SECONDS = 30.0
+HEARTBEAT_SECONDS = 5.0
+ACQUIRE_TIMEOUT_SECONDS = 90.0
+POLL_SECONDS = 0.05
+
+# Older servers ignore update_filter, which makes creating a lock point racy
+INSERT_ONLY_VERSION = (1, 16)
+OLD_SERVER_SETTLE_SECONDS = 1.0
+
+FREE = ""
+
+
+class WriteLockError(RuntimeError):
+    """The write lock could not be acquired, or was lost."""
+
+
+class WriteLock:
+    """A lock on ``key``, held inside a ``with`` or ``async with`` block.
+
+    Use an instance once. It is not reentrant.
+    """
+
+    def __init__(self, client: QdrantClient, collection_name: str, key: str) -> None:
+        self._client = client
+        self._collection = collection_name
+        self._point_id = str(uuid5(NAMESPACE_URL, f"hippocampai:write-lock:{key}"))
+        self._token = uuid4().hex
+        self._released = threading.Event()
+        self._heartbeat: Optional[threading.Thread] = None
+
+    def __enter__(self) -> "WriteLock":
+        self._start_waiting()
+        while (delay := self._try_acquire()) is not None:
+            time.sleep(delay)
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.release()
+
+    async def __aenter__(self) -> "WriteLock":
+        # Sleeping is the only await, so a cancelled task cannot leave the lock held
+        self._start_waiting()
+        while (delay := self._try_acquire()) is not None:
+            await asyncio.sleep(delay)
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        self.release()
+
+    def _start_waiting(self) -> None:
+        self._deadline = time.monotonic() + ACQUIRE_TIMEOUT_SECONDS
+        self._seen: Optional[dict[str, Any]] = None
+        self._seen_at = 0.0
+
+    def _try_acquire(self) -> Optional[float]:
+        """Try once to take the lock.
+
+        Returns:
+            None if the lock was taken, otherwise how many seconds to wait before trying again
+        """
+        state = self._read()
+        now = time.monotonic()
+        if state is None:
+            return self._create()
+        if state != self._seen:
+            self._seen, self._seen_at = state, now
+        abandoned = now - self._seen_at > LEASE_SECONDS
+        if state["holder"] == FREE or abandoned:
+            if state["holder"] != FREE:
+                logger.warning("Taking over a write lock whose holder stopped responding")
+            self._replace(state, {"holder": self._token, "beat": 0})
+            if self._is_holder():
+                self._heartbeat = threading.Thread(
+                    target=self._keep_alive, name="hippocampai-write-lock", daemon=True
+                )
+                self._heartbeat.start()
+                return None
+        if now > self._deadline:
+            raise WriteLockError("Timed out waiting for another writer to finish")
+        return POLL_SECONDS * random.uniform(0.5, 1.5)
+
+    def ensure_held(self) -> None:
+        """Raise unless this writer still holds the lock.
+
+        Call this right before writing. A process that was suspended for longer than the
+        lease, such as on a sleeping laptop, may have lost the lock without noticing.
+        """
+        if not self._is_holder():
+            raise WriteLockError("Lost the write lock before the memory was stored; try again")
+
+    def release(self) -> None:
+        """Give up the lock, if it is still held."""
+        self._released.set()
+        if self._heartbeat is not None:
+            self._heartbeat.join()
+            self._heartbeat = None
+        try:
+            self._replace({"holder": self._token}, {"holder": FREE})
+        except Exception as e:
+            # The write itself is done, and the lease frees the lock
+            logger.warning(f"Could not release write lock, it will expire: {e}")
+
+    def _keep_alive(self) -> None:
+        beat = 0
+        while not self._released.wait(HEARTBEAT_SECONDS):
+            beat += 1
+            try:
+                self._replace({"holder": self._token}, {"beat": beat})
+            except Exception as e:
+                logger.warning(f"Write lock heartbeat failed: {e}")
+
+    def _read(self) -> Optional[dict[str, Any]]:
+        points = self._client.retrieve(
+            collection_name=self._collection,
+            ids=[self._point_id],
+            with_payload=True,
+            consistency=ReadConsistencyType.MAJORITY,
+        )
+        return points[0].payload if points else None
+
+    def _is_holder(self) -> bool:
+        state = self._read()
+        return state is not None and state["holder"] == self._token
+
+    def _replace(self, expected: dict[str, Any], new: dict[str, Any]) -> None:
+        """Set ``new`` if the lock still has the ``expected`` values, atomically."""
+        self._client.set_payload(
+            collection_name=self._collection,
+            payload=new,
+            points=Filter(
+                must=[
+                    HasIdCondition(has_id=[self._point_id]),
+                    *(
+                        FieldCondition(key=key, match=MatchValue(value=value))
+                        for key, value in expected.items()
+                    ),
+                ]
+            ),
+            wait=True,
+            ordering=WriteOrdering.STRONG,
+        )
+
+    def _create(self) -> float:
+        """Add the lock point, leaving it alone if another writer just did.
+
+        Returns:
+            How many seconds to wait before trying to take the lock
+        """
+        self._client.upsert(
+            collection_name=self._collection,
+            points=[PointStruct(id=self._point_id, vector={}, payload={"holder": FREE, "beat": 0})],
+            # Matches no existing point, so this can insert but not overwrite
+            update_filter=Filter(must=[HasIdCondition(has_id=[])]),
+            wait=True,
+            ordering=WriteOrdering.STRONG,
+        )
+        if self._server_supports_insert_only():
+            return 0.0
+        # Another writer may be about to reset the point too. Let that happen before anyone
+        # takes the lock. This is only needed once per key.
+        return OLD_SERVER_SETTLE_SECONDS
+
+    def _server_supports_insert_only(self) -> bool:
+        version = str(self._client.info().version).split(".")
+        try:
+            return (int(version[0]), int(version[1])) >= INSERT_ONLY_VERSION
+        except (IndexError, ValueError):
+            return False

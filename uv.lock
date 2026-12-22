@@ -1433,7 +1433,6 @@ api = [
 dev = [
     { name = "bandit", extra = ["toml"] },
     { name = "black" },
-    { name = "filelock" },
     { name = "liccheck" },
     { name = "mcp", version = "2.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11' or python_full_version >= '3.15'" },
     { name = "mcp", version = "2.4.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' and python_full_version < '3.15'" },
@@ -1458,7 +1457,6 @@ groq = [
     { name = "groq" },
 ]
 mcp = [
-    { name = "filelock" },
     { name = "mcp", version = "2.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11' or python_full_version >= '3.15'" },
     { name = "mcp", version = "2.4.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' and python_full_version < '3.15'" },
 ]
@@ -1524,8 +1522,6 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'all'", specifier = ">=0.110,<1.0" },
     { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.110,<1.0" },
     { name = "fastapi", marker = "extra == 'saas'", specifier = ">=0.110,<1.0" },
-    { name = "filelock", marker = "extra == 'dev'", specifier = ">=3.12,<4.0" },
-    { name = "filelock", marker = "extra == 'mcp'", specifier = ">=3.12,<4.0" },
     { name = "flask", marker = "extra == 'all'", specifier = ">=3.0,<4.0" },
     { name = "flask", marker = "extra == 'saas'", specifier = ">=3.0,<4.0" },
     { name = "flask", marker = "extra == 'web'", specifier = ">=3.0,<4.0" },
@@ -1568,7 +1564,7 @@ requires-dist = [
     { name = "python-socketio", marker = "extra == 'all'", specifier = ">=5.11,<6.0" },
     { name = "python-socketio", marker = "extra == 'saas'", specifier = ">=5.11,<6.0" },
     { name = "pyyaml", specifier = ">=6.0,<7.0" },
-    { name = "qdrant-client", specifier = ">=1.7,<2.0" },
+    { name = "qdrant-client", specifier = ">=1.16,<2.0" },
     { name = "rank-bm25", specifier = ">=0.2,<1.0" },
     { name = "redis", marker = "extra == 'all'", specifier = ">=5.0,<6.0" },
     { name = "redis", marker = "extra == 'saas'", specifier = ">=5.0,<6.0" },

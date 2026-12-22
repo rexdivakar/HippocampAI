@@ -59,6 +59,7 @@ from hippocampai.storage import MemoryKVStore
 from hippocampai.telemetry import LLMInvocation, MemoryTrace, OperationType, get_telemetry
 from hippocampai.utils.context_injection import ContextInjector
 from hippocampai.vector.qdrant_store import QdrantStore
+from hippocampai.vector.write_lock import WriteLock
 from hippocampai.versioning import AuditEntry, ChangeType, MemoryVersionControl
 
 if TYPE_CHECKING:
@@ -635,6 +636,75 @@ class MemoryClient:
 
         return memory, None
 
+    def write_lock(self, user_id: str) -> WriteLock:
+        """Keep other writers, on any machine, from adding memories for a user.
+
+        ``remember()`` takes this lock itself and it is not reentrant, so do not call
+        ``remember()`` while holding it.
+        """
+        return self.qdrant.write_lock(user_id)
+
+    def _store_unless_duplicate(
+        self, memory: Memory, trace_id: str, user_id: str, lock: WriteLock
+    ) -> tuple[Memory, Optional[str]]:
+        """Store a memory, or reuse a similar one.
+
+        ``lock`` must be held, so that no other writer adds a similar memory between the
+        checks and the insert.
+
+        Returns:
+            Tuple of (new or existing memory, collection it was added to or None if reused)
+        """
+        # Handle smart update with similar memories
+        memory, action = self._handle_smart_update(memory, trace_id, user_id)
+        if action == "skip":
+            self.telemetry.end_trace(trace_id, status="skipped", result={"reason": "similar"})
+            return memory, None
+        if action == "update":
+            self.telemetry.end_trace(trace_id, status="updated", result={"reason": "merged"})
+            return memory, None
+
+        # Check duplicates (basic dedup as fallback)
+        self.telemetry.add_event(trace_id, "deduplication_check", status="in_progress")
+        dedup_action, dup_ids = self.deduplicator.check_duplicate(memory, user_id)
+        self.telemetry.add_event(
+            trace_id,
+            "deduplication_check",
+            status="success",
+            action=dedup_action,
+            duplicates=len(dup_ids),
+        )
+        if dedup_action == "skip" and dup_ids:
+            existing = self.get_memory(dup_ids[0], raise_on_error=True)
+            if existing is not None:
+                logger.info(f"Skipping duplicate of memory {existing.id}")
+                self.telemetry.end_trace(trace_id, status="skipped", result={"duplicate": True})
+                return existing, None
+        elif dedup_action == "update" and dup_ids:
+            # Reinforce the existing memory instead of creating a duplicate
+            existing = self.get_memory(dup_ids[0], raise_on_error=True)
+            if existing is not None:
+                existing = self.update_memory(
+                    existing.id,
+                    confidence=min(1.0, existing.confidence + 0.05),
+                    raise_on_error=True,
+                )
+            if existing is not None:
+                logger.info(f"Reinforced existing memory {existing.id} instead of duplicating")
+                self.telemetry.end_trace(
+                    trace_id, status="reinforced", result={"existing_id": existing.id}
+                )
+                return existing, None
+
+        # Store in Qdrant
+        lock.ensure_held()
+        collection = self._store_memory_in_qdrant(memory, trace_id)
+
+        # Incrementally update BM25 so new memory is immediately searchable
+        self.retriever.add_to_corpus(memory.id, memory.text, collection)
+
+        return memory, collection
+
     def _store_memory_in_qdrant(self, memory: Memory, trace_id: str) -> str:
         """Store memory in Qdrant and return collection name."""
         collection: str = memory.collection_name(
@@ -945,52 +1015,10 @@ class MemoryClient:
             self.telemetry.add_event(trace_id, "semantic_enrichment", status="success")
             self.telemetry.track_memory_size(memory.text_length, memory.token_count)
 
-            # Handle smart update with similar memories
-            memory, action = self._handle_smart_update(memory, trace_id, user_id)
-            if action == "skip":
-                self.telemetry.end_trace(trace_id, status="skipped", result={"reason": "similar"})
+            with self.write_lock(user_id) as lock:
+                memory, collection = self._store_unless_duplicate(memory, trace_id, user_id, lock)
+            if collection is None:
                 return memory
-            if action == "update":
-                self.telemetry.end_trace(trace_id, status="updated", result={"reason": "merged"})
-                return memory
-
-            # Check duplicates (basic dedup as fallback)
-            self.telemetry.add_event(trace_id, "deduplication_check", status="in_progress")
-            dedup_action, dup_ids = self.deduplicator.check_duplicate(memory, user_id)
-            self.telemetry.add_event(
-                trace_id,
-                "deduplication_check",
-                status="success",
-                action=dedup_action,
-                duplicates=len(dup_ids),
-            )
-            if dedup_action == "skip" and dup_ids:
-                existing = self.get_memory(dup_ids[0], raise_on_error=True)
-                if existing is not None:
-                    logger.info(f"Skipping duplicate of memory {existing.id}")
-                    self.telemetry.end_trace(trace_id, status="skipped", result={"duplicate": True})
-                    return existing
-            elif dedup_action == "update" and dup_ids:
-                # Reinforce the existing memory instead of creating a duplicate
-                existing = self.get_memory(dup_ids[0], raise_on_error=True)
-                if existing is not None:
-                    existing = self.update_memory(
-                        existing.id,
-                        confidence=min(1.0, existing.confidence + 0.05),
-                        raise_on_error=True,
-                    )
-                if existing is not None:
-                    logger.info(f"Reinforced existing memory {existing.id} instead of duplicating")
-                    self.telemetry.end_trace(
-                        trace_id, status="reinforced", result={"existing_id": existing.id}
-                    )
-                    return existing
-
-            # Store in Qdrant
-            collection = self._store_memory_in_qdrant(memory, trace_id)
-
-            # Incrementally update BM25 so new memory is immediately searchable
-            self.retriever.add_to_corpus(memory.id, memory.text, collection)
 
             # Update knowledge graph (real-time incremental)
             if self.config.enable_realtime_graph:
