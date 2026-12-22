@@ -1,0 +1,282 @@
+"""Model Context Protocol (MCP) server for HippocampAI.
+
+Exposes :class:`~hippocampai.client.MemoryClient` as five MCP tools (``remember``,
+``recall``, ``get_memories``, ``update_memory``, ``delete_memory``) so any MCP host,
+such as Claude Code or Cursor, can use HippocampAI as its long-term memory.
+
+The server speaks stdio only: the host starts it as a local subprocess. It serves a
+single user, chosen at startup. ``user_id`` is deliberately not a tool argument, so
+the model on the other end cannot ask for another user's memories.
+
+Example:
+    $ pip install "hippocampai[mcp]"
+    $ hippocampai-mcp --user-id alice
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import threading
+from datetime import datetime, timezone
+from typing import Annotated, Any, Callable, Literal, Optional
+
+from pydantic import BaseModel, Field
+
+try:
+    from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+    from mcp.types import ToolAnnotations
+except ImportError as exc:  # pragma: no cover
+    raise ImportError(
+        "The HippocampAI MCP server requires the 'mcp' package (2.x). Install it with: "
+        'pip install "hippocampai[mcp]"'
+    ) from exc
+
+from hippocampai.models.memory import Memory, MemoryType
+
+logger = logging.getLogger(__name__)
+
+ENV_USER_ID = "HIPPOCAMPAI_USER_ID"
+
+INSTRUCTIONS = (
+    "Long-term memory for the current user. Call `recall` before answering when past "
+    "preferences, facts or decisions could matter. Call `remember` when the user shares "
+    "something worth keeping across sessions. Use the ids returned by `recall` or "
+    "`get_memories` with `update_memory` and `delete_memory`."
+)
+
+Importance = Annotated[float, Field(ge=0, le=10, description="Importance from 0 to 10.")]
+MemoryId = Annotated[str, Field(min_length=1, description="Id of an existing memory.")]
+
+
+class MemoryRecord(BaseModel):
+    """The parts of a memory that are useful to an MCP host."""
+
+    id: str
+    text: str
+    type: MemoryType
+    importance: float
+    tags: list[str]
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_memory(cls, memory: Memory) -> MemoryRecord:
+        return cls(**memory.model_dump(include=set(cls.model_fields)))
+
+
+class RecalledMemory(MemoryRecord):
+    """A memory with its relevance to the query."""
+
+    score: float
+
+
+class RememberResult(BaseModel):
+    """Outcome of ``remember``."""
+
+    status: Literal["created", "matched_existing"]
+    id: Optional[str] = Field(
+        description="Id of the stored memory; null if the engine merged the text into, or "
+        "skipped it in favour of, a similar memory without reporting which one."
+    )
+
+
+class DeleteResult(BaseModel):
+    """Outcome of ``delete_memory``."""
+
+    deleted_id: str
+
+
+def _default_client_factory() -> Any:
+    from hippocampai.client import MemoryClient
+
+    return MemoryClient()
+
+
+def build_server(
+    user_id: str,
+    client_factory: Callable[[], Any] = _default_client_factory,
+) -> MCPServer[Any]:
+    """Build an MCP server whose tools act on ``user_id``'s memories only.
+
+    Args:
+        user_id: The only user whose memories the tools can read or change.
+        client_factory: Creates the ``MemoryClient``. Called once, on the first tool
+            call, because loading the embedding models can take longer than a host is
+            willing to wait for the MCP handshake.
+    """
+    if not user_id.strip():
+        raise ValueError("user_id must not be empty")
+
+    # The SDK runs these synchronous tools in worker threads. MemoryClient is not
+    # documented as thread-safe, so the lock lets one call through at a time.
+    lock = threading.Lock()
+    cached_client: Any = None
+
+    def get_client() -> Any:
+        """Return the shared client, creating it if needed. Call with ``lock`` held."""
+        nonlocal cached_client
+        if cached_client is None:
+            try:
+                cached_client = client_factory()
+            except Exception as exc:
+                logger.exception("Could not start the HippocampAI engine")
+                raise ToolError(
+                    "HippocampAI could not start. Check that Qdrant is running and that "
+                    "QDRANT_URL is correct; the server log has the details."
+                ) from exc
+        return cached_client
+
+    def require_owned(client: Any, memory_id: str) -> None:
+        """Fail unless the memory exists and belongs to this server's user.
+
+        ``MemoryClient.update_memory`` does not check ownership itself. A missing memory
+        and another user's memory give the same error, so ids cannot be probed.
+        """
+        memory = client.get_memory(memory_id)
+        if memory is None or memory.user_id != user_id:
+            raise ToolError(f"No memory found with id {memory_id!r}.")
+
+    server: MCPServer[Any] = MCPServer("hippocampai", instructions=INSTRUCTIONS)
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=False, open_world_hint=False
+        )
+    )
+    def remember(
+        text: Annotated[str, Field(min_length=1, description="What to remember.")],
+        type: Annotated[
+            MemoryType, Field(description="Suggested type; the engine may reclassify the memory.")
+        ] = MemoryType.FACT,
+        importance: Optional[Importance] = None,
+        tags: Optional[list[str]] = None,
+        ttl_days: Annotated[
+            Optional[int], Field(ge=1, description="Days until the memory expires.")
+        ] = None,
+    ) -> RememberResult:
+        """Store something about the user for future sessions.
+
+        Text that closely matches an existing memory may be merged into it, or skipped.
+        """
+        if not text.strip():
+            raise ToolError("text must not be blank.")
+        with lock:
+            client = get_client()
+            started_at = datetime.now(timezone.utc)
+            memory = client.remember(
+                text=text,
+                user_id=user_id,
+                type=type.value,
+                importance=importance,
+                tags=tags,
+                ttl_days=ttl_days,
+            )
+            # When remember() drops a duplicate it can still return a Memory whose id
+            # was never stored, so confirm the id before handing it out.
+            stored = client.get_memory(memory.id) is not None
+        if not stored:
+            return RememberResult(status="matched_existing", id=None)
+        is_new = memory.created_at >= started_at
+        return RememberResult(status="created" if is_new else "matched_existing", id=memory.id)
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+    def recall(
+        query: Annotated[str, Field(min_length=1, description="What to look for.")],
+        k: Annotated[int, Field(ge=1, le=50, description="Maximum number of results.")] = 5,
+    ) -> list[RecalledMemory]:
+        """Search the user's memories by meaning and keywords, best match first."""
+        with lock:
+            results = get_client().recall(query=query, user_id=user_id, k=k)
+        return [
+            RecalledMemory(
+                **MemoryRecord.from_memory(result.memory).model_dump(), score=result.score
+            )
+            for result in results
+        ]
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+    def get_memories(
+        type: Optional[MemoryType] = None,
+        tags: Annotated[
+            Optional[list[str]], Field(description="Only memories with any of these tags.")
+        ] = None,
+        limit: Annotated[int, Field(ge=1, le=200, description="Maximum number of results.")] = 50,
+    ) -> list[MemoryRecord]:
+        """List the user's memories, newest first, without a search query."""
+        filters: dict[str, Any] = {}
+        if type is not None:
+            filters["type"] = type.value
+        if tags:
+            filters["tags"] = tags
+        with lock:
+            memories = get_client().get_memories(user_id=user_id, filters=filters, limit=limit)
+        return [MemoryRecord.from_memory(memory) for memory in memories]
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
+        )
+    )
+    def update_memory(
+        memory_id: MemoryId,
+        text: Optional[str] = None,
+        importance: Optional[Importance] = None,
+        tags: Annotated[
+            Optional[list[str]], Field(description="Replaces the existing tags.")
+        ] = None,
+    ) -> MemoryRecord:
+        """Change the text, importance or tags of one memory. Omitted fields are kept."""
+        if text is None and importance is None and tags is None:
+            raise ToolError("Nothing to update: pass text, importance or tags.")
+        if text is not None and not text.strip():
+            raise ToolError("text must not be blank.")
+        with lock:
+            client = get_client()
+            require_owned(client, memory_id)
+            memory = client.update_memory(
+                memory_id=memory_id, text=text, importance=importance, tags=tags
+            )
+        if memory is None:
+            raise ToolError(f"Could not update memory {memory_id!r}; see the server log.")
+        return MemoryRecord.from_memory(memory)
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
+        )
+    )
+    def delete_memory(memory_id: MemoryId) -> DeleteResult:
+        """Permanently delete one memory. This cannot be undone."""
+        with lock:
+            client = get_client()
+            require_owned(client, memory_id)
+            deleted = client.delete_memory(memory_id, user_id=user_id)
+        if not deleted:
+            raise ToolError(f"Could not delete memory {memory_id!r}; see the server log.")
+        return DeleteResult(deleted_id=memory_id)
+
+    return server
+
+
+def main(argv: Optional[list[str]] = None) -> None:
+    """Run the MCP server over stdio."""
+    parser = argparse.ArgumentParser(
+        prog="hippocampai-mcp",
+        description="Serve HippocampAI memory to a local MCP host over stdio.",
+    )
+    parser.add_argument(
+        "--user-id",
+        default=os.getenv(ENV_USER_ID),
+        help=f"User whose memories are served (default: ${ENV_USER_ID}).",
+    )
+    args = parser.parse_args(argv)
+    if not args.user_id or not args.user_id.strip():
+        parser.error(f"a user is required: pass --user-id or set {ENV_USER_ID}")
+    build_server(user_id=args.user_id).run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

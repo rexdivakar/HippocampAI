@@ -122,5 +122,5 @@ for the original write-up. The classes are still imported from
 |---|---|
 | Writing a Python agent that imports the framework directly | The framework's adapter above |
 | Plugging memory into Claude Code, Cursor, etc. (any MCP host) | The MCP server ([docs](MCP_SERVER.md)) |
-| Remote / web client speaking JSON-RPC | The MCP server's `streamable-http` transport |
+| Remote / web client | The REST API; the MCP server is local (stdio) only |
 | Both Python integration + IDE/host integration | Both they share the same engine |

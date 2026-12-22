@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Latest Version]
 
+### Added
+
+- **MCP server**: `hippocampai-mcp` (`pip install "hippocampai[mcp]"`) exposes `remember`, `recall`, `get_memories`, `update_memory` and `delete_memory` to local MCP hosts such as Claude Code and Cursor over stdio. Each server process serves one user, set with `--user-id` or `HIPPOCAMPAI_USER_ID`. See [docs/MCP_SERVER.md](docs/MCP_SERVER.md), which `docs/INTEGRATIONS.md` already linked to.
+
 ## [0.6.1] - 2026-08-07
 
 ### Added
