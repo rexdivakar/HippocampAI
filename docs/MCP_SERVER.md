@@ -59,11 +59,14 @@ first run also downloads the embedding and reranker models.
 | `update_memory` | Change the `text`, `importance` or `tags` of one memory |
 | `delete_memory` | Permanently delete one memory |
 
-`remember` returns a `status`:
+`remember` returns the stored `memory` and a `status`:
 
-- `created`: a new memory was stored under the returned `id`.
-- `matched_existing`: the text was close to an existing memory, so the engine merged or
-  skipped it. `id` is null when the engine does not report which memory it matched.
+- `created`: a new memory was added.
+- `matched_existing`: the text was close to an existing memory, so the engine kept or
+  updated that one instead. The returned `memory` shows what is stored now.
+
+`recall` returns `memories` and `reminders`. Reminders come from prospective memory, if it
+is enabled. They are not stored memories, so they have no id and cannot be changed.
 
 The engine may also reclassify a memory's `type` and add tags of its own.
 
@@ -76,7 +79,16 @@ This keeps the model within one user's memories. It is not authentication: whoev
 start the server can choose its user, and Qdrant has its own access control. Serving
 several users over a network would need authentication first.
 
+## Several hosts at once
+
+Each host starts its own server process. Processes on the same machine take turns writing
+for the same user, using a lock file in `~/.hippocampai/locks`, so two hosts remembering
+the same thing do not create duplicates. The lock does not cover other machines, or other
+HippocampAI clients such as the REST API, that share the same Qdrant.
+
 ## Troubleshooting
 
 - **"HippocampAI could not start"**: check that Qdrant is running and `QDRANT_URL` is correct.
+- **"The memory store failed"**: Qdrant or the engine returned an error. The memory may
+  still exist.
 - **Logs**: the server logs to stderr, which most hosts show in their MCP log view.

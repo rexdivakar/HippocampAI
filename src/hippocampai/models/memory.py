@@ -7,6 +7,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
+from hippocampai.utils.time import parse_iso_datetime
+
 
 class MemoryType(str, Enum):
     PREFERENCE = "preference"
@@ -86,6 +88,18 @@ class Memory(BaseModel):
         """Calculate and update size metrics."""
         self.text_length = len(self.text)
         self.token_count = self.estimate_tokens(self.text)
+
+
+def is_active_payload(payload: dict[str, Any]) -> bool:
+    """Check that a stored memory payload is neither archived nor expired."""
+    if payload.get("is_archived"):
+        return False
+    expires_at = payload.get("expires_at")
+    if expires_at is None:
+        return True
+    if isinstance(expires_at, str):
+        expires_at = parse_iso_datetime(expires_at)
+    return bool(datetime.now(timezone.utc) <= expires_at)
 
 
 class RetrievalResult(BaseModel):

@@ -16,21 +16,27 @@ Example:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import logging
 import os
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Annotated, Any, Callable, Literal, Optional
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 try:
+    from filelock import FileLock, Timeout
     from mcp.server.mcpserver import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
     from mcp.types import ToolAnnotations
 except ImportError as exc:  # pragma: no cover
     raise ImportError(
-        "The HippocampAI MCP server requires the 'mcp' package (2.x). Install it with: "
+        "The HippocampAI MCP server requires extra packages. Install them with: "
         'pip install "hippocampai[mcp]"'
     ) from exc
 
@@ -39,6 +45,8 @@ from hippocampai.models.memory import Memory, MemoryType
 logger = logging.getLogger(__name__)
 
 ENV_USER_ID = "HIPPOCAMPAI_USER_ID"
+DEFAULT_LOCK_DIR = Path("~/.hippocampai/locks")
+LOCK_TIMEOUT_SECONDS = 60.0
 
 INSTRUCTIONS = (
     "Long-term memory for the current user. Call `recall` before answering when past "
@@ -76,10 +84,20 @@ class RecalledMemory(MemoryRecord):
 class RememberResult(BaseModel):
     """Outcome of ``remember``."""
 
-    status: Literal["created", "matched_existing"]
-    id: Optional[str] = Field(
-        description="Id of the stored memory; null if the engine merged the text into, or "
-        "skipped it in favour of, a similar memory without reporting which one."
+    status: Literal["created", "matched_existing"] = Field(
+        description="matched_existing means a similar memory was kept or updated instead of "
+        "adding a new one; check its text to see what is stored."
+    )
+    memory: MemoryRecord
+
+
+class RecallResult(BaseModel):
+    """Outcome of ``recall``."""
+
+    memories: list[RecalledMemory]
+    reminders: list[str] = Field(
+        description="Reminders triggered by this query. They are not stored memories, so "
+        "they have no id and cannot be updated or deleted."
     )
 
 
@@ -98,6 +116,7 @@ def _default_client_factory() -> Any:
 def build_server(
     user_id: str,
     client_factory: Callable[[], Any] = _default_client_factory,
+    lock_dir: Optional[Path] = None,
 ) -> MCPServer[Any]:
     """Build an MCP server whose tools act on ``user_id``'s memories only.
 
@@ -106,6 +125,8 @@ def build_server(
         client_factory: Creates the ``MemoryClient``. Called once, on the first tool
             call, because loading the embedding models can take longer than a host is
             willing to wait for the MCP handshake.
+        lock_dir: Where to keep the lock file that serializes writes for ``user_id``
+            between server processes on this machine. Defaults to ``DEFAULT_LOCK_DIR``.
     """
     if not user_id.strip():
         raise ValueError("user_id must not be empty")
@@ -113,6 +134,14 @@ def build_server(
     # The SDK runs these synchronous tools in worker threads. MemoryClient is not
     # documented as thread-safe, so the lock lets one call through at a time.
     lock = threading.Lock()
+    # Each MCP host starts its own server process. This lock makes remember()'s check for
+    # similar memories and its insert one step for all of them.
+    lock_name = hashlib.sha256(user_id.encode()).hexdigest()
+    write_lock = FileLock(
+        (lock_dir or DEFAULT_LOCK_DIR).expanduser() / f"{lock_name}.lock",
+        timeout=LOCK_TIMEOUT_SECONDS,
+        thread_local=False,
+    )
     cached_client: Any = None
 
     def get_client() -> Any:
@@ -129,15 +158,44 @@ def build_server(
                 ) from exc
         return cached_client
 
+    @contextmanager
+    def engine(write: bool = False) -> Iterator[Any]:
+        """Yield the client for one operation, reporting engine failures as tool errors."""
+        with lock:
+            client = get_client()
+            try:
+                if not write:
+                    yield client
+                    return
+                Path(write_lock.lock_file).parent.mkdir(parents=True, exist_ok=True)
+                with write_lock:
+                    yield client
+            except ToolError:
+                raise
+            except Timeout as exc:
+                raise ToolError("Another HippocampAI server is busy; try again.") from exc
+            except Exception as exc:
+                logger.exception("HippocampAI operation failed")
+                raise ToolError(
+                    "The memory store failed, so this did not complete. This does not mean "
+                    "that the memory is missing. The server log has the details."
+                ) from exc
+
     def require_owned(client: Any, memory_id: str) -> None:
         """Fail unless the memory exists and belongs to this server's user.
 
         ``MemoryClient.update_memory`` does not check ownership itself. A missing memory
         and another user's memory give the same error, so ids cannot be probed.
         """
-        memory = client.get_memory(memory_id)
+        not_found = ToolError(f"No memory found with id {memory_id!r}.")
+        try:
+            UUID(memory_id)
+        except ValueError:
+            # Qdrant rejects these as bad requests, which would look like an outage
+            raise not_found from None
+        memory = client.get_memory(memory_id, raise_on_error=True)
         if memory is None or memory.user_id != user_id:
-            raise ToolError(f"No memory found with id {memory_id!r}.")
+            raise not_found
 
     server: MCPServer[Any] = MCPServer("hippocampai", instructions=INSTRUCTIONS)
 
@@ -163,8 +221,7 @@ def build_server(
         """
         if not text.strip():
             raise ToolError("text must not be blank.")
-        with lock:
-            client = get_client()
+        with engine(write=True) as client:
             started_at = datetime.now(timezone.utc)
             memory = client.remember(
                 text=text,
@@ -174,28 +231,29 @@ def build_server(
                 tags=tags,
                 ttl_days=ttl_days,
             )
-            # When remember() drops a duplicate it can still return a Memory whose id
-            # was never stored, so confirm the id before handing it out.
-            stored = client.get_memory(memory.id) is not None
-        if not stored:
-            return RememberResult(status="matched_existing", id=None)
         is_new = memory.created_at >= started_at
-        return RememberResult(status="created" if is_new else "matched_existing", id=memory.id)
+        return RememberResult(
+            status="created" if is_new else "matched_existing",
+            memory=MemoryRecord.from_memory(memory),
+        )
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
     def recall(
         query: Annotated[str, Field(min_length=1, description="What to look for.")],
         k: Annotated[int, Field(ge=1, le=50, description="Maximum number of results.")] = 5,
-    ) -> list[RecalledMemory]:
+    ) -> RecallResult:
         """Search the user's memories by meaning and keywords, best match first."""
-        with lock:
-            results = get_client().recall(query=query, user_id=user_id, k=k)
-        return [
-            RecalledMemory(
-                **MemoryRecord.from_memory(result.memory).model_dump(), score=result.score
-            )
-            for result in results
-        ]
+        with engine() as client:
+            results = client.recall(query=query, user_id=user_id, k=k)
+        memories: list[RecalledMemory] = []
+        reminders: list[str] = []
+        for result in results:
+            if result.memory.metadata.get("prospective_intent_id"):
+                reminders.append(result.memory.text)
+                continue
+            record = MemoryRecord.from_memory(result.memory)
+            memories.append(RecalledMemory(**record.model_dump(), score=result.score))
+        return RecallResult(memories=memories, reminders=reminders)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
     def get_memories(
@@ -211,8 +269,10 @@ def build_server(
             filters["type"] = type.value
         if tags:
             filters["tags"] = tags
-        with lock:
-            memories = get_client().get_memories(user_id=user_id, filters=filters, limit=limit)
+        with engine() as client:
+            memories = client.get_memories(
+                user_id=user_id, filters=filters, limit=limit, raise_on_error=True
+            )
         return [MemoryRecord.from_memory(memory) for memory in memories]
 
     @server.tool(
@@ -233,14 +293,17 @@ def build_server(
             raise ToolError("Nothing to update: pass text, importance or tags.")
         if text is not None and not text.strip():
             raise ToolError("text must not be blank.")
-        with lock:
-            client = get_client()
+        with engine(write=True) as client:
             require_owned(client, memory_id)
             memory = client.update_memory(
-                memory_id=memory_id, text=text, importance=importance, tags=tags
+                memory_id=memory_id,
+                text=text,
+                importance=importance,
+                tags=tags,
+                raise_on_error=True,
             )
         if memory is None:
-            raise ToolError(f"Could not update memory {memory_id!r}; see the server log.")
+            raise ToolError(f"Memory {memory_id!r} was deleted before it could be updated.")
         return MemoryRecord.from_memory(memory)
 
     @server.tool(
@@ -250,12 +313,11 @@ def build_server(
     )
     def delete_memory(memory_id: MemoryId) -> DeleteResult:
         """Permanently delete one memory. This cannot be undone."""
-        with lock:
-            client = get_client()
+        with engine(write=True) as client:
             require_owned(client, memory_id)
-            deleted = client.delete_memory(memory_id, user_id=user_id)
+            deleted = client.delete_memory(memory_id, user_id=user_id, raise_on_error=True)
         if not deleted:
-            raise ToolError(f"Could not delete memory {memory_id!r}; see the server log.")
+            raise ToolError(f"Memory {memory_id!r} was already deleted.")
         return DeleteResult(deleted_id=memory_id)
 
     return server

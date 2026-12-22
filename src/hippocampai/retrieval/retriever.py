@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Optional, cast
 import numpy as np
 
 from hippocampai.embed.embedder import Embedder
-from hippocampai.models.memory import Memory, RetrievalResult
+from hippocampai.models.memory import Memory, RetrievalResult, is_active_payload
 from hippocampai.models.search import SearchMode
 from hippocampai.retrieval.bm25 import BM25Retriever
 from hippocampai.retrieval.rerank import Reranker
@@ -185,14 +185,52 @@ class HybridRetriever:
             # Avoid duplicate entries (e.g. if the same memory is stored twice)
             if not any(mid == memory_id for mid, _ in self.corpus_facts):
                 self.corpus_facts.append((memory_id, text))
-            if self.bm25_facts is not None:
-                self.bm25_facts.update([t for _, t in self.corpus_facts])
         else:
             if not any(mid == memory_id for mid, _ in self.corpus_prefs):
                 self.corpus_prefs.append((memory_id, text))
-            if self.bm25_prefs is not None:
-                self.bm25_prefs.update([t for _, t in self.corpus_prefs])
+        self._reindex_corpus(collection)
 
+    def update_in_corpus(self, memory_id: str, text: str, collection: str) -> None:
+        """Replace a memory's text in the BM25 corpus after it changed in Qdrant.
+
+        Does nothing if the memory is not in the corpus, which may hold another user's
+        memories or not have been built yet.
+        """
+        corpus = self._corpus_for(collection)
+        for idx, (mid, _) in enumerate(corpus):
+            if mid == memory_id:
+                corpus[idx] = (memory_id, text)
+                self._reindex_corpus(collection)
+                return
+
+    def remove_from_corpus(self, memory_ids: list[str], collection: str) -> None:
+        """Drop memories from the BM25 corpus after they were deleted from Qdrant."""
+        removed = set(memory_ids)
+        corpus = self._corpus_for(collection)
+        remaining = [entry for entry in corpus if entry[0] not in removed]
+        if len(remaining) != len(corpus):
+            corpus[:] = remaining
+            self._reindex_corpus(collection)
+
+    def _corpus_for(self, collection: str) -> list[tuple[str, str]]:
+        if collection == self.qdrant.collection_facts:
+            return self.corpus_facts
+        return self.corpus_prefs
+
+    def _reindex_corpus(self, collection: str) -> None:
+        """Rebuild one collection's BM25 index from its corpus.
+
+        Skipped until the first rebuild_bm25(). After that, a missing index means the
+        collection was empty, so it is created here once there is something to index.
+        """
+        if self.bm25_facts is None and self.bm25_prefs is None:
+            return
+        texts = [text for _, text in self._corpus_for(collection)]
+        index = BM25Retriever(texts) if texts else None
+        if collection == self.qdrant.collection_facts:
+            self.bm25_facts = index
+        else:
+            self.bm25_prefs = index
         self._bm25_dirty = False  # corpus and index are in sync
 
     def needs_bm25_rebuild(self, user_id: str, last_write_ts: float = 0.0) -> bool:
@@ -429,7 +467,7 @@ class HybridRetriever:
         final_filters = {**filters, **base_filters} if filters else base_filters
 
         # Search all collections
-        all_candidates = []
+        all_candidates: list[tuple[str, dict]] = []
         for collection in collections:
             vector_list: Optional[list[float]] = (
                 query_vector.tolist() if query_vector is not None else None
@@ -437,7 +475,8 @@ class HybridRetriever:
             candidates = self._search_collection(
                 collection, query, vector_list, final_filters, search_mode
             )
-            all_candidates.extend(candidates)
+            # Expired and archived memories stay in Qdrant until they are purged
+            all_candidates.extend(c for c in candidates if is_active_payload(c[1]["payload"]))
 
         if not all_candidates:
             return []
@@ -484,6 +523,7 @@ class HybridRetriever:
                 tags=payload.get("tags", []),
                 created_at=created_at,
                 updated_at=parse_iso_datetime(payload["updated_at"]),
+                expires_at=payload.get("expires_at"),
                 access_count=payload.get("access_count", 0),
                 metadata=payload.get("metadata", {}),
             )

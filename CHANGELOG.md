@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **MCP server**: `hippocampai-mcp` (`pip install "hippocampai[mcp]"`) exposes `remember`, `recall`, `get_memories`, `update_memory` and `delete_memory` to local MCP hosts such as Claude Code and Cursor over stdio. Each server process serves one user, set with `--user-id` or `HIPPOCAMPAI_USER_ID`. See [docs/MCP_SERVER.md](docs/MCP_SERVER.md), which `docs/INTEGRATIONS.md` already linked to.
+- `MemoryClient.get_memory()`, `get_memories()`, `update_memory()` and `delete_memory()` accept `raise_on_error=True` to raise storage errors instead of reporting them as a missing memory, an empty list or `False`. The default behaviour is unchanged.
+- `MemoryClient.update_memory()` accepts `confidence`.
+
+### Fixed
+
+- **`remember()` could lose a memory**: a smart merge deleted the existing memory before storing the merged one. Merges now overwrite the existing record in place.
+- **`remember()` hid failed writes**: when updating a similar memory failed, it still returned as if it had worked. It now raises.
+- **`remember()` returned an id that was never stored** when it skipped a duplicate. It now returns the existing memory.
+- **Repeating a memory overwrote its importance** with a value derived from confidence. It now raises the confidence and leaves the importance alone.
+- **`importance=0` was ignored** and replaced by a computed score.
+- **`recall()` returned expired and archived memories**, which also blocked storing the same text again.
+- **`get_memories()` could omit the newest memories** when a user had more than `limit`, because Qdrant returns points in id order.
+- **The BM25 index went stale** after `update_memory()`, `delete_memory()` and `expire_memories()`, and never picked up a collection that was empty when the index was built.
 
 ## [0.6.1] - 2026-08-07
 

@@ -4,7 +4,7 @@ import logging
 from typing import Literal
 
 from hippocampai.embed.embedder import Embedder
-from hippocampai.models.memory import Memory
+from hippocampai.models.memory import Memory, is_active_payload
 from hippocampai.retrieval.rerank import Reranker
 from hippocampai.vector.qdrant_store import QdrantStore
 
@@ -45,6 +45,9 @@ class MemoryDeduplicator:
         candidates = self.qdrant.search(
             collection_name=collection, vector=vector, limit=10, filters={"user_id": user_id}
         )
+
+        # An expired or archived memory must not block storing the same text again
+        candidates = [c for c in candidates if is_active_payload(c["payload"])]
 
         if not candidates:
             return ("store", [])

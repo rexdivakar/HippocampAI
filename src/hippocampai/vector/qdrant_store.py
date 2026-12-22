@@ -8,6 +8,7 @@ import numpy as np
 from qdrant_client import QdrantClient
 from qdrant_client.http.exceptions import UnexpectedResponse
 from qdrant_client.models import (
+    Direction,
     Distance,
     FieldCondition,
     Filter,
@@ -15,6 +16,7 @@ from qdrant_client.models import (
     MatchAny,
     MatchValue,
     OptimizersConfigDiff,
+    OrderBy,
     PayloadSchemaType,
     PointStruct,
     SearchParams,
@@ -409,6 +411,7 @@ class QdrantStore:
         limit: int = 100,
         include_deleted: bool = False,
         include_archived: bool = False,
+        newest_first: bool = False,
     ) -> list[dict[str, Any]]:
         """Scroll through points (with automatic retry on transient failures).
 
@@ -418,6 +421,8 @@ class QdrantStore:
             limit: Maximum number of results
             include_deleted: If True, include soft-deleted memories
             include_archived: If True, include archived memories
+            newest_first: If True, return the most recently created points first.
+                Qdrant otherwise returns points in id order.
         """
         must_conditions = []
         must_not_conditions = []
@@ -493,6 +498,9 @@ class QdrantStore:
                 limit=limit,
                 with_payload=True,
                 with_vectors=False,
+                order_by=(
+                    OrderBy(key="created_at", direction=Direction.DESC) if newest_first else None
+                ),
             )
             return [{"id": str(r.id), "payload": r.payload} for r in results]
         except UnexpectedResponse as e:
@@ -520,8 +528,14 @@ class QdrantStore:
         )
 
     @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
-    def get(self, collection_name: str, id: str) -> Optional[dict[str, Any]]:
-        """Get a single point by ID (with automatic retry on transient failures)."""
+    def get(
+        self, collection_name: str, id: str, raise_on_error: bool = False
+    ) -> Optional[dict[str, Any]]:
+        """Get a single point by ID (with automatic retry on transient failures).
+
+        A failed lookup returns None, like a missing point, unless ``raise_on_error``
+        is set.
+        """
         # If collection doesn't exist, nothing to get
         if not self.client.collection_exists(collection_name):
             logger.warning(f"Collection {collection_name} does not exist.")
@@ -539,6 +553,8 @@ class QdrantStore:
             return None
         except Exception as e:
             logger.error(f"Failed to get point {id}: {e}")
+            if raise_on_error:
+                raise
             return None
 
     @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
