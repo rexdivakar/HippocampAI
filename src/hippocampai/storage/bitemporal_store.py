@@ -166,8 +166,11 @@ class BiTemporalStore:
         updated_original_payload = self._fact_to_payload(original)
         updated_original_payload["status"] = FactStatus.SUPERSEDED.value
         updated_original_payload["superseded_by"] = new_fact.id
-        if original.valid_to is None:
-            updated_original_payload["valid_to"] = now.isoformat()
+        # Close the old valid-time interval at the new fact's effective time,
+        # not at the system-time when the revision was recorded.
+        effective_end = max(original.valid_from, new_fact.valid_from)
+        if original.valid_to is None or original.valid_to > effective_end:
+            updated_original_payload["valid_to"] = effective_end.isoformat()
 
         # Update original fact in storage
         try:
@@ -301,6 +304,7 @@ class BiTemporalStore:
         user_id: str,
         entity_id: Optional[str] = None,
         property_name: Optional[str] = None,
+        as_of: Optional[datetime] = None,
     ) -> Optional[BiTemporalFact]:
         """Get the latest valid fact for an entity/property.
 
@@ -308,14 +312,13 @@ class BiTemporalStore:
             user_id: User ID
             entity_id: Optional entity ID
             property_name: Optional property name
+            as_of: Valid-time instant; defaults to the current UTC time
 
         Returns:
             Latest valid fact or None
         """
-        filters: dict[str, Any] = {
-            "user_id": user_id,
-            "status": FactStatus.ACTIVE.value,
-        }
+        # Historical versions may be superseded but still valid at as_of.
+        filters: dict[str, Any] = {"user_id": user_id}
         if entity_id:
             filters["entity_id"] = entity_id
         if property_name:
@@ -330,12 +333,14 @@ class BiTemporalStore:
         if not results:
             return None
 
-        # Filter to currently valid and get latest
-        now = datetime.now(timezone.utc)
+        # Valid-time query, not an as-of system-time snapshot.
+        point_in_time = as_of if as_of is not None else datetime.now(timezone.utc)
         valid_facts = []
         for r in results:
             fact = self._payload_to_fact(r["payload"], r["id"])
-            if fact.is_valid_at(now):
+            if fact.status in (FactStatus.ACTIVE, FactStatus.SUPERSEDED) and (
+                fact.is_valid_at(point_in_time)
+            ):
                 valid_facts.append(fact)
 
         if not valid_facts:
