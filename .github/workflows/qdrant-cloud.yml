@@ -255,3 +255,73 @@ jobs:
           retention-days: 30
           if-no-files-found: error
           overwrite: true
+
+  publish-benchmark:
+    name: Publish public benchmark results
+    needs: [benchmark]
+    if: github.ref == 'refs/heads/main' && needs.benchmark.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+
+    steps:
+      - name: Checkout tested commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: true
+          fetch-depth: 1
+
+      - name: Download successful benchmark
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: memory-benchmark
+          path: ${{ runner.temp }}/benchmark-input
+
+      - name: Validate and render public report
+        run: |
+          python3 scripts/render_benchmark_report.py \
+            "$RUNNER_TEMP/benchmark-input/benchmark.json" \
+            "$RUNNER_TEMP/benchmark-public" \
+            --commit "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID"
+
+      - name: Publish to benchmark-results branch
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin refs/heads/benchmark-results >/dev/null; then
+            git fetch --no-tags origin refs/heads/benchmark-results
+
+            if ! git show FETCH_HEAD:README.md | grep 'HIPPOCAMPAI_BENCHMARK_PUBLISHER'; then
+              echo "::error::Existing results branch is not managed by this publisher."
+              exit 1
+            fi
+
+            git switch -c benchmark-results FETCH_HEAD
+          else
+            rc=$?
+            if [ "$rc" -ne 2 ]; then
+              exit "$rc"
+            fi
+            git switch --orphan benchmark-results
+          fi
+
+          cp "$RUNNER_TEMP/benchmark-public/README.md" .
+          cp "$RUNNER_TEMP/benchmark-public/benchmark.svg" .
+          cp "$RUNNER_TEMP/benchmark-public/benchmark.json" .
+
+          git add README.md benchmark.svg benchmark.json
+
+          if git diff --cached --quiet; then
+            echo "Benchmark report unchanged."
+            exit 0
+          fi
+
+          git commit -m "docs: update verified performance measurements"
+          git push origin HEAD:refs/heads/benchmark-results
