@@ -167,6 +167,9 @@ class Hippocamp:
     def add(self, user, text):
         self.client.remember(text, user_id=user)
 
+    def stored_texts(self, user, limit):
+        return [memory.text for memory in self.client.get_memories(user_id=user, limit=limit)]
+
     def search(self, user, query, k):
         results = self.client.recall(query, user_id=user, k=k)
         texts = []
@@ -275,6 +278,7 @@ def evaluate(backend, suites):
     for suite_name, groups in suites.items():
         stats, timings, ingest, unmapped, returned = [], [], [], 0, 0
         evidence_details = []
+        storage_audits = []
         for group_id, rows, queries in groups:
             user = f"cmp-{uuid.uuid4().hex}"
             index = defaultdict(set)
@@ -287,6 +291,23 @@ def evaluate(backend, suites):
                 start = time.perf_counter()
                 backend.add(user, content)
                 ingest.append(time.perf_counter() - start)
+            if isinstance(backend, Hippocamp) and suite_name == "synthetic":
+                expected = {normalize(content) for _, content in rows}
+                actual = {
+                    normalize(content) for content in backend.stored_texts(user, len(rows) + 1)
+                }
+                audit = {
+                    "group": group_id,
+                    "submitted_records": len(rows),
+                    "expected_unique_texts": len(expected),
+                    "stored_unique_texts": len(actual),
+                    "missing_unique_texts": len(expected - actual),
+                    "unexpected_unique_texts": len(actual - expected),
+                }
+                storage_audits.append(audit)
+                print("STORAGE AUDIT:", json.dumps(audit, sort_keys=True), flush=True)
+                if actual != expected:
+                    raise RuntimeError(f"Native memory retention regression: {audit}")
             for query, gold, category in queries:
                 start = time.perf_counter()
                 texts = backend.search(user, query, K)
@@ -320,6 +341,7 @@ def evaluate(backend, suites):
             "unmapped_hits": unmapped,
             "returned_hits": returned,
             "evidence": evidence_details,
+            "storage_audits": storage_audits,
         }
     return result
 
