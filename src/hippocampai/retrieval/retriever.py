@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import time
+from threading import RLock
 from typing import TYPE_CHECKING, Optional, cast
 
 import numpy as np
@@ -138,39 +140,47 @@ class HybridRetriever:
         # staleness: if a Redis-tracked write timestamp is newer than this value
         # the index must be rebuilt before the next search.
         self._bm25_last_rebuild: dict[str, float] = {}
+        self._bm25_owner: Optional[str] = None
+        self._bm25_lock = RLock()
 
     def rebuild_bm25(self, user_id: str) -> None:
         """Rebuild BM25 indices for a user."""
-        # Fetch all memories for user
-        facts_data = self.qdrant.scroll(
-            collection_name=self.qdrant.collection_facts, filters={"user_id": user_id}, limit=10000
-        )
-        prefs_data = self.qdrant.scroll(
-            collection_name=self.qdrant.collection_prefs, filters={"user_id": user_id}, limit=10000
-        )
+        with self._bm25_lock:
+            rebuild_started = time.time()
+            # Fetch all memories for user
+            facts_data = self.qdrant.scroll(
+                collection_name=self.qdrant.collection_facts, filters={"user_id": user_id}, limit=10000
+            )
+            prefs_data = self.qdrant.scroll(
+                collection_name=self.qdrant.collection_prefs, filters={"user_id": user_id}, limit=10000
+            )
 
-        self.corpus_facts = [(d["id"], d["payload"]["text"]) for d in facts_data]
-        self.corpus_prefs = [(d["id"], d["payload"]["text"]) for d in prefs_data]
+            self._bm25_owner = None
+            self.corpus_facts = [(d["id"], d["payload"]["text"]) for d in facts_data
+                                 if d["payload"].get("user_id") == user_id and is_active_payload(d["payload"])]
+            self.corpus_prefs = [(d["id"], d["payload"]["text"]) for d in prefs_data
+                                 if d["payload"].get("user_id") == user_id and is_active_payload(d["payload"])]
 
-        # Always reset the BM25 index to match the rebuilt corpus.
-        # If corpus is empty, set to None so _perform_bm25_search skips it
-        # rather than returning stale indices that are out of range.
-        if self.corpus_facts:
-            self.bm25_facts = BM25Retriever([text for _, text in self.corpus_facts])
-        else:
-            self.bm25_facts = None
-        if self.corpus_prefs:
-            self.bm25_prefs = BM25Retriever([text for _, text in self.corpus_prefs])
-        else:
-            self.bm25_prefs = None
+            # Always reset the BM25 index to match the rebuilt corpus.
+            # If corpus is empty, set to None so _perform_bm25_search skips it
+            # rather than returning stale indices that are out of range.
+            if self.corpus_facts:
+                self.bm25_facts = BM25Retriever([text for _, text in self.corpus_facts])
+            else:
+                self.bm25_facts = None
+            if self.corpus_prefs:
+                self.bm25_prefs = BM25Retriever([text for _, text in self.corpus_prefs])
+            else:
+                self.bm25_prefs = None
 
-        import time as _time
+            self._bm25_owner = user_id
+            self._bm25_last_rebuild = {user_id: rebuild_started}
+            logger.info(f"Rebuilt BM25: facts={len(self.corpus_facts)}, prefs={len(self.corpus_prefs)}")
+            self._bm25_dirty = False
 
-        self._bm25_last_rebuild[user_id] = _time.time()
-        logger.info(f"Rebuilt BM25: facts={len(self.corpus_facts)}, prefs={len(self.corpus_prefs)}")
-        self._bm25_dirty = False
-
-    def add_to_corpus(self, memory_id: str, text: str, collection: str) -> None:
+    def add_to_corpus(
+        self, memory_id: str, text: str, collection: str, user_id: Optional[str] = None
+    ) -> None:
         """Append a new memory to the BM25 corpus and rebuild the index.
 
         Called after every successful remember() so that newly stored memories
@@ -181,14 +191,18 @@ class HybridRetriever:
         made), the entry is buffered in the corpus list and the index will be
         built on the first rebuild_bm25() call.
         """
-        if collection == self.qdrant.collection_facts:
-            # Avoid duplicate entries (e.g. if the same memory is stored twice)
-            if not any(mid == memory_id for mid, _ in self.corpus_facts):
-                self.corpus_facts.append((memory_id, text))
-        else:
-            if not any(mid == memory_id for mid, _ in self.corpus_prefs):
-                self.corpus_prefs.append((memory_id, text))
-        self._reindex_corpus(collection)
+        with self._bm25_lock:
+            if user_id is not None and user_id != self._bm25_owner:
+                # Never append another user's document to the active index.
+                return
+            if collection == self.qdrant.collection_facts:
+                # Avoid duplicate entries (e.g. if the same memory is stored twice)
+                if not any(mid == memory_id for mid, _ in self.corpus_facts):
+                    self.corpus_facts.append((memory_id, text))
+            else:
+                if not any(mid == memory_id for mid, _ in self.corpus_prefs):
+                    self.corpus_prefs.append((memory_id, text))
+            self._reindex_corpus(collection)
 
     def update_in_corpus(self, memory_id: str, text: str, collection: str) -> None:
         """Replace a memory's text in the BM25 corpus after it changed in Qdrant.
@@ -196,21 +210,23 @@ class HybridRetriever:
         Does nothing if the memory is not in the corpus, which may hold another user's
         memories or not have been built yet.
         """
-        corpus = self._corpus_for(collection)
-        for idx, (mid, _) in enumerate(corpus):
-            if mid == memory_id:
-                corpus[idx] = (memory_id, text)
-                self._reindex_corpus(collection)
-                return
+        with self._bm25_lock:
+            corpus = self._corpus_for(collection)
+            for idx, (mid, _) in enumerate(corpus):
+                if mid == memory_id:
+                    corpus[idx] = (memory_id, text)
+                    self._reindex_corpus(collection)
+                    return
 
     def remove_from_corpus(self, memory_ids: list[str], collection: str) -> None:
         """Drop memories from the BM25 corpus after they were deleted from Qdrant."""
-        removed = set(memory_ids)
-        corpus = self._corpus_for(collection)
-        remaining = [entry for entry in corpus if entry[0] not in removed]
-        if len(remaining) != len(corpus):
-            corpus[:] = remaining
-            self._reindex_corpus(collection)
+        with self._bm25_lock:
+            removed = set(memory_ids)
+            corpus = self._corpus_for(collection)
+            remaining = [entry for entry in corpus if entry[0] not in removed]
+            if len(remaining) != len(corpus):
+                corpus[:] = remaining
+                self._reindex_corpus(collection)
 
     def _corpus_for(self, collection: str) -> list[tuple[str, str]]:
         if collection == self.qdrant.collection_facts:
@@ -223,7 +239,7 @@ class HybridRetriever:
         Skipped until the first rebuild_bm25(). After that, a missing index means the
         collection was empty, so it is created here once there is something to index.
         """
-        if self.bm25_facts is None and self.bm25_prefs is None:
+        if self._bm25_owner is None and self.bm25_facts is None and self.bm25_prefs is None:
             return
         texts = [text for _, text in self._corpus_for(collection)]
         index = BM25Retriever(texts) if texts else None
@@ -248,28 +264,48 @@ class HybridRetriever:
                 typically read from ``hippocampai:bm25_write_ts:{user_id}`` in Redis.
                 Pass 0.0 when Redis is unavailable (falls back to None-check only).
         """
-        if self.bm25_facts is None and self.bm25_prefs is None:
-            return True
-        return last_write_ts > self._bm25_last_rebuild.get(user_id, 0.0)
+        with self._bm25_lock:
+            if self._bm25_owner != user_id:
+                return True
+            return last_write_ts > self._bm25_last_rebuild.get(user_id, 0.0)
 
     def _route_to_collections(self, query: str) -> list[str]:
-        """Determine which collections to search based on query routing."""
-        route = self.router.route(query)
-        if route == "both":
-            return [self.qdrant.collection_facts, self.qdrant.collection_prefs]
-        if route == "facts":
-            return [self.qdrant.collection_facts]
-        return [self.qdrant.collection_prefs]
+        """Use routing as an ordering hint, not a hard recall boundary."""
+        facts, prefs = self.qdrant.collection_facts, self.qdrant.collection_prefs
+        return [prefs, facts] if self.router.route(query) == "prefs" else [facts, prefs]
 
-    def _perform_bm25_search(self, collection: str, query: str) -> list[tuple[str, float]]:
-        """Perform BM25 search for a collection."""
-        if collection == self.qdrant.collection_facts and self.bm25_facts:
-            bm25_results = self.bm25_facts.search(query, top_k=self.top_k_qdrant)
-            return [(self.corpus_facts[idx][0], score) for idx, score in bm25_results]
-        if collection == self.qdrant.collection_prefs and self.bm25_prefs:
-            bm25_results = self.bm25_prefs.search(query, top_k=self.top_k_qdrant)
-            return [(self.corpus_prefs[idx][0], score) for idx, score in bm25_results]
-        return []
+    def _perform_bm25_search(
+        self, collection: str, query: str, user_id: str
+    ) -> list[tuple[str, float]]:
+        """Read the correct user's corpus atomically, even on concurrent recall."""
+        with self._bm25_lock:
+            if self._bm25_owner != user_id:
+                self.rebuild_bm25(user_id)
+            if collection == self.qdrant.collection_facts:
+                index, corpus = self.bm25_facts, self.corpus_facts
+            else:
+                index, corpus = self.bm25_prefs, self.corpus_prefs
+            if index is None:
+                return []
+            return [
+                (corpus[idx][0], score)
+                for idx, score in index.search(query, top_k=self.top_k_qdrant)
+            ]
+
+    @staticmethod
+    def _matches_filters(payload: dict, filters: dict) -> bool:
+        """Enforce scope on every hydrated candidate, including lexical-only hits."""
+        if not is_active_payload(payload):
+            return False
+        for field in ("user_id", "session_id", "type"):
+            if field in filters and payload.get(field) != filters[field]:
+                return False
+        if "tags" in filters:
+            tags = filters["tags"]
+            tags = [tags] if isinstance(tags, str) else tags
+            if not set(tags).intersection(payload.get("tags") or []):
+                return False
+        return True
 
     def _fuse_rankings(
         self,
@@ -335,6 +371,8 @@ class HybridRetriever:
             feedback_score = self.feedback_manager.get_memory_feedback_score(doc_id)
 
         weights = effective_weights if effective_weights is not None else self.weights
+        if not enable_reranking:
+            weights = {**weights, "rerank": 0.0}
         final_score = fuse_scores(
             sim=sim_score,
             rerank=rerank_norm,
@@ -374,31 +412,44 @@ class HybridRetriever:
         # Perform BM25 search
         bm25_ranking: list[tuple[str, float]] = []
         if search_mode in [SearchMode.HYBRID, SearchMode.KEYWORD_ONLY, SearchMode.GRAPH_HYBRID]:
-            bm25_ranking = self._perform_bm25_search(collection, query)
+            bm25_ranking = self._perform_bm25_search(collection, query, final_filters["user_id"])
 
-        # Fuse results
-        fused = self._fuse_rankings(vector_ranking, bm25_ranking, search_mode)
+        # Hydrate lexical-only hits in one round trip, not one request per candidate.
+        id_to_result = {
+            r["id"]: r for r in vector_results
+            if self._matches_filters(r["payload"], final_filters)
+        }
+        missing = [doc_id for doc_id, _ in bm25_ranking if doc_id not in id_to_result]
+        if missing:
+            for result in self.qdrant.get_many(collection, missing):
+                if self._matches_filters(result["payload"], final_filters):
+                    id_to_result[result["id"]] = result
 
-        # Build ID to result mapping
-        if search_mode == SearchMode.KEYWORD_ONLY and not vector_results:
-            id_to_result = {}
-            for doc_id, score in fused:
-                result = self.qdrant.get(collection_name=collection, id=doc_id)
-                if result:
-                    id_to_result[doc_id] = {
-                        "id": doc_id,
-                        "score": score,
-                        "payload": result["payload"],
-                    }
+        # Filter before fusion; inaccessible or expired points must not affect rank.
+        vector_ranking = [(i, score) for i, score in vector_ranking if i in id_to_result]
+        bm25_ranking = [(i, score) for i, score in bm25_ranking if i in id_to_result]
+        if not vector_ranking and not bm25_ranking:
+            return []
+
+        # Hybrid rank scores must actually reach the final scorer. Raw BM25 and
+        # cosine scores are not on a common scale. Normalize RRF by its theoretical
+        # maximum; for a single lexical list, use reciprocal rank.
+        hybrid = search_mode in (SearchMode.HYBRID, SearchMode.GRAPH_HYBRID)
+        if hybrid:
+            rankings = [ranking for ranking in (vector_ranking, bm25_ranking) if ranking]
+            fused = reciprocal_rank_fusion(rankings, k=self.rrf_k)
+            maximum = 2.0 / 61.0
+            fused = [(i, score / maximum) for i, score in fused]
         else:
-            id_to_result = {r["id"]: r for r in vector_results}
+            fused = self._fuse_rankings(vector_ranking, bm25_ranking, search_mode)
+            if bm25_ranking and not vector_ranking:
+                fused = [(i, 1.0 / rank) for rank, (i, _) in enumerate(fused, start=1)]
 
-        # Collect candidates
-        candidates = []
-        for doc_id, _ in fused[: self.top_k_qdrant]:
-            if doc_id in id_to_result:
-                candidates.append((doc_id, id_to_result[doc_id]))
-        return candidates
+        return [
+            (doc_id, {**id_to_result[doc_id], "score": float(score)})
+            for doc_id, score in fused[: self.top_k_qdrant]
+            if doc_id in id_to_result
+        ]
 
     def retrieve(
         self,
@@ -410,6 +461,7 @@ class HybridRetriever:
         search_mode: SearchMode = SearchMode.HYBRID,
         enable_reranking: bool = True,
         enable_score_breakdown: bool = True,
+        weight_overrides: Optional[dict[str, float]] = None,
     ) -> list[RetrievalResult]:
         """
         Hybrid retrieval with two-stage ranking.
@@ -436,14 +488,15 @@ class HybridRetriever:
         # Intent detection multiplies specific weight components (e.g. recency
         # for temporal queries, importance for preference queries).
         # fuse_scores auto-normalises so the absolute sum does not need to be 1.
+        base_weights = {**self.weights, **(weight_overrides or {})}
         intent_adjustments = self._intent_detector.detect(query)
         if intent_adjustments:
             effective_weights = {
-                k: v * intent_adjustments.get(k, 1.0) for k, v in self.weights.items()
+                k: v * intent_adjustments.get(k, 1.0) for k, v in base_weights.items()
             }
             logger.debug(f"Intent adjustments for query: {intent_adjustments}")
         else:
-            effective_weights = self.weights
+            effective_weights = base_weights
 
         # Embed query (only if needed for vector search)
         query_vector = None
@@ -487,7 +540,7 @@ class HybridRetriever:
         ]
 
         if enable_reranking:
-            reranked = self.reranker.rerank(query, rerank_input, top_k=self.top_k_qdrant)
+            reranked = self.reranker.rerank(query, rerank_input, top_k=len(rerank_input))
         else:
             # Skip reranking, use original scores
             reranked = [(doc_id, text, score, 0.0) for doc_id, text, score in rerank_input]
@@ -496,7 +549,7 @@ class HybridRetriever:
         results = []
         # Build a fast lookup map to avoid O(n²) scan
         candidate_map = {c[0]: c[1]["payload"] for c in all_candidates}
-        for doc_id, text, sim_score, rerank_score in reranked[:50]:
+        for doc_id, text, sim_score, rerank_score in reranked:
             payload = candidate_map.get(doc_id)
             if payload is None:
                 continue

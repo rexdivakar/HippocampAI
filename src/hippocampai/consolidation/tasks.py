@@ -567,7 +567,6 @@ def collect_recent_memories(user_id: str, lookback_hours: int) -> list[Memory]:
         # Fetch all memories for user (use session_id filter to match by either user_id OR session_id)
         all_memories = client.get_memories(
             user_id=user_id,
-            filters={"session_id": user_id},  # Enable OR matching: user_id OR session_id
             limit=1000,
         )
 
@@ -685,57 +684,18 @@ def call_llm_for_consolidation(prompt: str, model: str, temperature: float) -> s
     from hippocampai.consolidation.prompts import CONSOLIDATION_SYSTEM_MESSAGE
 
     try:
-        # Determine LLM provider from env or model name
-        provider = os.getenv("CONSOLIDATION_LLM_PROVIDER", "openai").lower()
+        from hippocampai.adapters.factory import create_llm
 
-        # Auto-detect provider from model name if not explicitly set
-        if "gpt" in model.lower():
-            provider = "openai"
-        elif "llama" in model.lower() or "mixtral" in model.lower():
-            provider = "groq"
-        elif "claude" in model.lower():
-            provider = "anthropic"
+        from hippocampai.config import get_config
 
-        logger.info(f"Using LLM provider: {provider}, model: {model}")
-
-        # Initialize LLM client based on provider
-        llm_client = None
-
-        if provider == "openai":
-            api_key = os.getenv("OPENAI_API_KEY")
-            if not api_key:
-                raise ValueError("OPENAI_API_KEY not set in environment")
-            from hippocampai.adapters.provider_openai import OpenAILLM
-
-            llm_client = OpenAILLM(api_key=api_key, model=model)
-
-        elif provider == "groq":
-            api_key = os.getenv("GROQ_API_KEY")
-            if not api_key:
-                raise ValueError("GROQ_API_KEY not set in environment")
-            from hippocampai.adapters.provider_groq import GroqLLM
-
-            llm_client = GroqLLM(api_key=api_key, model=model)
-
-        elif provider == "anthropic":
-            api_key = os.getenv("ANTHROPIC_API_KEY")
-            if not api_key:
-                raise ValueError("ANTHROPIC_API_KEY not set in environment")
-            from hippocampai.adapters.provider_anthropic import AnthropicLLM
-
-            llm_client = AnthropicLLM(api_key=api_key, model=model)
-
-        elif provider == "ollama":
-            from hippocampai.adapters.provider_ollama import OllamaLLM
-
-            ollama_url = os.getenv("OLLAMA_URL", "http://localhost:11434")
-            llm_client = OllamaLLM(base_url=ollama_url, model=model)
-
-        else:
-            raise ValueError(f"Unsupported LLM provider: {provider}")
-
-        if not llm_client:
-            raise ValueError(f"Failed to initialize LLM client for provider: {provider}")
+        config = get_config()
+        if config.llm_provider.strip().lower() == "none":
+            raise ValueError("LLM processing is disabled")
+        provider = os.getenv("CONSOLIDATION_LLM_PROVIDER", config.llm_provider).lower()
+        config = config.model_copy(update={"llm_provider": provider, "llm_model": model})
+        llm_client = create_llm(config)
+        if llm_client is None:
+            raise ValueError("Selected consolidation provider is disabled or not configured")
 
         # Call LLM with consolidation prompt
         # Use generate() method with system message

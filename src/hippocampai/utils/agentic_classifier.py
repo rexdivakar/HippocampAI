@@ -160,26 +160,15 @@ Respond with ONLY the JSON object."""
             self._init_llm_from_config()
 
     def _init_llm_from_config(self) -> None:
-        """Initialize LLM from configuration."""
+        """Initialize using the same provider policy as the memory client."""
         try:
-            import os
+            from hippocampai.adapters.factory import create_llm
 
-            from hippocampai.adapters.provider_groq import GroqLLM
-            from hippocampai.adapters.provider_ollama import OllamaLLM
             from hippocampai.config import get_config
 
-            config = get_config()
-
-            if config.llm_provider == "groq" and config.allow_cloud:
-                api_key = os.getenv("GROQ_API_KEY")
-                if api_key:
-                    self.llm = GroqLLM(api_key=api_key, model=config.llm_model)
-                    logger.info(f"Initialized Groq LLM for classification: {config.llm_model}")
-            elif config.llm_provider == "ollama":
-                self.llm = OllamaLLM(model=config.llm_model, base_url=config.llm_base_url)
-                logger.info(f"Initialized Ollama LLM for classification: {config.llm_model}")
+            self.llm = create_llm(get_config())
         except Exception as e:
-            logger.warning(f"Could not initialize LLM from config: {e}")
+            logger.debug("Could not initialize classifier LLM: %s", type(e).__name__)
 
     def _get_cache_key(self, text: str) -> str:
         """Generate cache key for consistent lookups."""

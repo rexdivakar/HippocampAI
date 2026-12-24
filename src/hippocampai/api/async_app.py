@@ -8,13 +8,9 @@ from typing import Any, AsyncIterator, Optional, cast
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
+from hippocampai.adapters.factory import create_llm
 from pydantic import BaseModel, Field
 
-from hippocampai.adapters.llm_base import BaseLLM
-from hippocampai.adapters.provider_anthropic import AnthropicLLM
-from hippocampai.adapters.provider_groq import GroqLLM
-from hippocampai.adapters.provider_ollama import OllamaLLM
-from hippocampai.adapters.provider_openai import OpenAILLM
 from hippocampai.config import get_config
 from hippocampai.embed.embedder import Embedder
 from hippocampai.models.memory import Memory, RetrievalResult
@@ -84,31 +80,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
 
     # Initialize LLM (optional, for extraction and consolidation)
-    llm: Optional[BaseLLM] = None
-    if config.llm_provider == "ollama":
-        llm = OllamaLLM(model=config.llm_model, base_url=config.llm_base_url)
-        logger.info(f"Initialized Ollama LLM: {config.llm_model}")
-    elif config.llm_provider == "openai" and config.allow_cloud:
-        import os
-
-        api_key = os.getenv("OPENAI_API_KEY")
-        if api_key:
-            llm = OpenAILLM(api_key=api_key, model=config.llm_model)
-            logger.info(f"Initialized OpenAI LLM: {config.llm_model}")
-    elif config.llm_provider == "groq" and config.allow_cloud:
-        import os
-
-        api_key = os.getenv("GROQ_API_KEY")
-        if api_key:
-            llm = GroqLLM(api_key=api_key, model=config.llm_model)
-            logger.info(f"Initialized Groq LLM: {config.llm_model}")
-    elif config.llm_provider == "anthropic" and config.allow_cloud:
-        import os
-
-        api_key = os.getenv("ANTHROPIC_API_KEY")
-        if api_key:
-            llm = AnthropicLLM(api_key=api_key, model=config.llm_model)
-            logger.info(f"Initialized Anthropic LLM: {config.llm_model}")
+    llm = create_llm(config)
 
     if llm is None:
         logger.warning(
@@ -144,16 +116,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("Background tasks disabled by configuration")
 
     # Initialize AuthService and RateLimiter for SaaS mode
+    import os
+
+    user_auth_enabled = os.getenv("USER_AUTH_ENABLED", "false").lower() == "true"
     try:
-        import os
 
         import asyncpg
 
         from hippocampai.auth.auth_service import AuthService
         from hippocampai.auth.rate_limiter import RateLimiter
-
-        # Check if user auth is enabled
-        user_auth_enabled = os.getenv("USER_AUTH_ENABLED", "false").lower() == "true"
 
         # Ensure Redis is connected
         if _redis_store is not None:
@@ -179,10 +150,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("RateLimiter initialized successfully")
 
     except Exception as e:
-        logger.warning(f"Could not initialize AuthService/RateLimiter: {e}")
+        logger.warning("Could not initialize AuthService/RateLimiter: %s", type(e).__name__)
         app.state.auth_service = None
         app.state.rate_limiter = None
-        app.state.user_auth_enabled = False
+        app.state.user_auth_enabled = user_auth_enabled
+        if user_auth_enabled:
+            raise RuntimeError("Required authentication backend is unavailable") from e
 
     logger.info("HippocampAI services initialized successfully")
     yield

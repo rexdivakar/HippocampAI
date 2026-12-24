@@ -137,26 +137,15 @@ Respond with ONLY the type word (fact, preference, goal, habit, event, or contex
             self._init_llm()
 
     def _init_llm(self) -> None:
-        """Try to initialize LLM from config."""
-        import os
-
+        """Initialize using the same provider policy as the memory client."""
         try:
+            from hippocampai.adapters.factory import create_llm
+
             from hippocampai.config import get_config
 
-            config = get_config()
-
-            if config.llm_provider == "groq" and config.allow_cloud:
-                from hippocampai.adapters.provider_groq import GroqLLM
-
-                api_key = os.getenv("GROQ_API_KEY")
-                if api_key:
-                    self.llm = GroqLLM(api_key=api_key, model=config.llm_model)
-            elif config.llm_provider == "ollama":
-                from hippocampai.adapters.provider_ollama import OllamaLLM
-
-                self.llm = OllamaLLM(model=config.llm_model, base_url=config.llm_base_url)
+            self.llm = create_llm(get_config())
         except Exception as e:
-            logger.debug(f"Could not initialize LLM: {e}")
+            logger.debug("Could not initialize classifier LLM: %s", type(e).__name__)
 
     def classify(self, text: str, default: Optional[MemoryType] = None) -> ClassificationResult:
         """Classify using LLM."""
@@ -248,26 +237,15 @@ Respond with ONLY the JSON object."""
             self._init_llm()
 
     def _init_llm(self) -> None:
-        """Try to initialize LLM from config."""
-        import os
-
+        """Initialize using the same provider policy as the memory client."""
         try:
+            from hippocampai.adapters.factory import create_llm
+
             from hippocampai.config import get_config
 
-            config = get_config()
-
-            if config.llm_provider == "groq" and config.allow_cloud:
-                from hippocampai.adapters.provider_groq import GroqLLM
-
-                api_key = os.getenv("GROQ_API_KEY")
-                if api_key:
-                    self.llm = GroqLLM(api_key=api_key, model=config.llm_model)
-            elif config.llm_provider == "ollama":
-                from hippocampai.adapters.provider_ollama import OllamaLLM
-
-                self.llm = OllamaLLM(model=config.llm_model, base_url=config.llm_base_url)
+            self.llm = create_llm(get_config())
         except Exception as e:
-            logger.debug(f"Could not initialize LLM: {e}")
+            logger.debug("Could not initialize classifier LLM: %s", type(e).__name__)
 
     def _parse_json_response(self, response: str) -> Optional[dict[str, Any]]:
         """Parse JSON from LLM response."""

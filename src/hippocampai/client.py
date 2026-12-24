@@ -2,15 +2,14 @@
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 from uuid import uuid4
 
 import numpy as np
+from hippocampai.adapters.factory import create_llm
+from hippocampai.vector.write_lock import WriteLock
 
-from hippocampai.adapters.provider_anthropic import AnthropicLLM
-from hippocampai.adapters.provider_groq import GroqLLM
-from hippocampai.adapters.provider_ollama import OllamaLLM
-from hippocampai.adapters.provider_openai import OpenAILLM
+from hippocampai.adapters.llm_base import BaseLLM
 from hippocampai.config import Config, get_config
 from hippocampai.embed.embedder import get_embedder
 from hippocampai.graph import RelationType
@@ -59,7 +58,6 @@ from hippocampai.storage import MemoryKVStore
 from hippocampai.telemetry import LLMInvocation, MemoryTrace, OperationType, get_telemetry
 from hippocampai.utils.context_injection import ContextInjector
 from hippocampai.vector.qdrant_store import QdrantStore
-from hippocampai.vector.write_lock import WriteLock
 from hippocampai.versioning import AuditEntry, ChangeType, MemoryVersionControl
 
 if TYPE_CHECKING:
@@ -137,32 +135,9 @@ def _apply_config_overrides(
             config.half_life_prospective = half_lives["prospective"]
 
 
-def _initialize_llm(
-    config: Config,
-) -> Optional[Union[OllamaLLM, OpenAILLM, GroqLLM, AnthropicLLM]]:
-    """Initialize LLM based on config provider."""
-    import os
-
-    provider_map = {
-        "ollama": lambda: OllamaLLM(model=config.llm_model, base_url=config.llm_base_url),
-        "openai": lambda: OpenAILLM(
-            api_key=os.getenv("OPENAI_API_KEY", ""), model=config.llm_model
-        ),
-        "groq": lambda: GroqLLM(api_key=os.getenv("GROQ_API_KEY", ""), model=config.llm_model),
-        "anthropic": lambda: AnthropicLLM(
-            api_key=os.getenv("ANTHROPIC_API_KEY", ""), model=config.llm_model
-        ),
-    }
-
-    if config.llm_provider == "ollama":
-        return provider_map["ollama"]()
-
-    if config.llm_provider in provider_map and config.allow_cloud:
-        env_key = f"{config.llm_provider.upper()}_API_KEY"
-        if os.getenv(env_key):
-            return provider_map[config.llm_provider]()
-
-    return None
+def _initialize_llm(config: Config) -> Optional[BaseLLM]:
+    """Initialize the selected provider using the shared policy."""
+    return create_llm(config)
 
 
 class MemoryClient:
@@ -669,7 +644,7 @@ class MemoryClient:
 
         lock.ensure_held()
         collection = self._store_memory_in_qdrant(memory, trace_id)
-        self.retriever.add_to_corpus(memory.id, memory.text, collection)
+        self.retriever.add_to_corpus(memory.id, memory.text, collection, user_id=memory.user_id)
         return memory, collection
 
     def _store_memory_in_qdrant(self, memory: Memory, trace_id: str) -> str:
@@ -1780,21 +1755,17 @@ class MemoryClient:
         )
 
         try:
-            filters = filters or {}
+            filters = dict(filters or {})
             include_expired = filters.pop("include_expired", False)
             min_importance = filters.pop("min_importance", None)
             max_importance = filters.pop("max_importance", None)
             session_id_filter = filters.pop("session_id", None)
 
-            # Build Qdrant filters
-            # Support querying by session_id OR user_id for flexibility
+            # Session scope narrows the user's memories; it must never widen
+            # the query to a different user's data.
+            qdrant_filters = {"user_id": user_id}
             if session_id_filter:
-                # If session_id is provided, use OR logic to match either user_id or session_id
-                qdrant_filters = {
-                    "should": [{"user_id": user_id}, {"session_id": session_id_filter}]
-                }
-            else:
-                qdrant_filters = {"user_id": user_id}
+                qdrant_filters["session_id"] = session_id_filter
 
             if "type" in filters:
                 qdrant_filters["type"] = filters["type"]
@@ -2677,7 +2648,12 @@ class MemoryClient:
         Returns:
             List of Memory objects
         """
-        return self.get_memories(user_id="*", filters={"session_id": session_id}, limit=limit)
+        session = self.get_session(session_id)
+        if session is None:
+            return []
+        return self.get_memories(
+            user_id=session.user_id, filters={"session_id": session_id}, limit=limit
+        )
 
     def get_child_sessions(self, parent_session_id: str) -> list[Session]:
         """Get child sessions of a parent session.

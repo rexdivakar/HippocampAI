@@ -1,5 +1,6 @@
 """FastAPI middleware for authentication and rate limiting."""
 
+import os
 import time
 from typing import Any, Callable, Optional, cast
 from uuid import UUID
@@ -183,6 +184,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
         rate_limiter = self._get_rate_limiter(request)
         user_auth_enabled = self._get_user_auth_enabled(request)
 
+        auth_required = (
+            os.getenv("USER_AUTH_ENABLED", "false").lower() == "true"
+            or getattr(request.app.state, "user_auth_enabled", False)
+        )
+        if not auth_service and auth_required:
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"error": "Authentication service unavailable"},
+            )
         if not auth_service:
             return cast(Response, await call_next(request))
 
@@ -190,7 +200,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         # Local mode: auth disabled at startup via USER_AUTH_ENABLED=false.
         # This is the only supported bypass request headers cannot override it.
-        if not user_auth_enabled:
+        if not user_auth_enabled and not auth_required:
             request.state.user_id = None
             request.state.api_key_id = None
             request.state.tier = "local"
