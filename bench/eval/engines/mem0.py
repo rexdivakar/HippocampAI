@@ -53,9 +53,7 @@ class Mem0Adapter:
         # Mem0's add() takes either a string or a messages list. The list form is
         # the documented happy path; some versions also accept a string.
         try:
-            result = self.client.add(
-                messages=[{"role": "user", "content": text}], user_id=user_id
-            )
+            result = self.client.add(messages=[{"role": "user", "content": text}], user_id=user_id)
         except TypeError:
             result = self.client.add(text, user_id=user_id)
 
