@@ -112,6 +112,41 @@ print(f"Found: {results[0].memory.text}")
 
 ---
 
+
+<!-- BENCHMARK_RESULTS_START -->
+
+## Performance Benchmarks
+
+Automatically updated after successful benchmarks on the main branch.
+
+[![Latest HippocampAI performance benchmarks][benchmark-image]][benchmark-report]
+
+[View detailed results][benchmark-report] |
+[Download JSON metrics][benchmark-json] |
+[Benchmark source code](bench/ci_benchmarks.py)
+
+Measurements use isolated GitHub Actions containers with local Qdrant
+and Redis, without external LLM processing. These are synthetic
+performance measurements, not production capacity guarantees.
+
+[benchmark-image]: https://raw.githubusercontent.com/rexdivakar/HippocampAI/benchmark-results/benchmark.svg
+[benchmark-report]: https://github.com/rexdivakar/HippocampAI/tree/benchmark-results
+[benchmark-json]: https://raw.githubusercontent.com/rexdivakar/HippocampAI/benchmark-results/benchmark.json
+
+<!-- BENCHMARK_RESULTS_END -->
+
+<!-- MEMORY_COMPARISON_START -->
+## Memory framework comparison
+
+[![Measured retrieval quality and latency](https://raw.githubusercontent.com/rexdivakar/HippocampAI/comparison-results/comparison.svg)](https://github.com/rexdivakar/HippocampAI/tree/comparison-results)
+
+[Full metrics and methodology](https://github.com/rexdivakar/HippocampAI/tree/comparison-results) · [Raw JSON](https://github.com/rexdivakar/HippocampAI/blob/comparison-results/comparison.json) · [Comparison source](bench/compare_memory.py)
+
+Open-source, no-LLM **evidence retrieval** comparison against Mem0 OSS and LangGraph InMemoryStore, using a synthetic workload and a fixed LongMemEval-S subset. LoCoMo is available separately for non-commercial research (CC BY-NC 4.0) and is not automatically published. Recall@5 and latency are measured on isolated GitHub-hosted runners; this is not an official answer-accuracy leaderboard. LangGraph's baseline is volatile in-memory storage. Graphs appear after the first successful main-branch research run and refresh weekly.
+<!-- MEMORY_COMPARISON_END -->
+
+
+
 ## Key Features
 
 | Feature | Description | Learn More |

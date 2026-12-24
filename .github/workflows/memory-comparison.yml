@@ -1,0 +1,220 @@
+name: Memory framework comparison
+
+on:
+  schedule:
+    - cron: '30 6 * * 0'
+  pull_request:
+    paths:
+      - '.github/workflows/memory-comparison.yml'
+      - 'bench/compare_memory.py'
+      - 'bench/comparison-lock.json'
+      - 'scripts/render_memory_comparison.py'
+      - 'tests/test_comparison_metrics.py'
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'Research-locomo is for non-commercial research only'
+        type: choice
+        options: [smoke, research, research-locomo]
+        default: smoke
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memory-comparison-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PROFILE: ${{ github.event_name == 'schedule' && 'research' || inputs.profile || 'smoke' }}
+  MEM0_TELEMETRY: 'false'
+  TOKENIZERS_PARALLELISM: 'false'
+  OMP_NUM_THREADS: '2'
+  MKL_NUM_THREADS: '2'
+  QDRANT_URL: http://127.0.0.1:6333
+  QDRANT_API_KEY: ci-local-only-not-a-secret
+  REDIS_URL: redis://127.0.0.1:6379/0
+  LLM_PROVIDER: none
+  ALLOW_CLOUD: 'false'
+  USER_AUTH_ENABLED: 'false'
+  CUDA_VISIBLE_DEVICES: ''
+
+jobs:
+  benchmark:
+    name: Compare (${{ matrix.backend }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [hippocampai, mem0, langgraph]
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.20.4
+        env:
+          QDRANT__SERVICE__API_KEY: ci-local-only-not-a-secret
+        ports:
+          - 6333:6333
+          - 6334:6334
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - name: Wait for isolated Qdrant
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --header "api-key: $QDRANT_API_KEY" http://127.0.0.1:6333/readyz >/dev/null; then
+              exit 0
+            fi
+            echo "Waiting for Qdrant (attempt $attempt)"
+            sleep 2
+          done
+          exit 1
+      - name: Install backend and common encoder dependencies
+        env:
+          BACKEND: ${{ matrix.backend }}
+        run: |
+          python -m pip install --upgrade pip
+          common=(sentence-transformers==2.7.0 transformers==4.57.6 huggingface-hub==0.36.2 torch==2.16.0)
+          case "$BACKEND" in
+            hippocampai)
+              python -m pip install -e '.[dev,saas]' qdrant-client==1.21.0 "${common[@]}"
+              ;;
+            mem0)
+              python -m pip install mem0ai==2.2.1 qdrant-client==1.21.0 "${common[@]}"
+              ;;
+            langgraph)
+              python -m pip install langgraph-checkpoint==4.4.2 "${common[@]}"
+              ;;
+            *) exit 1 ;;
+          esac
+          python -m pip check
+      - name: Download pinned model and dataset revisions
+        run: |
+          mkdir -p "$RUNNER_TEMP/comparison-data"
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from huggingface_hub import snapshot_download
+
+          lock = json.loads(Path("bench/comparison-lock.json").read_text())
+          model_path = snapshot_download(
+              repo_id="BAAI/bge-small-en-v1.5", revision=lock["embedding"],
+              allow_patterns=["*.json", "*.txt", "model.safetensors", "pytorch_model.bin", "*.model"],
+          )
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              output.write(f"BENCH_MODEL_PATH={model_path}\n")
+              output.write(f"EMBED_MODEL={model_path}\n")
+              output.write(f"BENCH_MODEL_REV={lock['embedding']}\n")
+          if os.environ["PROFILE"] != "smoke":
+              # URLs use installer-resolved immutable upstream revisions.
+              print("Public dataset downloads selected.")
+          PY
+          if [ "$PROFILE" = research-locomo ]; then
+            locomo=$(python -c 'import json; print(json.load(open("bench/comparison-lock.json"))["locomo"])')
+            curl --fail --location --retry 3 --silent --show-error \
+              "https://raw.githubusercontent.com/snap-research/locomo/$locomo/data/locomo10.json" \
+              -o "$RUNNER_TEMP/comparison-data/locomo.json"
+          fi
+          if [ "$PROFILE" != smoke ]; then
+            longmem=$(python -c 'import json; print(json.load(open("bench/comparison-lock.json"))["longmemeval"])')
+            curl --fail --location --retry 3 --silent --show-error \
+              "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/$longmem/longmemeval_s_cleaned.json" \
+              -o "$RUNNER_TEMP/comparison-data/longmemeval.json"
+          fi
+      - name: Run isolated comparison
+        env:
+          BACKEND: ${{ matrix.backend }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/comparison-output"
+          python -m bench.compare_memory --backend "$BACKEND" --profile "$PROFILE" \
+            --data "$RUNNER_TEMP/comparison-data" --output "$RUNNER_TEMP/comparison-output"
+          python -m pip freeze > "$RUNNER_TEMP/comparison-output/$BACKEND-dependencies.txt"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: comparison-${{ matrix.backend }}
+          path: ${{ runner.temp }}/comparison-output/
+          if-no-files-found: error
+          retention-days: 30
+
+  report:
+    name: Render comparative results
+    needs: benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: comparison-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/comparison-input
+      - name: Validate and plot
+        run: |
+          python scripts/render_memory_comparison.py "$RUNNER_TEMP/comparison-input" \
+            "$RUNNER_TEMP/comparison-public" --profile "$PROFILE" \
+            --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
+          cat "$RUNNER_TEMP/comparison-public/README.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: comparison-report
+          path: ${{ runner.temp }}/comparison-public/
+          if-no-files-found: error
+          retention-days: 90
+
+  publish:
+    name: Publish successful research results
+    needs: report
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.profile == 'research')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: comparison-report
+          path: ${{ runner.temp }}/comparison-public
+      - name: Update comparison-results branch
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin refs/heads/comparison-results; then
+            git fetch --no-tags origin refs/heads/comparison-results
+            git show FETCH_HEAD:README.md | grep -F '<!-- HIPPOCAMPAI_COMPARISON_PUBLISHER -->' >/dev/null
+            git switch -c comparison-results FETCH_HEAD
+          else
+            status=$?
+            if [ "$status" -ne 2 ]; then exit "$status"; fi
+            git switch --orphan comparison-results
+          fi
+          cp "$RUNNER_TEMP/comparison-public/README.md" README.md
+          cp "$RUNNER_TEMP/comparison-public/comparison.svg" comparison.svg
+          cp "$RUNNER_TEMP/comparison-public/comparison.json" comparison.json
+          git add README.md comparison.svg comparison.json
+          if git diff --cached --quiet; then
+            echo "No report changes."
+            exit 0
+          fi
+          git commit -m "Update measured memory comparison"
+          git push origin HEAD:refs/heads/comparison-results

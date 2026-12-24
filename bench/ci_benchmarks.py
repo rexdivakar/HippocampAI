@@ -45,8 +45,8 @@ def main() -> int:
             rank2 = [rank1[0], *reversed(rank1[1:])]
 
             def fuse():
-                result = reciprocal_rank_fusion([rank1, rank2], k=60, c=60)
-                if not result or result[0][0] != "doc-0":
+                result = reciprocal_rank_fusion([rank1, rank2], k=size, c=60)
+                if len(result) != size or result[0][0] != "doc-0":
                     raise RuntimeError("Incorrect rank fusion result")
                 return result
 
@@ -65,34 +65,62 @@ def main() -> int:
             qdrant_api_key=os.environ["QDRANT_API_KEY"],
             collection_facts=f"ci_benchmark_facts_{token}",
             collection_prefs=f"ci_benchmark_prefs_{token}",
+            llm_provider="none",
+            allow_cloud=False,
+            user_auth=False,
             enable_telemetry=False,
         )
+
+        if client.llm is not None:
+            raise RuntimeError("Benchmark must not initialize an LLM")
 
         cases = [
             (
                 f"benchmark_{token}_{i}",
-                f"Benchmark record {i}: preferred editor is VS Code.",
+                (
+                    f"Benchmark record {i}: work location is Raleigh."
+                    if i % 2 == 0
+                    else f"Benchmark record {i}: preferred editor is VS Code."
+                ),
+                "fact" if i % 2 == 0 else "preference",
             )
             for i in range(20)
         ]
+
+        # Verify that each query reaches its intended collection.
+        for _, text, memory_type in cases:
+            expected_route = "facts" if memory_type == "fact" else "prefs"
+            actual_route = client.retriever.router.route(text)
+
+            if actual_route not in (expected_route, "both"):
+                raise RuntimeError(
+                    f"Unexpected query route: {actual_route}; expected {expected_route}"
+                )
 
         pending = iter(cases)
         stored = []
 
         def ingest():
-            user, text = next(pending)
+            user, text, memory_type = next(pending)
 
             memory = client.remember(
                 text,
                 user_id=user,
-                type="fact",
+                type=memory_type,
                 importance=5.0,
             )
 
             if not memory.id or memory.user_id != user:
                 raise RuntimeError("Invalid stored memory")
 
-            stored.append((user, text, memory.id))
+            if memory.type.value != memory_type:
+                raise RuntimeError(
+                    f"Memory incorrectly classified: "
+                    f"expected={memory_type}, "
+                    f"actual={memory.type.value}"
+                )
+
+            stored.append((user, text, memory.id, memory_type))
 
         suite.results.append(
             run_benchmark(
@@ -106,10 +134,31 @@ def main() -> int:
         if len(stored) != len(cases):
             raise RuntimeError("Memory ingestion failed")
 
+        for user, _, memory_id, memory_type in stored:
+            collection = (
+                client.qdrant.collection_facts
+                if memory_type == "fact"
+                else client.qdrant.collection_prefs
+            )
+
+            record = client.qdrant.get(
+                collection_name=collection,
+                id=memory_id,
+            )
+
+            if (
+                not record
+                or record["payload"].get("user_id") != user
+                or record["payload"].get("type") != memory_type
+            ):
+                raise RuntimeError(
+                    f"Memory missing from expected collection: {collection}, id={memory_id}"
+                )
+
         recalls = iter(stored)
 
         def recall():
-            user, text, expected_id = next(recalls)
+            user, text, expected_id, memory_type = next(recalls)
 
             results = client.recall(
                 text,
@@ -117,11 +166,18 @@ def main() -> int:
                 k=5,
             )
 
+            if any(result.memory.user_id != user for result in results):
+                raise RuntimeError("Recall violated user isolation")
+
             if not any(
                 result.memory.id == expected_id and result.memory.user_id == user
                 for result in results
             ):
-                raise RuntimeError("Recall failed to retrieve the expected memory")
+                raise RuntimeError(
+                    f"Recall failed: type={memory_type}, "
+                    f"expected={expected_id}, "
+                    f"returned={len(results)} results"
+                )
 
         suite.results.append(
             run_benchmark(
