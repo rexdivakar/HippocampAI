@@ -97,7 +97,7 @@ jobs:
       - name: Install project and test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e '.[dev,saas]' pytest-cov qdrant-client==1.21.0
+          python -m pip install -e '.[dev,saas]' pytest-cov "qdrant-client==1.20.1; python_version < '3.11'" "qdrant-client==1.21.0; python_version >= '3.11'"
       - name: Run unit tests
         run: |
           if [ "${{ matrix.python-version }}" = "3.11" ]; then
@@ -169,7 +169,7 @@ jobs:
       - name: Install project and test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e '.[dev,saas]' pytest-cov qdrant-client==1.21.0
+          python -m pip install -e '.[dev,saas]' pytest-cov "qdrant-client==1.20.1; python_version < '3.11'" "qdrant-client==1.21.0; python_version >= '3.11'"
       - name: Run integration-marked tests
         run: |
           pytest tests/ -m integration --timeout=120 -q --tb=short
