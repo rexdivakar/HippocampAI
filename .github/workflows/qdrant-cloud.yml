@@ -193,7 +193,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       qdrant:
-        image: qdrant/qdrant:v1.15.1
+        image: qdrant/qdrant:v1.20.4
         env:
           QDRANT__SERVICE__API_KEY: ci-local-only-not-a-secret
         ports:
@@ -233,9 +233,9 @@ jobs:
       - name: Install project and test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e '.[dev,saas]' pytest-cov
+          python -m pip install -e '.[dev,saas]' pytest-cov qdrant-client==1.21.0
       - name: Install benchmark runner
-        run: python -m pip install pytest-benchmark
+        run: python -m pip install "pytest==7.4.4" "pytest-benchmark==4.0.0" && python -m pip check
       - name: Run benchmark-marked tests
         run: |
           set +e
