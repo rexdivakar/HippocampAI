@@ -143,6 +143,12 @@ performance measurements, not production capacity guarantees.
 [Full metrics and methodology](https://github.com/rexdivakar/HippocampAI/tree/comparison-results) · [Raw JSON](https://github.com/rexdivakar/HippocampAI/blob/comparison-results/comparison.json) · [Comparison source](bench/compare_memory.py)
 
 Open-source, no-LLM **evidence retrieval** comparison against Mem0 OSS and LangGraph InMemoryStore, using a synthetic workload and a fixed LongMemEval-S subset. LoCoMo is available separately for non-commercial research (CC BY-NC 4.0) and is not automatically published. Recall@5 and latency are measured on isolated GitHub-hosted runners; this is not an official answer-accuracy leaderboard. LangGraph's baseline is volatile in-memory storage. Graphs appear after the first successful main-branch research run and refresh weekly.
+
+[Performance engineering and methodology](docs/PERFORMANCE.md)
+
+[![Measured category-level evidence recall](https://raw.githubusercontent.com/rexdivakar/HippocampAI/comparison-results/comparison-quality.svg)](https://github.com/rexdivakar/HippocampAI/tree/comparison-results)
+
+[Category-level raw data](https://github.com/rexdivakar/HippocampAI/blob/comparison-results/comparison-quality.json) are refreshed after successful main-branch research runs.
 <!-- MEMORY_COMPARISON_END -->
 
 
