@@ -8,9 +8,9 @@ from typing import Any, AsyncIterator, Optional, cast
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from hippocampai.adapters.factory import create_llm
 from pydantic import BaseModel, Field
 
+from hippocampai.adapters.factory import create_llm
 from hippocampai.config import get_config
 from hippocampai.embed.embedder import Embedder
 from hippocampai.models.memory import Memory, RetrievalResult

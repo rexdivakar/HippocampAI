@@ -5,7 +5,6 @@ import time
 from typing import Any, Optional
 
 import numpy as np
-from hippocampai.vector.write_lock import WriteLock
 from qdrant_client import QdrantClient
 from qdrant_client.http.exceptions import UnexpectedResponse
 from qdrant_client.models import (
@@ -26,6 +25,7 @@ from qdrant_client.models import (
 )
 
 from hippocampai.utils.retry import get_qdrant_retry_decorator
+from hippocampai.vector.write_lock import WriteLock
 
 logger = logging.getLogger(__name__)
 

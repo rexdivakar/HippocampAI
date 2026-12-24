@@ -685,7 +685,6 @@ def call_llm_for_consolidation(prompt: str, model: str, temperature: float) -> s
 
     try:
         from hippocampai.adapters.factory import create_llm
-
         from hippocampai.config import get_config
 
         config = get_config()

@@ -10,7 +10,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, cast
 
 import numpy as np
-from hippocampai.vector.write_lock import WriteLock
 
 from hippocampai.adapters.llm_base import BaseLLM
 from hippocampai.embed.embedder import Embedder
@@ -51,6 +50,7 @@ from hippocampai.retrieval.rerank import Reranker
 from hippocampai.retrieval.retriever import HybridRetriever
 from hippocampai.storage.redis_store import AsyncMemoryKVStore
 from hippocampai.vector.qdrant_store import QdrantStore
+from hippocampai.vector.write_lock import WriteLock
 
 logger = logging.getLogger(__name__)
 

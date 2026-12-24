@@ -6,9 +6,8 @@ from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 from uuid import uuid4
 
 import numpy as np
-from hippocampai.adapters.factory import create_llm
-from hippocampai.vector.write_lock import WriteLock
 
+from hippocampai.adapters.factory import create_llm
 from hippocampai.adapters.llm_base import BaseLLM
 from hippocampai.config import Config, get_config
 from hippocampai.embed.embedder import get_embedder
@@ -58,6 +57,7 @@ from hippocampai.storage import MemoryKVStore
 from hippocampai.telemetry import LLMInvocation, MemoryTrace, OperationType, get_telemetry
 from hippocampai.utils.context_injection import ContextInjector
 from hippocampai.vector.qdrant_store import QdrantStore
+from hippocampai.vector.write_lock import WriteLock
 from hippocampai.versioning import AuditEntry, ChangeType, MemoryVersionControl
 
 if TYPE_CHECKING:

@@ -163,7 +163,6 @@ Respond with ONLY the JSON object."""
         """Initialize using the same provider policy as the memory client."""
         try:
             from hippocampai.adapters.factory import create_llm
-
             from hippocampai.config import get_config
 
             self.llm = create_llm(get_config())
