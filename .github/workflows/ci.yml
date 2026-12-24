@@ -12,6 +12,17 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  frontend-build:
+    name: Frontend Docker build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Build production frontend image
+        run: docker build --file frontend/Dockerfile --tag hippocampai-frontend:ci frontend
+
   lint:
     name: Lint and type checks
     runs-on: ubuntu-latest
