@@ -29,7 +29,7 @@ from hippocampai.models.session import Session, SessionSearchResult, SessionStat
 from hippocampai.multiagent import MultiAgentManager
 from hippocampai.pipeline.consolidate import MemoryConsolidator
 from hippocampai.pipeline.conversation_memory import ConversationSummary, ConversationTurn
-from hippocampai.pipeline.dedup import MemoryDeduplicator
+from hippocampai.pipeline.dedup import MemoryDeduplicator, same_memory_identity
 from hippocampai.pipeline.entity_recognition import (
     Entity,
     EntityRecognizer,
@@ -941,16 +941,9 @@ class MemoryClient:
             self.telemetry.add_event(trace_id, "semantic_enrichment", status="success")
             self.telemetry.track_memory_size(memory.text_length, memory.token_count)
 
-            # Handle smart update with similar memories
-            memory, action = self._handle_smart_update(memory, trace_id, user_id)
-            if action == "skip":
-                self.telemetry.end_trace(trace_id, status="skipped", result={"reason": "similar"})
-                return memory
-            if action == "update":
-                self.telemetry.end_trace(trace_id, status="updated", result={"reason": "merged"})
-                return memory
-
-            # Check duplicates (basic dedup as fallback)
+            # Semantic similarity alone must not discard distinct facts.
+            # Explicit conflict resolution remains available below.
+            # Check exact duplicates within the same memory scope
             self.telemetry.add_event(trace_id, "deduplication_check", status="in_progress")
             dedup_action, dup_ids = self.deduplicator.check_duplicate(memory, user_id)
             self.telemetry.add_event(
@@ -960,24 +953,18 @@ class MemoryClient:
                 action=dedup_action,
                 duplicates=len(dup_ids),
             )
-            if dedup_action == "skip":
-                logger.info(f"Skipping duplicate memory: {memory.id}, type={memory.type}")
-                self.telemetry.end_trace(trace_id, status="skipped", result={"duplicate": True})
-                return memory
-            elif dedup_action == "update" and dup_ids:
-                # Reinforce the existing memory instead of creating a duplicate
+            if dedup_action in ("skip", "update") and dup_ids:
                 existing = self.get_memory(dup_ids[0])
-                if existing is not None:
-                    self.update_memory(
-                        existing.id,
-                        importance=min(1.0, existing.importance + 0.05),
-                        metadata=existing.metadata,
-                    )
-                    logger.info(f"Reinforced existing memory {existing.id} instead of duplicating")
+                if existing is not None and same_memory_identity(
+                    memory, existing.model_dump(mode="json")
+                ):
+                    logger.info(f"Returning existing exact duplicate: {existing.id}")
                     self.telemetry.end_trace(
-                        trace_id, status="reinforced", result={"existing_id": existing.id}
+                        trace_id, status="skipped", result={"existing_id": existing.id}
                     )
                     return existing
+                # The point may have disappeared after candidate discovery.
+                # Fall through to storing the newly requested memory.
 
             # Store in Qdrant
             collection = self._store_memory_in_qdrant(memory, trace_id)
