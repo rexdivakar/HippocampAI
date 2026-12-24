@@ -59,6 +59,7 @@ from hippocampai.storage import MemoryKVStore
 from hippocampai.telemetry import LLMInvocation, MemoryTrace, OperationType, get_telemetry
 from hippocampai.utils.context_injection import ContextInjector
 from hippocampai.vector.qdrant_store import QdrantStore
+from hippocampai.vector.write_lock import WriteLock
 from hippocampai.versioning import AuditEntry, ChangeType, MemoryVersionControl
 
 if TYPE_CHECKING:
@@ -558,7 +559,7 @@ class MemoryClient:
             user_id=user_id,
             session_id=session_id,
             type=MemoryType(type),
-            importance=importance or self.scorer.score(text, type),
+            importance=(importance if importance is not None else self.scorer.score(text, type)),
             tags=tags or [],
             expires_at=expires_at,
             agent_id=agent_id,
@@ -583,7 +584,7 @@ class MemoryClient:
             Tuple of (possibly updated memory, action taken or None if should continue)
         """
         self.telemetry.add_event(trace_id, "smart_update_check", status="in_progress")
-        existing_memories = self.get_memories(user_id, limit=100)
+        existing_memories = self.get_memories(user_id, limit=100, raise_on_error=True)
         similar = self.categorizer.find_similar_memories(
             memory, existing_memories, similarity_threshold=0.85
         )
@@ -607,29 +608,69 @@ class MemoryClient:
             updated_existing = self.smart_updater.update_confidence(
                 existing_memory, "reinforcement"
             )
-            self.update_memory(
+            reinforced = self.update_memory(
                 memory_id=existing_memory.id,
-                importance=updated_existing.confidence * 10,
+                confidence=updated_existing.confidence,
+                raise_on_error=True,
             )
+            if reinforced is None:  # deleted since it was listed, so store the new text
+                return memory, None
             logger.info(f"Skipping similar memory: {decision.reason}")
-            return existing_memory, "skip"
+            return reinforced, "skip"
 
-        if decision.action == "update" and decision.merged_memory:
-            self.update_memory(
+        if decision.action in ("update", "merge") and decision.merged_memory:
+            # Overwrite the existing record in place. If the write fails, the old
+            # memory is still there.
+            updated = self.update_memory(
                 memory_id=existing_memory.id,
                 text=decision.merged_memory.text,
                 importance=decision.merged_memory.importance,
                 tags=decision.merged_memory.tags,
+                confidence=decision.merged_memory.confidence,
+                raise_on_error=True,
             )
-            logger.info(f"Updated existing memory: {decision.reason}")
-            return decision.merged_memory, "update"
-
-        if decision.action == "merge" and decision.merged_memory:
-            self.delete_memory(existing_memory.id, user_id)
-            logger.info(f"Merged memories: {decision.reason}")
-            return decision.merged_memory, "continue"
+            if updated is None:  # deleted since it was listed, so store the new text
+                return memory, None
+            logger.info(f"Smart {decision.action} of existing memory: {decision.reason}")
+            return updated, "update"
 
         return memory, None
+
+    def write_lock(self, user_id: str) -> WriteLock:
+        """Keep other writers, on any machine, from adding memories for a user.
+
+        ``remember()`` takes this lock itself and it is not reentrant, so do not call
+        ``remember()`` while holding it.
+        """
+        return self.qdrant.write_lock(user_id)
+
+    def _store_unless_duplicate(
+        self, memory: Memory, trace_id: str, user_id: str, lock: WriteLock
+    ) -> tuple[Memory, Optional[str]]:
+        """Store a new memory or return an exact, active same-scope duplicate."""
+        self.telemetry.add_event(trace_id, "deduplication_check", status="in_progress")
+        dedup_action, dup_ids = self.deduplicator.check_duplicate(memory, user_id)
+        self.telemetry.add_event(
+            trace_id,
+            "deduplication_check",
+            status="success",
+            action=dedup_action,
+            duplicates=len(dup_ids),
+        )
+        if dedup_action in ("skip", "update") and dup_ids:
+            existing = self.get_memory(dup_ids[0], raise_on_error=True)
+            if existing is not None and same_memory_identity(
+                memory, existing.model_dump(mode="json")
+            ):
+                self.telemetry.end_trace(
+                    trace_id, status="skipped", result={"existing_id": existing.id}
+                )
+                return existing, None
+
+        lock.ensure_held()
+        collection = self._store_memory_in_qdrant(memory, trace_id)
+        self.retriever.add_to_corpus(memory.id, memory.text, collection)
+        return memory, collection
 
     def _store_memory_in_qdrant(self, memory: Memory, trace_id: str) -> str:
         """Store memory in Qdrant and return collection name."""
@@ -941,36 +982,10 @@ class MemoryClient:
             self.telemetry.add_event(trace_id, "semantic_enrichment", status="success")
             self.telemetry.track_memory_size(memory.text_length, memory.token_count)
 
-            # Semantic similarity alone must not discard distinct facts.
-            # Explicit conflict resolution remains available below.
-            # Check exact duplicates within the same memory scope
-            self.telemetry.add_event(trace_id, "deduplication_check", status="in_progress")
-            dedup_action, dup_ids = self.deduplicator.check_duplicate(memory, user_id)
-            self.telemetry.add_event(
-                trace_id,
-                "deduplication_check",
-                status="success",
-                action=dedup_action,
-                duplicates=len(dup_ids),
-            )
-            if dedup_action in ("skip", "update") and dup_ids:
-                existing = self.get_memory(dup_ids[0])
-                if existing is not None and same_memory_identity(
-                    memory, existing.model_dump(mode="json")
-                ):
-                    logger.info(f"Returning existing exact duplicate: {existing.id}")
-                    self.telemetry.end_trace(
-                        trace_id, status="skipped", result={"existing_id": existing.id}
-                    )
-                    return existing
-                # The point may have disappeared after candidate discovery.
-                # Fall through to storing the newly requested memory.
-
-            # Store in Qdrant
-            collection = self._store_memory_in_qdrant(memory, trace_id)
-
-            # Incrementally update BM25 so new memory is immediately searchable
-            self.retriever.add_to_corpus(memory.id, memory.text, collection)
+            with self.write_lock(user_id) as lock:
+                memory, collection = self._store_unless_duplicate(memory, trace_id, user_id, lock)
+            if collection is None:
+                return memory
 
             # Update knowledge graph (real-time incremental)
             if self.config.enable_realtime_graph:
@@ -1397,12 +1412,12 @@ class MemoryClient:
         return by_type
 
     def _find_memory_in_collections(
-        self, memory_id: str, trace_id: str
+        self, memory_id: str, trace_id: str, raise_on_error: bool = False
     ) -> tuple[Optional[dict[str, Any]], Optional[str]]:
         """Find memory in collections and return (memory_data, collection_name)."""
         for coll in [self.config.collection_facts, self.config.collection_prefs]:
             self.telemetry.add_event(trace_id, f"fetch_from_{coll}", status="in_progress")
-            memory_data = self.qdrant.get(coll, memory_id)
+            memory_data = self.qdrant.get(coll, memory_id, raise_on_error=raise_on_error)
             if memory_data:
                 self.telemetry.add_event(trace_id, f"fetch_from_{coll}", status="success")
                 return memory_data, coll
@@ -1418,6 +1433,7 @@ class MemoryClient:
         metadata: Optional[dict[str, Any]],
         expires_at: Optional[datetime],
         trace_id: str,
+        confidence: Optional[float] = None,
     ) -> Optional[list[float]]:
         """Apply updates to memory and return new vector if text changed."""
         vector = None
@@ -1437,6 +1453,8 @@ class MemoryClient:
             memory.metadata.update(metadata)
         if expires_at is not None:
             memory.expires_at = expires_at
+        if confidence is not None:
+            memory.confidence = confidence
 
         memory.updated_at = datetime.now(timezone.utc)
         return vector.tolist() if vector is not None else None
@@ -1488,8 +1506,14 @@ class MemoryClient:
         tags: Optional[list[str]] = None,
         metadata: Optional[dict[str, Any]] = None,
         expires_at: Optional[datetime] = None,
+        confidence: Optional[float] = None,
+        raise_on_error: bool = False,
     ) -> Optional[Memory]:
-        """Update an existing memory."""
+        """Update an existing memory.
+
+        Returns None if the memory does not exist. A failed update also returns None,
+        unless ``raise_on_error`` is set.
+        """
         trace_id = self.telemetry.start_trace(
             operation=OperationType.UPDATE,
             user_id="system",
@@ -1498,7 +1522,9 @@ class MemoryClient:
 
         try:
             # Find memory in collections
-            memory_data, collection = self._find_memory_in_collections(memory_id, trace_id)
+            memory_data, collection = self._find_memory_in_collections(
+                memory_id, trace_id, raise_on_error=raise_on_error
+            )
             if not memory_data or collection is None:
                 logger.warning(f"Memory {memory_id} not found")
                 self.telemetry.end_trace(trace_id, status="error", result={"error": "not_found"})
@@ -1507,7 +1533,7 @@ class MemoryClient:
             # Parse and update memory
             memory = Memory(**memory_data["payload"])
             vector = self._apply_memory_updates(
-                memory, text, importance, tags, metadata, expires_at, trace_id
+                memory, text, importance, tags, metadata, expires_at, trace_id, confidence
             )
 
             # Update in Qdrant
@@ -1519,17 +1545,23 @@ class MemoryClient:
                     vector=np.array(vector),
                     payload=memory.model_dump(mode="json"),
                 )
-            else:
-                self.qdrant.update(
-                    collection_name=collection,
-                    id=memory_id,
-                    payload=memory.model_dump(mode="json"),
-                )
+            elif not self.qdrant.update(
+                collection_name=collection,
+                id=memory_id,
+                payload=memory.model_dump(mode="json"),
+            ):
+                raise RuntimeError(f"Qdrant did not update memory {memory_id}")
+            if text is not None:
+                self.retriever.update_in_corpus(memory_id, memory.text, collection)
             self.telemetry.add_event(trace_id, "update_vector_store", status="success")
 
             logger.info(f"Updated memory: {memory_id}")
             updated_count = len(
-                [x for x in [text, importance, tags, metadata, expires_at] if x is not None]
+                [
+                    x
+                    for x in [text, importance, tags, metadata, expires_at, confidence]
+                    if x is not None
+                ]
             )
             self.telemetry.end_trace(
                 trace_id,
@@ -1566,10 +1598,18 @@ class MemoryClient:
         except Exception as e:
             logger.error(f"Failed to update memory {memory_id}: {e}")
             self.telemetry.end_trace(trace_id, status="error", result={"error": str(e)})
+            if raise_on_error:
+                raise
             return None
 
-    def delete_memory(self, memory_id: str, user_id: Optional[str] = None) -> bool:
-        """Delete a memory by ID."""
+    def delete_memory(
+        self, memory_id: str, user_id: Optional[str] = None, raise_on_error: bool = False
+    ) -> bool:
+        """Delete a memory by ID.
+
+        Returns False if the memory does not exist or belongs to someone other than
+        ``user_id``. A failed delete also returns False, unless ``raise_on_error`` is set.
+        """
         # Start telemetry trace
         trace_id = self.telemetry.start_trace(
             operation=OperationType.DELETE,
@@ -1583,7 +1623,7 @@ class MemoryClient:
             for coll in [self.config.collection_facts, self.config.collection_prefs]:
                 self.telemetry.add_event(trace_id, f"delete_from_{coll}", status="in_progress")
                 # Check if exists first
-                memory_data = self.qdrant.get(coll, memory_id)
+                memory_data = self.qdrant.get(coll, memory_id, raise_on_error=raise_on_error)
                 if memory_data:
                     # Verify user_id if provided
                     if user_id and memory_data["payload"].get("user_id") != user_id:
@@ -1596,6 +1636,7 @@ class MemoryClient:
                         return False
 
                     self.qdrant.delete(collection_name=coll, ids=[memory_id])
+                    self.retriever.remove_from_corpus([memory_id], coll)
                     deleted = True
                     self.telemetry.add_event(trace_id, f"delete_from_{coll}", status="success")
                     break
@@ -1659,14 +1700,17 @@ class MemoryClient:
         except Exception as e:
             logger.error(f"Failed to delete memory {memory_id}: {e}")
             self.telemetry.end_trace(trace_id, status="error", result={"error": str(e)})
+            if raise_on_error:
+                raise
             return False
 
-    def get_memory(self, memory_id: str) -> Optional[Memory]:
+    def get_memory(self, memory_id: str, raise_on_error: bool = False) -> Optional[Memory]:
         """
         Get a single memory by ID.
 
         Args:
             memory_id: Memory identifier
+            raise_on_error: Raise if the lookup fails instead of returning None
 
         Returns:
             Memory object if found, None otherwise
@@ -1681,6 +1725,7 @@ class MemoryClient:
             result = self.qdrant.get(
                 collection_name=self.config.collection_facts,
                 id=memory_id,
+                raise_on_error=raise_on_error,
             )
             if result:
                 return Memory(**result["payload"])
@@ -1689,6 +1734,7 @@ class MemoryClient:
             result = self.qdrant.get(
                 collection_name=self.config.collection_prefs,
                 id=memory_id,
+                raise_on_error=raise_on_error,
             )
             if result:
                 return Memory(**result["payload"])
@@ -1696,6 +1742,8 @@ class MemoryClient:
             return None
         except Exception as e:
             logger.error(f"Error retrieving memory {memory_id}: {e}")
+            if raise_on_error:
+                raise
             return None
 
     def get_memories(
@@ -1703,8 +1751,9 @@ class MemoryClient:
         user_id: str,
         filters: Optional[dict[str, Any]] = None,
         limit: int = 100,
+        raise_on_error: bool = False,
     ) -> list[Memory]:
-        """Get memories with advanced filtering (without semantic search).
+        """Get memories with advanced filtering (without semantic search), newest first.
 
         Args:
             user_id: User ID to filter by
@@ -1716,6 +1765,7 @@ class MemoryClient:
                 - max_importance: Maximum importance score
                 - include_expired: Include expired memories (default: False)
             limit: Maximum number of memories to return
+            raise_on_error: Raise if the query fails instead of returning an empty list
 
         Returns:
             List of Memory objects
@@ -1751,34 +1801,35 @@ class MemoryClient:
             if "tags" in filters:
                 qdrant_filters["tags"] = filters["tags"]
 
-            # Fetch from both collections
-            all_memories = []
+            def matches(memory: Memory) -> bool:
+                """Apply the filters that are not part of the Qdrant query."""
+                if not include_expired and memory.is_expired():
+                    return False
+                if min_importance is not None and memory.importance < min_importance:
+                    return False
+                return max_importance is None or memory.importance <= max_importance
+
+            # Fetch the newest matches from both collections
+            memories: list[Memory] = []
             for coll in [self.config.collection_facts, self.config.collection_prefs]:
                 self.telemetry.add_event(trace_id, f"fetch_from_{coll}", status="in_progress")
-                results = self.qdrant.scroll(
-                    collection_name=coll,
-                    filters=qdrant_filters,
-                    limit=limit,
-                )
-                all_memories.extend(results)
+                fetch_limit = limit
+                while True:
+                    results = self.qdrant.scroll(
+                        collection_name=coll,
+                        filters=qdrant_filters,
+                        limit=fetch_limit,
+                        newest_first=True,
+                    )
+                    matching = [m for m in (Memory(**d["payload"]) for d in results) if matches(m)]
+                    if len(matching) >= limit or len(results) < fetch_limit:
+                        break
+                    # Filtered-out memories used up part of the limit, so look further back
+                    fetch_limit *= 4
+                memories.extend(matching)
                 self.telemetry.add_event(
                     trace_id, f"fetch_from_{coll}", status="success", count=len(results)
                 )
-
-            # Parse into Memory objects
-            memories = []
-            for data in all_memories:
-                memory = Memory(**data["payload"])
-
-                # Apply additional filters
-                if not include_expired and memory.is_expired():
-                    continue
-                if min_importance is not None and memory.importance < min_importance:
-                    continue
-                if max_importance is not None and memory.importance > max_importance:
-                    continue
-
-                memories.append(memory)
 
             # Sort by creation date (most recent first)
             memories.sort(key=lambda m: m.created_at, reverse=True)
@@ -1791,6 +1842,8 @@ class MemoryClient:
         except Exception as e:
             logger.error(f"Failed to get memories: {e}")
             self.telemetry.end_trace(trace_id, status="error", result={"error": str(e)})
+            if raise_on_error:
+                raise
             return []
 
     def expire_memories(self, user_id: Optional[str] = None) -> int:
@@ -1829,6 +1882,7 @@ class MemoryClient:
 
                 if expired_ids:
                     self.qdrant.delete(collection_name=coll, ids=expired_ids)
+                    self.retriever.remove_from_corpus(expired_ids, coll)
                     expired_count += len(expired_ids)
 
                 self.telemetry.add_event(

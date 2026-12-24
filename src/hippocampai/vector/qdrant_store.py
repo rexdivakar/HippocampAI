@@ -8,6 +8,7 @@ import numpy as np
 from qdrant_client import QdrantClient
 from qdrant_client.http.exceptions import UnexpectedResponse
 from qdrant_client.models import (
+    Direction,
     Distance,
     FieldCondition,
     Filter,
@@ -15,6 +16,7 @@ from qdrant_client.models import (
     MatchAny,
     MatchValue,
     OptimizersConfigDiff,
+    OrderBy,
     PayloadSchemaType,
     PointStruct,
     SearchParams,
@@ -23,6 +25,7 @@ from qdrant_client.models import (
 )
 
 from hippocampai.utils.retry import get_qdrant_retry_decorator
+from hippocampai.vector.write_lock import WriteLock
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +59,8 @@ class QdrantStore:
         self.hnsw_m = hnsw_m
         self.ef_construction = ef_construction
         self.ef_search = ef_search
+        self.collection_locks = f"{collection_facts}_locks"
+        self._locks_ready = False
 
         logger.info(f"Connected to Qdrant at {resolved_url}")
         self._ensure_collections()
@@ -409,6 +414,7 @@ class QdrantStore:
         limit: int = 100,
         include_deleted: bool = False,
         include_archived: bool = False,
+        newest_first: bool = False,
     ) -> list[dict[str, Any]]:
         """Scroll through points (with automatic retry on transient failures).
 
@@ -418,6 +424,8 @@ class QdrantStore:
             limit: Maximum number of results
             include_deleted: If True, include soft-deleted memories
             include_archived: If True, include archived memories
+            newest_first: If True, return the most recently created points first.
+                Qdrant otherwise returns points in id order.
         """
         must_conditions = []
         must_not_conditions = []
@@ -493,6 +501,9 @@ class QdrantStore:
                 limit=limit,
                 with_payload=True,
                 with_vectors=False,
+                order_by=(
+                    OrderBy(key="created_at", direction=Direction.DESC) if newest_first else None
+                ),
             )
             return [{"id": str(r.id), "payload": r.payload} for r in results]
         except UnexpectedResponse as e:
@@ -520,8 +531,14 @@ class QdrantStore:
         )
 
     @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
-    def get(self, collection_name: str, id: str) -> Optional[dict[str, Any]]:
-        """Get a single point by ID (with automatic retry on transient failures)."""
+    def get(
+        self, collection_name: str, id: str, raise_on_error: bool = False
+    ) -> Optional[dict[str, Any]]:
+        """Get a single point by ID (with automatic retry on transient failures).
+
+        A failed lookup returns None, like a missing point, unless ``raise_on_error``
+        is set.
+        """
         # If collection doesn't exist, nothing to get
         if not self.client.collection_exists(collection_name):
             logger.warning(f"Collection {collection_name} does not exist.")
@@ -539,6 +556,8 @@ class QdrantStore:
             return None
         except Exception as e:
             logger.error(f"Failed to get point {id}: {e}")
+            if raise_on_error:
+                raise
             return None
 
     @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
@@ -559,6 +578,22 @@ class QdrantStore:
         except Exception as e:
             logger.error(f"Failed to update point {id}: {e}")
             return False
+
+    def write_lock(self, user_id: str) -> WriteLock:
+        """Lock one user's memories against other writers on any machine.
+
+        Use it as a context manager around a duplicate check and the insert that depends
+        on it.
+        """
+        if not self._locks_ready:
+            try:
+                self.client.create_collection(self.collection_locks, vectors_config={})
+            except Exception:
+                # Usually it exists already, or another writer is creating it right now
+                if not self.client.collection_exists(self.collection_locks):
+                    raise
+            self._locks_ready = True
+        return WriteLock(self.client, self.collection_locks, user_id)
 
     def create_snapshot(self, collection_name: str) -> str:
         """Create collection snapshot."""

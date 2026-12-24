@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import weakref
+from contextlib import AsyncExitStack
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, cast
 
@@ -49,6 +50,7 @@ from hippocampai.retrieval.rerank import Reranker
 from hippocampai.retrieval.retriever import HybridRetriever
 from hippocampai.storage.redis_store import AsyncMemoryKVStore
 from hippocampai.vector.qdrant_store import QdrantStore
+from hippocampai.vector.write_lock import WriteLock
 
 logger = logging.getLogger(__name__)
 
@@ -444,13 +446,33 @@ class MemoryManagementService:
             user_id=user_id,
             session_id=session_id,
             type=MemoryType(memory_type),
-            importance=importance or 5.0,
+            importance=importance if importance is not None else 5.0,
             tags=tags or [],
             metadata=metadata or {},
         )
         if ttl_days:
             memory.expires_at = datetime.now(timezone.utc) + timedelta(days=ttl_days)
         memory.calculate_size_metrics()
+
+        async with self.qdrant.write_lock(user_id) as lock:
+            return await self._store_unless_duplicate(
+                memory, metadata, check_duplicate, check_conflicts, auto_resolve_conflicts, lock
+            )
+
+    async def _store_unless_duplicate(
+        self,
+        memory: Memory,
+        metadata: Optional[dict[str, Any]],
+        check_duplicate: bool,
+        check_conflicts: bool,
+        auto_resolve_conflicts: bool,
+        lock: WriteLock,
+    ) -> Memory:
+        """Check a new memory against the existing ones and store it.
+
+        ``lock`` must be held, so that no other writer adds a similar memory meanwhile.
+        """
+        text, user_id, memory_type = memory.text, memory.user_id, memory.type.value
 
         # Check duplicates
         if check_duplicate:
@@ -484,6 +506,7 @@ class MemoryManagementService:
                     memory = result
 
         # Store and cache
+        lock.ensure_held()
         await self._store_and_cache_memory(memory, text)
         logger.info(f"Created memory {memory.id} for user {user_id}")
         return memory
@@ -781,6 +804,22 @@ class MemoryManagementService:
         texts = [m.text for m in memory_objects]
         vectors = self.embedder.encode(texts)  # Batch encoding in parallel
 
+        async with AsyncExitStack() as stack:
+            # A fixed order, so that overlapping batches cannot wait for each other
+            locks = [
+                await stack.enter_async_context(self.qdrant.write_lock(user_id))
+                for user_id in sorted({m.user_id for m in memory_objects})
+            ]
+            return await self._store_batch(memory_objects, vectors, check_duplicates, locks)
+
+    async def _store_batch(
+        self,
+        memory_objects: list[Memory],
+        vectors: np.ndarray,
+        check_duplicates: bool,
+        locks: list[WriteLock],
+    ) -> list[Memory]:
+        """Store the memories that are not duplicates. ``locks`` must be held."""
         # Phase 3: Optionally check for duplicates
         if check_duplicates:
             # Note: Bulk duplicate checking can be optimized in future
@@ -821,6 +860,9 @@ class MemoryManagementService:
                 prefs_memories.append(memory)
                 prefs_vectors.append(vector)
                 prefs_ids.append(memory.id)
+
+        for lock in locks:
+            lock.ensure_held()
 
         # Bulk upsert facts
         if facts_memories:
