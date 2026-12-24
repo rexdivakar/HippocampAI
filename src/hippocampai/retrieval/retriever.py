@@ -187,9 +187,10 @@ class HybridRetriever:
         are immediately searchable via keyword lookup without requiring a full
         Qdrant scroll on the next recall().
 
-        If the BM25 index has not been initialised yet (no recall() has been
-        made), the entry is buffered in the corpus list and the index will be
-        built on the first rebuild_bm25() call.
+        For owner-scoped calls, only update an index already built for that
+        owner. Other owners' writes are picked up from Qdrant on their next
+        recall. Legacy unscoped calls are retained for compatibility; candidate
+        payload ownership is still verified when retrieving.
         """
         with self._bm25_lock:
             if user_id is not None and user_id != self._bm25_owner:

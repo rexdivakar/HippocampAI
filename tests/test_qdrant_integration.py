@@ -205,16 +205,22 @@ class TestBM25IncrementalUpdate:
         )
 
     def test_corpus_grows_after_each_remember(self, client, user_id) -> None:
-        initial_facts_count = len(client.retriever.corpus_facts)
-        initial_prefs_count = len(client.retriever.corpus_prefs)
+        # The shared client retains the most recently recalled user's index.
+        # Initialize this test's tenant explicitly before checking incremental writes.
+        client.retriever.rebuild_bm25(user_id)
+        existing = set(client.retriever.corpus_facts + client.retriever.corpus_prefs)
+        own = client.remember("A brand new fact for the corpus", user_id=user_id, type="fact")
+        after = set(client.retriever.corpus_facts + client.retriever.corpus_prefs)
+        assert after == existing | {(own.id, own.text)}
 
-        client.remember("A brand new fact for the corpus", user_id=user_id)
-
-        total_after = len(client.retriever.corpus_facts) + len(client.retriever.corpus_prefs)
-        total_before = initial_facts_count + initial_prefs_count
-        assert total_after > total_before, (
-            "Corpus should grow after remember() call via add_to_corpus"
+        other = client.remember(
+            "A different owner's fact", user_id=f"{user_id}-other", type="fact"
         )
+        assert set(client.retriever.corpus_facts + client.retriever.corpus_prefs) == after
+        client.retriever.rebuild_bm25(other.user_id)
+        other_corpus = set(client.retriever.corpus_facts + client.retriever.corpus_prefs)
+        assert (other.id, other.text) in other_corpus
+        assert (own.id, own.text) not in other_corpus
 
 
 # ---------------------------------------------------------------------------
