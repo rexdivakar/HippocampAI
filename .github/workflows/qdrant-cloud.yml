@@ -179,7 +179,7 @@ jobs:
 
   benchmark:
     name: Memory benchmarks
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.task == 'all' || inputs.task == 'benchmark')
+    if: (github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.task == 'all')) || (github.event_name == 'workflow_dispatch' && inputs.task == 'benchmark')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     services:
@@ -234,24 +234,24 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e '.[dev,saas]' pytest-cov qdrant-client==1.21.0
-      - name: Install benchmark runner
-        run: python -m pip install "pytest==7.4.4" "pytest-benchmark==4.0.0" && python -m pip check
-      - name: Run benchmark-marked tests
+      - name: Validate dependencies
+        run: python -m pip check
+      - name: Run memory performance benchmarks
+        run: python -m bench.ci_benchmarks
+      - name: Publish benchmark summary
+        if: always()
         run: |
-          set +e
-          pytest tests/ -m benchmark --benchmark-json=benchmark.json --timeout=180
-          rc=$?
-          set -e
-          if [ "$rc" -eq 5 ]; then
-            echo "::warning::No benchmark-marked tests collected. Add retrieval, recall and latency benchmarks."
-            exit 0
+          if [ -f benchmark.md ]; then
+            cat benchmark.md >> "$GITHUB_STEP_SUMMARY"
           fi
-          exit "$rc"
       - name: Upload memory-benchmark
+        if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: memory-benchmark
-          path: benchmark.json
+          path: |
+            benchmark.json
+            benchmark.md
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
           overwrite: true
