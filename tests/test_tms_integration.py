@@ -43,10 +43,13 @@ pytestmark = [
 @pytest.fixture(scope="module")
 def tms_client():
     """A MemoryClient with TMS enabled. Cached for the module to amortize init."""
-    os.environ["HIPPOCAMPAI_ENABLE_TMS"] = "true"
     from hippocampai import MemoryClient
+    from hippocampai.config import Config
 
-    return MemoryClient()
+    # Construct fresh settings instead of using the cached get_config().
+    config = Config()
+    config.enable_truth_maintenance = True
+    return MemoryClient(config=config)
 
 
 def test_remember_records_belief_at_high_importance(tms_client) -> None:
@@ -99,6 +102,9 @@ def test_bitemporal_time_travel(tms_client) -> None:
     assert new_version.supersedes == fact.id
 
     store = tms_client._get_bitemporal_store()
+    prior_version = store.get_fact_by_id(fact.id)
+    assert prior_version is not None
+    assert prior_version.valid_to == new_version.valid_from
     six_months_ago = store.get_latest_valid_fact(
         entity_id="carol", property_name="title", user_id=uid,
         as_of=now - timedelta(days=180),

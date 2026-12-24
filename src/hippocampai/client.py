@@ -1002,7 +1002,7 @@ class MemoryClient:
                         memory_id=memory.id,
                         text=text,
                         user_id=user_id,
-                        confidence=importance if importance is not None else 0.5,
+                        confidence=importance / 10.0 if importance is not None else 0.5,
                         justification_type="direct_observation",
                     )
                 except Exception as tms_err:

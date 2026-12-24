@@ -1,0 +1,8 @@
+# Individually verified historical project IDs / documentation placeholders.
+ac0a1c51d16021301787975f4555266a5a413de0:sonar-project.properties:generic-api-key:1
+53ce41e10e0a56bf2dff8c78f1ada0af2c825af9:sonar-project.properties:generic-api-key:1
+4580d8430fd871125cf739d86b61dd571337aa17:sonar-project.properties:generic-api-key:1
+14c84942d0963a1229348d486c860035eb78f6bf:docs/SAAS_GUIDE.md:curl-auth-header:266
+14c84942d0963a1229348d486c860035eb78f6bf:docs/SAAS_GUIDE.md:curl-auth-header:281
+14c84942d0963a1229348d486c860035eb78f6bf:docs/SAAS_GUIDE.md:curl-auth-header:310
+14c84942d0963a1229348d486c860035eb78f6bf:docs/SAAS_GUIDE.md:curl-auth-header:318
