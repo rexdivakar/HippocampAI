@@ -666,3 +666,7 @@ client.rate_recall(
 ```
 
 **[Full API Reference](docs/LIBRARY_COMPLETE_REFERENCE.md)** | **[REST API Reference](docs/SAAS_API_COMPLETE_REFERENCE.md)**
+
+### Production compatibility baseline
+
+[Compatibility contract, test requirements and benchmark policy](docs/PRODUCTION_BASELINE.md). Provider claims require dedicated verification; the measured retrieval comparison is published separately.
