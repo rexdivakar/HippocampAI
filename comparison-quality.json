@@ -1,0 +1,170 @@
+[
+  {
+    "backend": "hippocampai",
+    "suite": "synthetic",
+    "category": "fact",
+    "questions": 44,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "hippocampai",
+    "suite": "synthetic",
+    "category": "preference",
+    "questions": 52,
+    "recall_at_5": 0.6923076923076923
+  },
+  {
+    "backend": "hippocampai",
+    "suite": "longmemeval",
+    "category": "knowledge-update",
+    "questions": 1,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "hippocampai",
+    "suite": "longmemeval",
+    "category": "multi-session",
+    "questions": 1,
+    "recall_at_5": 0.5
+  },
+  {
+    "backend": "hippocampai",
+    "suite": "longmemeval",
+    "category": "single-session-assistant",
+    "questions": 1,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "hippocampai",
+    "suite": "longmemeval",
+    "category": "single-session-preference",
+    "questions": 1,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "hippocampai",
+    "suite": "longmemeval",
+    "category": "single-session-user",
+    "questions": 1,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "hippocampai",
+    "suite": "longmemeval",
+    "category": "temporal-reasoning",
+    "questions": 1,
+    "recall_at_5": 0.5
+  },
+  {
+    "backend": "mem0",
+    "suite": "synthetic",
+    "category": "fact",
+    "questions": 44,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "mem0",
+    "suite": "synthetic",
+    "category": "preference",
+    "questions": 52,
+    "recall_at_5": 0.5576923076923077
+  },
+  {
+    "backend": "mem0",
+    "suite": "longmemeval",
+    "category": "knowledge-update",
+    "questions": 1,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "mem0",
+    "suite": "longmemeval",
+    "category": "multi-session",
+    "questions": 1,
+    "recall_at_5": 0.5
+  },
+  {
+    "backend": "mem0",
+    "suite": "longmemeval",
+    "category": "single-session-assistant",
+    "questions": 1,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "mem0",
+    "suite": "longmemeval",
+    "category": "single-session-preference",
+    "questions": 1,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "mem0",
+    "suite": "longmemeval",
+    "category": "single-session-user",
+    "questions": 1,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "mem0",
+    "suite": "longmemeval",
+    "category": "temporal-reasoning",
+    "questions": 1,
+    "recall_at_5": 0.0
+  },
+  {
+    "backend": "langgraph",
+    "suite": "synthetic",
+    "category": "fact",
+    "questions": 44,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "langgraph",
+    "suite": "synthetic",
+    "category": "preference",
+    "questions": 52,
+    "recall_at_5": 0.5576923076923077
+  },
+  {
+    "backend": "langgraph",
+    "suite": "longmemeval",
+    "category": "knowledge-update",
+    "questions": 1,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "langgraph",
+    "suite": "longmemeval",
+    "category": "multi-session",
+    "questions": 1,
+    "recall_at_5": 0.5
+  },
+  {
+    "backend": "langgraph",
+    "suite": "longmemeval",
+    "category": "single-session-assistant",
+    "questions": 1,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "langgraph",
+    "suite": "longmemeval",
+    "category": "single-session-preference",
+    "questions": 1,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "langgraph",
+    "suite": "longmemeval",
+    "category": "single-session-user",
+    "questions": 1,
+    "recall_at_5": 1.0
+  },
+  {
+    "backend": "langgraph",
+    "suite": "longmemeval",
+    "category": "temporal-reasoning",
+    "questions": 1,
+    "recall_at_5": 0.0
+  }
+]

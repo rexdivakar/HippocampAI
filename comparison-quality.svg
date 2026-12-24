@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1230">
+<rect width="100%" height="100%" rx="14" fill="#101827"/>
+<text x="25" y="35" font-size="24" fill="#e2e8f0" font-family="Arial,sans-serif">Evidence recall@5 by question category</text>
+<text x="25" y="62" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">Higher is better • same questions • descriptive subset scores</text>
+<text x="25" y="84" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">Not answer accuracy. Small categories have limited statistical power.</text>
+<text x="25" y="110" font-size="16" fill="#e2e8f0" font-family="Arial,sans-serif">longmemeval / knowledge-update (1 questions)</text>
+<text x="25" y="142" font-size="14" fill="#38bdf8" font-family="Arial,sans-serif">HippocampAI</text>
+<rect x="280" y="125" width="530.00" height="22" rx="3" fill="#38bdf8"/>
+<text x="820.0" y="142" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="174" font-size="14" fill="#a78bfa" font-family="Arial,sans-serif">Mem0 OSS</text>
+<rect x="280" y="157" width="530.00" height="22" rx="3" fill="#a78bfa"/>
+<text x="820.0" y="174" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="206" font-size="14" fill="#34d399" font-family="Arial,sans-serif">LangGraph InMemoryStore</text>
+<rect x="280" y="189" width="530.00" height="22" rx="3" fill="#34d399"/>
+<text x="820.0" y="206" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="250" font-size="16" fill="#e2e8f0" font-family="Arial,sans-serif">longmemeval / multi-session (1 questions)</text>
+<text x="25" y="282" font-size="14" fill="#38bdf8" font-family="Arial,sans-serif">HippocampAI</text>
+<rect x="280" y="265" width="265.00" height="22" rx="3" fill="#38bdf8"/>
+<text x="555.0" y="282" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">50.0%</text>
+<text x="25" y="314" font-size="14" fill="#a78bfa" font-family="Arial,sans-serif">Mem0 OSS</text>
+<rect x="280" y="297" width="265.00" height="22" rx="3" fill="#a78bfa"/>
+<text x="555.0" y="314" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">50.0%</text>
+<text x="25" y="346" font-size="14" fill="#34d399" font-family="Arial,sans-serif">LangGraph InMemoryStore</text>
+<rect x="280" y="329" width="265.00" height="22" rx="3" fill="#34d399"/>
+<text x="555.0" y="346" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">50.0%</text>
+<text x="25" y="390" font-size="16" fill="#e2e8f0" font-family="Arial,sans-serif">longmemeval / single-session-assistant (1 questions)</text>
+<text x="25" y="422" font-size="14" fill="#38bdf8" font-family="Arial,sans-serif">HippocampAI</text>
+<rect x="280" y="405" width="530.00" height="22" rx="3" fill="#38bdf8"/>
+<text x="820.0" y="422" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="454" font-size="14" fill="#a78bfa" font-family="Arial,sans-serif">Mem0 OSS</text>
+<rect x="280" y="437" width="530.00" height="22" rx="3" fill="#a78bfa"/>
+<text x="820.0" y="454" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="486" font-size="14" fill="#34d399" font-family="Arial,sans-serif">LangGraph InMemoryStore</text>
+<rect x="280" y="469" width="530.00" height="22" rx="3" fill="#34d399"/>
+<text x="820.0" y="486" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="530" font-size="16" fill="#e2e8f0" font-family="Arial,sans-serif">longmemeval / single-session-preference (1 questions)</text>
+<text x="25" y="562" font-size="14" fill="#38bdf8" font-family="Arial,sans-serif">HippocampAI</text>
+<rect x="280" y="545" width="530.00" height="22" rx="3" fill="#38bdf8"/>
+<text x="820.0" y="562" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="594" font-size="14" fill="#a78bfa" font-family="Arial,sans-serif">Mem0 OSS</text>
+<rect x="280" y="577" width="530.00" height="22" rx="3" fill="#a78bfa"/>
+<text x="820.0" y="594" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="626" font-size="14" fill="#34d399" font-family="Arial,sans-serif">LangGraph InMemoryStore</text>
+<rect x="280" y="609" width="530.00" height="22" rx="3" fill="#34d399"/>
+<text x="820.0" y="626" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="670" font-size="16" fill="#e2e8f0" font-family="Arial,sans-serif">longmemeval / single-session-user (1 questions)</text>
+<text x="25" y="702" font-size="14" fill="#38bdf8" font-family="Arial,sans-serif">HippocampAI</text>
+<rect x="280" y="685" width="530.00" height="22" rx="3" fill="#38bdf8"/>
+<text x="820.0" y="702" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="734" font-size="14" fill="#a78bfa" font-family="Arial,sans-serif">Mem0 OSS</text>
+<rect x="280" y="717" width="530.00" height="22" rx="3" fill="#a78bfa"/>
+<text x="820.0" y="734" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="766" font-size="14" fill="#34d399" font-family="Arial,sans-serif">LangGraph InMemoryStore</text>
+<rect x="280" y="749" width="530.00" height="22" rx="3" fill="#34d399"/>
+<text x="820.0" y="766" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="810" font-size="16" fill="#e2e8f0" font-family="Arial,sans-serif">longmemeval / temporal-reasoning (1 questions)</text>
+<text x="25" y="842" font-size="14" fill="#38bdf8" font-family="Arial,sans-serif">HippocampAI</text>
+<rect x="280" y="825" width="265.00" height="22" rx="3" fill="#38bdf8"/>
+<text x="555.0" y="842" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">50.0%</text>
+<text x="25" y="874" font-size="14" fill="#a78bfa" font-family="Arial,sans-serif">Mem0 OSS</text>
+<rect x="280" y="857" width="0.00" height="22" rx="3" fill="#a78bfa"/>
+<text x="290.0" y="874" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">0.0%</text>
+<text x="25" y="906" font-size="14" fill="#34d399" font-family="Arial,sans-serif">LangGraph InMemoryStore</text>
+<rect x="280" y="889" width="0.00" height="22" rx="3" fill="#34d399"/>
+<text x="290.0" y="906" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">0.0%</text>
+<text x="25" y="950" font-size="16" fill="#e2e8f0" font-family="Arial,sans-serif">synthetic / fact (44 questions)</text>
+<text x="25" y="982" font-size="14" fill="#38bdf8" font-family="Arial,sans-serif">HippocampAI</text>
+<rect x="280" y="965" width="530.00" height="22" rx="3" fill="#38bdf8"/>
+<text x="820.0" y="982" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="1014" font-size="14" fill="#a78bfa" font-family="Arial,sans-serif">Mem0 OSS</text>
+<rect x="280" y="997" width="530.00" height="22" rx="3" fill="#a78bfa"/>
+<text x="820.0" y="1014" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="1046" font-size="14" fill="#34d399" font-family="Arial,sans-serif">LangGraph InMemoryStore</text>
+<rect x="280" y="1029" width="530.00" height="22" rx="3" fill="#34d399"/>
+<text x="820.0" y="1046" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">100.0%</text>
+<text x="25" y="1090" font-size="16" fill="#e2e8f0" font-family="Arial,sans-serif">synthetic / preference (52 questions)</text>
+<text x="25" y="1122" font-size="14" fill="#38bdf8" font-family="Arial,sans-serif">HippocampAI</text>
+<rect x="280" y="1105" width="366.92" height="22" rx="3" fill="#38bdf8"/>
+<text x="656.9230769230769" y="1122" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">69.2%</text>
+<text x="25" y="1154" font-size="14" fill="#a78bfa" font-family="Arial,sans-serif">Mem0 OSS</text>
+<rect x="280" y="1137" width="295.58" height="22" rx="3" fill="#a78bfa"/>
+<text x="585.5769230769231" y="1154" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">55.8%</text>
+<text x="25" y="1186" font-size="14" fill="#34d399" font-family="Arial,sans-serif">LangGraph InMemoryStore</text>
+<rect x="280" y="1169" width="295.58" height="22" rx="3" fill="#34d399"/>
+<text x="585.5769230769231" y="1186" font-size="14" fill="#e2e8f0" font-family="Arial,sans-serif">55.8%</text>
+</svg>
