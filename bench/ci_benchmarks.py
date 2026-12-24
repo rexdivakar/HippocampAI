@@ -113,6 +113,13 @@ def main() -> int:
             if not memory.id or memory.user_id != user:
                 raise RuntimeError("Invalid stored memory")
 
+            if memory.type.value != memory_type:
+                raise RuntimeError(
+                    f"Memory incorrectly classified: "
+                    f"expected={memory_type}, "
+                    f"actual={memory.type.value}"
+                )
+
             stored.append((user, text, memory.id, memory_type))
 
         suite.results.append(
@@ -126,6 +133,27 @@ def main() -> int:
 
         if len(stored) != len(cases):
             raise RuntimeError("Memory ingestion failed")
+
+        for user, _, memory_id, memory_type in stored:
+            collection = (
+                client.qdrant.collection_facts
+                if memory_type == "fact"
+                else client.qdrant.collection_prefs
+            )
+
+            record = client.qdrant.get(
+                collection_name=collection,
+                id=memory_id,
+            )
+
+            if (
+                not record
+                or record["payload"].get("user_id") != user
+                or record["payload"].get("type") != memory_type
+            ):
+                raise RuntimeError(
+                    f"Memory missing from expected collection: {collection}, id={memory_id}"
+                )
 
         recalls = iter(stored)
 

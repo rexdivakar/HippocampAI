@@ -156,7 +156,7 @@ Tags:"""
                 r"\b(will|going to)\b",
             ],
             MemoryType.PREFERENCE: [
-                r"\b(love|like|prefer|enjoy|favorite|hate|dislike)\b",
+                r"\b(love|like|prefer(?:s|red|ring|ences?)?|enjoy|favorite|hate|dislike)\b",
                 r"\b(i want|i need|i wish)(?! to)\b",  # Exclude "want to" which is a goal
             ],
             MemoryType.FACT: [
