@@ -64,4 +64,6 @@ gh workflow run memory-comparison.yml --repo rexdivakar/HippocampAI --ref main -
 
 The scheduled and successful main research runs publish the public README graphs
 and JSON via the existing `comparison-results` branch. The smoke profile is not
-published as the research leaderboard.
+published as the research leaderboard. For isolated external-service baselines
+using the same deterministic smoke protocol, see
+[Phase 2 isolated baseline and profile](PHASE2_BASELINE.md).

@@ -21,6 +21,25 @@ python -m bench.run_benchmarks \
   --context 50
 ```
 
+## Isolated external-service baseline
+
+To run the deterministic 48-question smoke protocol against an explicitly
+provided Qdrant/Redis test instance without weakening the localhost-only CI guard:
+
+```bash
+set -a; . ./.env; set +a
+export BASELINE_ALLOW_REMOTE=1   # required for non-loopback services
+python -m bench.run_isolated_baseline --profile smoke --output reports/phase2-smoke
+```
+
+The runner requires a unique `phase2bench_` collection namespace, snapshots
+pre-existing collections, and removes only collections created by the run. Add
+`--profile-dir reports/phase2-profile` to capture `ingest`/`recall` cProfile
+outputs. See [Phase 2 isolated baseline and profile](PHASE2_BASELINE.md) for the
+current measured baseline and safety/cleanup details. This runner is for
+baseline/profiling only; the published framework comparison still runs in its
+isolated GitHub Actions workflow.
+
 ## What's Measured
 
 ### Ingestion Throughput
