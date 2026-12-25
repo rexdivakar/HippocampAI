@@ -15,6 +15,10 @@ def main() -> None:
     parser.add_argument("--profile-dir", required=True, type=Path)
     options, remaining = parser.parse_known_args()
     options.profile_dir.mkdir(parents=True, exist_ok=True)
+    # A failed rerun must never leave profiles from a previous invocation.
+    for label in ("ingest", "recall"):
+        for extension in ("prof", "txt"):
+            (options.profile_dir / f"{label}.{extension}").unlink(missing_ok=True)
 
     ingestion = cProfile.Profile()
     recall = cProfile.Profile()

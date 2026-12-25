@@ -14,22 +14,22 @@ import time
 from pathlib import Path
 
 
-def score_rankings(rankings, constant):
+def score_rankings(rankings, constant, per_list_k=60):
     scores = {}
     for ranking in rankings:
-        for rank, doc in enumerate(ranking, 1):
+        for rank, doc in enumerate(ranking[:per_list_k], 1):
             scores[doc] = scores.get(doc, 0.0) + 1.0 / (constant + rank)
     return scores
 
 
-def full_sort(rankings, constant, limit):
-    scores = score_rankings(rankings, constant)
+def full_sort(rankings, constant, limit, per_list_k=60):
+    scores = score_rankings(rankings, constant, per_list_k)
     ids = sorted(scores, key=lambda doc: -scores[doc])[:limit]
     return [(doc, scores[doc]) for doc in ids]
 
 
-def python_heap(rankings, constant, limit):
-    scores = score_rankings(rankings, constant)
+def python_heap(rankings, constant, limit, per_list_k=60):
+    scores = score_rankings(rankings, constant, per_list_k)
     ids = heapq.nsmallest(limit, scores, key=lambda doc: -scores[doc])
     return [(doc, scores[doc]) for doc in ids]
 
@@ -70,7 +70,7 @@ class NativeRRF:
         ]
         self.kernel.restype = ctypes.c_int64
 
-    def __call__(self, rankings, constant, limit):
+    def __call__(self, rankings, constant, limit, per_list_k=60):
         if limit <= 0:
             return []
         by_doc = {}
@@ -78,7 +78,7 @@ class NativeRRF:
         ids = []
         offsets = [0]
         for ranking in rankings:
-            for doc in ranking:
+            for doc in ranking[:per_list_k]:
                 if doc not in by_doc:
                     by_doc[doc] = len(docs)
                     docs.append(doc)
@@ -126,20 +126,29 @@ def parity_tests(backends):
         [["a"]],
         [["a", "b"], ["b", "a"]],
         [["a", "a", "b"], ["c", "b", "a"]],
+        [[str(i) for i in range(100)], [str(i) for i in range(100, 200)]],
         [[], ["a", "z"]],
     ]
     for _ in range(160):
         fixtures.append(
             [
-                [str(rng.randrange(40)) for _ in range(rng.randrange(50))]
+                [str(rng.randrange(40)) for _ in range(rng.randrange(100))]
                 for _ in range(rng.randrange(1, 6))
             ]
         )
     for fixture in fixtures:
         for limit in (0, 1, 5, 40):
-            expected = full_sort(fixture, 60.0, limit)
-            for backend in backends.values():
-                assert_parity(expected, backend(fixture, 60.0, limit))
+            for per_list_k in (1, 10, 60, 100):
+                # The engine truncates each input list before fusion.
+                from hippocampai.retrieval.rrf import reciprocal_rank_fusion
+
+                expected = reciprocal_rank_fusion(
+                    [[(doc, 0.0) for doc in ranking] for ranking in fixture],
+                    k=per_list_k,
+                    c=60,
+                )[:limit]
+                for backend in backends.values():
+                    assert_parity(expected, backend(fixture, 60.0, limit, per_list_k))
     print("PASS: deterministic and randomized rank/score parity", flush=True)
 
 
@@ -159,9 +168,10 @@ def benchmark(backends, repeats, quick):
             rng.shuffle(ranking)
             rankings.append(ranking)
         for top in (5, 50):
-            expected = full_sort(rankings, 60.0, top)
+            # Explicit full-list stress case; production defaults to a 60-entry cutoff.
+            expected = full_sort(rankings, 60.0, top, size)
             for backend in backends.values():
-                assert_parity(expected, backend(rankings, 60.0, top))
+                assert_parity(expected, backend(rankings, 60.0, top, size))
             timings = {name: [] for name in backends}
             for repeat in range(repeats):
                 names = list(backends)
@@ -169,7 +179,7 @@ def benchmark(backends, repeats, quick):
                     names.reverse()
                 for name in names:
                     started = time.perf_counter_ns()
-                    actual = backends[name](rankings, 60.0, top)
+                    actual = backends[name](rankings, 60.0, top, size)
                     elapsed = (time.perf_counter_ns() - started) / 1_000_000
                     assert_parity(expected, actual)
                     timings[name].append(elapsed)
@@ -178,6 +188,7 @@ def benchmark(backends, repeats, quick):
                     "backend": name,
                     "unique_candidates": size,
                     "rank_lists": 3,
+                    "per_list_k": size,
                     "top_k": top,
                     "samples": repeats,
                     "p50_ms": statistics.median(values),
@@ -192,7 +203,8 @@ def render(rows, directory):
     lines = [
         "# Experimental rank-fusion performance",
         "",
-        "Identical synthetic ranking inputs, complete conversion/FFI overhead included.",
+        "Full-list stress workloads with explicit per-list cutoff equal to input size.",
+        "Production cutoff parity checked independently; complete conversion/FFI overhead included.",
         "This measures a standalone algorithm, not HippocampAI engine latency or competitor accuracy.",
         "",
         "| Candidates | Top K | Backend | P50 ms | P95 ms | Samples |",
