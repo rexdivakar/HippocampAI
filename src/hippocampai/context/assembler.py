@@ -10,6 +10,7 @@ This module provides intelligent context assembly that:
 """
 
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -109,8 +110,10 @@ class ContextAssembler:
             deduped = filtered
             dropped_dedup = []
 
-        # Step 4: Apply recency bias and re-score
-        scored = self._apply_recency_bias(deduped, constraints.recency_bias)
+        # Step 4: Apply recency bias and entity focus, then re-score
+        scored = self._apply_recency_bias(
+            deduped, constraints.recency_bias, constraints.entity_focus
+        )
 
         # Step 5: Sort by final score
         scored.sort(key=lambda x: x[1], reverse=True)
@@ -305,12 +308,52 @@ class ContextAssembler:
 
         return jaccard >= threshold
 
+    @staticmethod
+    def _entity_focus_boost(memory: Memory, entity_focus: Optional[list[str]]) -> float:
+        """Return a bounded ranking boost for memories matching focus entities.
+
+        ``entity_focus`` prioritizes matching memories without dropping
+        non-matching ones. Each matched focus entity contributes an equal share
+        of a 0.2 score bonus.
+        """
+        entities = {
+            str(entity).strip().casefold() for entity in (entity_focus or []) if str(entity).strip()
+        }
+        if not entities:
+            return 0.0
+
+        haystacks: list[str] = [memory.text]
+        haystacks.extend(str(tag) for tag in memory.tags)
+        if memory.entities:
+            for value in memory.entities.values():
+                if isinstance(value, list):
+                    haystacks.extend(str(item) for item in value)
+                else:
+                    haystacks.append(str(value))
+        metadata_entities = memory.metadata.get("entities")
+        if isinstance(metadata_entities, list):
+            haystacks.extend(str(item) for item in metadata_entities)
+        elif isinstance(metadata_entities, str):
+            haystacks.append(metadata_entities)
+        normalized = [item.casefold() for item in haystacks if item]
+
+        matched = sum(
+            1
+            for entity in entities
+            if any(
+                re.search(r"(?<!\w)" + re.escape(entity) + r"(?!\w)", text) is not None
+                for text in normalized
+            )
+        )
+        return 0.2 * matched / len(entities)
+
     def _apply_recency_bias(
         self,
         candidates: list[RetrievalResult],
         recency_bias: float,
+        entity_focus: Optional[list[str]] = None,
     ) -> list[tuple[RetrievalResult, float]]:
-        """Apply recency bias to scores."""
+        """Apply recency bias and optional entity-focus priority to scores."""
         if not candidates:
             return []
 
@@ -322,8 +365,9 @@ class ContextAssembler:
             age_days = (now - result.memory.created_at).total_seconds() / 86400
             recency_score = 1.0 / (1.0 + age_days / 30)  # Half-life of 30 days
 
-            # Combine relevance and recency
+            # Combine relevance and recency, then priority for focused entities
             final_score = (1 - recency_bias) * result.score + recency_bias * recency_score
+            final_score += self._entity_focus_boost(result.memory, entity_focus)
 
             scored.append((result, final_score))
 
@@ -343,6 +387,19 @@ class ContextAssembler:
         for result, score in scored:
             memory = result.memory
 
+            # Respect max_items before budget/summarization can add extra items.
+            if len(selected) >= constraints.max_items:
+                dropped.append(
+                    DroppedItem(
+                        memory_id=memory.id,
+                        text_preview=memory.text[:100],
+                        reason=DropReason.MAX_ITEMS,
+                        relevance_score=score,
+                        details=f"Max items reached: {constraints.max_items}",
+                    )
+                )
+                continue
+
             # Estimate tokens
             tokens = self._estimate_tokens(memory.text)
 
@@ -351,7 +408,9 @@ class ContextAssembler:
                 # Try summarization if allowed
                 if constraints.allow_summaries and self.client.llm:
                     summarized = self._try_summarize(
-                        memory, constraints.token_budget - current_tokens
+                        memory,
+                        constraints.token_budget - current_tokens,
+                        score,
                     )
                     if summarized:
                         selected.append(summarized)
@@ -365,19 +424,6 @@ class ContextAssembler:
                         reason=DropReason.TOKEN_BUDGET,
                         relevance_score=score,
                         details=f"Would exceed budget: {current_tokens + tokens} > {constraints.token_budget}",
-                    )
-                )
-                continue
-
-            # Check max items
-            if len(selected) >= constraints.max_items:
-                dropped.append(
-                    DroppedItem(
-                        memory_id=memory.id,
-                        text_preview=memory.text[:100],
-                        reason=DropReason.TOKEN_BUDGET,
-                        relevance_score=score,
-                        details=f"Max items reached: {constraints.max_items}",
                     )
                 )
                 continue
@@ -405,6 +451,7 @@ class ContextAssembler:
         self,
         memory: Memory,
         available_tokens: int,
+        relevance_score: float = 0.0,
     ) -> Optional[SelectedItem]:
         """Try to summarize a memory to fit in available tokens."""
         if available_tokens < 50:  # Too little space
@@ -430,7 +477,7 @@ class ContextAssembler:
                             memory_id=memory.id,
                             text=f"[Summarized] {summary}",
                             memory_type=mem_type,
-                            relevance_score=0.0,  # Unknown after summarization
+                            relevance_score=relevance_score,
                             importance=memory.importance,
                             created_at=memory.created_at,
                             token_count=tokens,

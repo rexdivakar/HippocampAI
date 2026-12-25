@@ -11,6 +11,7 @@ class DropReason(str, Enum):
     """Reasons why a memory was dropped from context."""
 
     TOKEN_BUDGET = "token_budget"
+    MAX_ITEMS = "max_items"
     LOW_RELEVANCE = "low_relevance"
     DUPLICATE = "duplicate"
     EXPIRED = "expired"
