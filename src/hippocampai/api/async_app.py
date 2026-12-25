@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from hippocampai.adapters.factory import create_llm
 from hippocampai.config import get_config
-from hippocampai.embed.embedder import Embedder
+from hippocampai.embed.embedder import get_embedder
 from hippocampai.models.memory import Memory, RetrievalResult
 from hippocampai.pipeline.conflict_resolution import ConflictResolutionStrategy
 from hippocampai.pipeline.errors import ConflictResolutionError, MemoryNotFoundError
@@ -60,13 +60,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         api_key=config.qdrant_api_key,
         collection_facts=config.collection_facts,
         collection_prefs=config.collection_prefs,
+        dimension=config.embed_dimension,
+        hnsw_m=config.hnsw_m,
+        ef_construction=config.ef_construction,
+        ef_search=config.ef_search,
     )
-    embedder = Embedder(
+    embedder = get_embedder(
         model_name=config.embed_model,
         quantized=config.embed_quantized,
         batch_size=config.embed_batch_size,
+        dimension=config.embed_dimension,
     )
-    reranker = Reranker(model_name=config.reranker_model)
+    reranker = Reranker(
+        model_name=config.reranker_model, cache_ttl=config.rerank_cache_ttl
+    )
 
     _redis_store = AsyncMemoryKVStore(
         redis_url=config.redis_url,
@@ -405,13 +412,13 @@ async def create_memory(
 ) -> Memory:
     """Create a new memory with optional deduplication check."""
     try:
-        # Set conflict handling strategy from request if provided
+        # Resolve policy per request; never mutate the shared service.
+        strategy = None
         conflict_strategy = request.metadata.get("strategy") if request.metadata else None
         if conflict_strategy:
             try:
                 # Validate strategy is a valid enum value
                 strategy = ConflictResolutionStrategy(conflict_strategy)
-                service.conflict_resolution_strategy = strategy
             except ValueError:
                 raise HTTPException(
                     status_code=400,
@@ -421,8 +428,10 @@ async def create_memory(
                     ),
                 )
 
-        # Set auto-resolve based on request
-        auto_resolve = request.metadata.get("auto_resolve", True) if request.metadata else True
+        # Retain distinct memories unless destructive resolution was explicitly requested.
+        auto_resolve = (request.metadata or {}).get("auto_resolve", False)
+        if not isinstance(auto_resolve, bool):
+            raise HTTPException(status_code=400, detail="metadata.auto_resolve must be a boolean")
 
         try:
             memory = await service.create_memory(
@@ -437,6 +446,7 @@ async def create_memory(
                 check_duplicate=not skip_duplicate_check,
                 check_conflicts=True,
                 auto_resolve_conflicts=auto_resolve,
+                resolution_strategy=strategy,
             )
             return memory
         except ConflictResolutionError as e:

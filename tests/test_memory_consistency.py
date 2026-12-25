@@ -271,3 +271,27 @@ def test_hybrid_keeps_lexical_only_candidates(client, monkeypatch):
         enable_reranking=False,
     )
     assert [hit.memory.id for hit in hits] == [first.id]
+
+
+def test_client_config_overrides_do_not_mutate_other_clients(client):
+    original = client.config.collection_facts
+    second = MemoryClient(config=client.config, collection_facts="other_facts")
+    assert second.config.collection_facts == "other_facts"
+    assert client.config.collection_facts == original
+    assert second.config is not client.config
+
+
+def test_remember_reuses_one_embedding_for_dedup_storage_and_graph(client, monkeypatch):
+    from unittest.mock import Mock
+
+    client.config.enable_realtime_graph = True
+    client.truth_maintenance = None
+    encode = Mock(wraps=client.embedder.encode_single)
+    monkeypatch.setattr(client.embedder, "encode_single", encode)
+    add = Mock(wraps=client.graph.add_memory)
+    monkeypatch.setattr(client.graph, "add_memory", add)
+    memory = client.remember("Alice drinks tea", user_id="alice", type="fact", importance=3)
+    encode.assert_called_once_with(memory.text)
+    add.assert_called_once()
+    assert np.allclose(add.call_args.kwargs["embedding"], WordEmbedder().encode_single(memory.text))
+    assert client.get_memory(memory.id).text == memory.text

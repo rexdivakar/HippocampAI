@@ -172,7 +172,7 @@ class MemoryClient:
             user_auth: Whether to use authentication (None = auto-detect from env, False = local mode, True = remote mode)
             api_key: API key for authentication (if None, will check HIPPOCAMPAI_API_KEY env var)
         """
-        self.config = config or get_config()
+        self.config = (config or get_config()).model_copy(deep=True)
         self.telemetry = get_telemetry(enabled=enable_telemetry)
 
         # Authentication setup
@@ -620,11 +620,11 @@ class MemoryClient:
         return self.qdrant.write_lock(user_id)
 
     def _store_unless_duplicate(
-        self, memory: Memory, trace_id: str, user_id: str, lock: WriteLock
+        self, memory: Memory, trace_id: str, user_id: str, lock: WriteLock, vector: np.ndarray
     ) -> tuple[Memory, Optional[str]]:
         """Store a new memory or return an exact, active same-scope duplicate."""
         self.telemetry.add_event(trace_id, "deduplication_check", status="in_progress")
-        dedup_action, dup_ids = self.deduplicator.check_duplicate(memory, user_id)
+        dedup_action, dup_ids = self.deduplicator.check_duplicate(memory, user_id, vector)
         self.telemetry.add_event(
             trace_id,
             "deduplication_check",
@@ -643,19 +643,17 @@ class MemoryClient:
                 return existing, None
 
         lock.ensure_held()
-        collection = self._store_memory_in_qdrant(memory, trace_id)
+        collection = self._store_memory_in_qdrant(memory, trace_id, vector)
         self.retriever.add_to_corpus(memory.id, memory.text, collection, user_id=memory.user_id)
         return memory, collection
 
-    def _store_memory_in_qdrant(self, memory: Memory, trace_id: str) -> str:
+    def _store_memory_in_qdrant(
+        self, memory: Memory, trace_id: str, vector: np.ndarray
+    ) -> str:
         """Store memory in Qdrant and return collection name."""
         collection: str = memory.collection_name(
             self.config.collection_facts, self.config.collection_prefs
         )
-
-        self.telemetry.add_event(trace_id, "embedding", status="in_progress")
-        vector = self.embedder.encode_single(memory.text)
-        self.telemetry.add_event(trace_id, "embedding", status="success")
 
         self.telemetry.add_event(trace_id, "vector_store", status="in_progress")
         payload = memory.model_dump(mode="json")
@@ -671,7 +669,7 @@ class MemoryClient:
         logger.info(f"Stored memory: {memory.id}, type={memory.type}")
         return collection
 
-    def _update_knowledge_graph(self, memory: Memory) -> None:
+    def _update_knowledge_graph(self, memory: Memory, vector: np.ndarray) -> None:
         """Extract entities, facts, and relationships and populate the KnowledgeGraph.
 
         This method is called after storing a memory in Qdrant. Failures here
@@ -684,11 +682,7 @@ class MemoryClient:
                 "type": memory.type.value,
                 "created_at": memory.created_at.isoformat(),
             }
-            try:
-                memory_embedding: Optional[np.ndarray] = self.embedder.encode_single(memory.text)
-            except Exception:
-                memory_embedding = None
-            self.graph.add_memory(memory.id, memory.user_id, metadata, embedding=memory_embedding)
+            self.graph.add_memory(memory.id, memory.user_id, metadata, embedding=vector)
 
             # 2. Extract and add entities
             entities = self.entity_recognizer.extract_entities(memory.text)
@@ -957,14 +951,20 @@ class MemoryClient:
             self.telemetry.add_event(trace_id, "semantic_enrichment", status="success")
             self.telemetry.track_memory_size(memory.text_length, memory.token_count)
 
+            # Encode the final enriched text once, outside the storage lease.
+            self.telemetry.add_event(trace_id, "embedding", status="in_progress")
+            vector = self.embedder.encode_single(memory.text)
+            self.telemetry.add_event(trace_id, "embedding", status="success")
             with self.write_lock(user_id) as lock:
-                memory, collection = self._store_unless_duplicate(memory, trace_id, user_id, lock)
+                memory, collection = self._store_unless_duplicate(
+                    memory, trace_id, user_id, lock, vector
+                )
             if collection is None:
                 return memory
 
             # Update knowledge graph (real-time incremental)
             if self.config.enable_realtime_graph:
-                self._update_knowledge_graph(memory)
+                self._update_knowledge_graph(memory, vector)
 
             # Auto-resolve conflicts if enabled
             if auto_resolve_conflicts:

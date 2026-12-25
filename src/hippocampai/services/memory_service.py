@@ -25,7 +25,7 @@ from hippocampai.pipeline.conversation_memory import (
     ConversationTurn,
     SpeakerRole,
 )
-from hippocampai.pipeline.dedup import MemoryDeduplicator
+from hippocampai.pipeline.dedup import MemoryDeduplicator, same_memory_identity
 from hippocampai.pipeline.errors import MemoryNotFoundError
 from hippocampai.pipeline.memory_lifecycle import (
     LifecycleConfig,
@@ -275,48 +275,37 @@ class MemoryManagementService:
         return f"query_cache:{cache_hash}"
 
     async def _handle_duplicate_check(
-        self, memory: Memory, user_id: str, metadata: Optional[dict[str, Any]]
+        self, memory: Memory, user_id: str, metadata: Optional[dict[str, Any]],
+        vector: Optional[np.ndarray] = None,
     ) -> tuple[Optional[Memory], bool]:
         """Handle duplicate check and return (existing_memory, should_continue)."""
         if (metadata or {}).get("skip_duplicate_check", False):
             return None, True
 
-        action, duplicate_ids = self.deduplicator.check_duplicate(memory, user_id)
+        action, duplicate_ids = self.deduplicator.check_duplicate(memory, user_id, vector)
 
-        if action == "skip":
+        if action in ("skip", "update") and duplicate_ids:
             logger.info(f"Skipping duplicate memory: {memory.id}")
             existing_id = duplicate_ids[0]
             try:
-                existing_memory = await self.get_memory(existing_id)
+                existing_memory = await self.get_memory(existing_id, track_access=False)
                 if existing_memory is None:
                     logger.warning(
                         f"Detected duplicate {existing_id} no longer exists, creating new memory"
                     )
                     return None, True
-                return existing_memory, False
+                if same_memory_identity(memory, existing_memory.model_dump(mode="json")):
+                    return existing_memory, False
+                return None, True
             except Exception as e:
                 logger.error(f"Error retrieving duplicate memory {existing_id}: {e}")
                 raise MemoryNotFoundError(f"Duplicate memory {existing_id} not found")
 
-        if action == "update":
-            logger.info(f"Updating existing memory: {duplicate_ids[0]}")
-            existing_id = duplicate_ids[0]
-            updated_memory = await self.update_memory(
-                memory_id=existing_id,
-                text=memory.text,
-                importance=memory.importance,
-                tags=memory.tags,
-            )
-            if updated_memory is None:
-                raise MemoryNotFoundError(
-                    f"Failed to update memory {existing_id} - memory not found"
-                )
-            return updated_memory, False
-
         return None, True
 
     async def _apply_conflict_resolutions(
-        self, memory: Memory, conflicts: list, auto_resolve: bool
+        self, memory: Memory, conflicts: list, auto_resolve: bool,
+        resolution_strategy: Optional[ConflictResolutionStrategy] = None,
     ) -> Memory:
         """Apply conflict resolutions and return possibly modified memory."""
         if not auto_resolve:
@@ -332,7 +321,7 @@ class MemoryManagementService:
 
         for conflict in conflicts:
             resolution = self.conflict_resolver.resolve_conflict(
-                conflict, strategy=self.conflict_resolution_strategy
+                conflict, strategy=resolution_strategy or self.conflict_resolution_strategy
             )
 
             if resolution.action == "keep_first":
@@ -380,12 +369,12 @@ class MemoryManagementService:
         key = f"hippocampai:bm25_write_ts:{user_id}"
         await self.redis.store.set(key, str(_time.time()))
 
-    async def _store_and_cache_memory(self, memory: Memory, text: str) -> None:
+    async def _store_and_cache_memory(self, memory: Memory, vector: np.ndarray) -> None:
         """Store memory in vector DB and cache."""
         collection = memory.collection_name(
             self.qdrant.collection_facts, self.qdrant.collection_prefs
         )
-        vector = self.embedder.encode_single(text)
+        text = memory.text
         self.qdrant.upsert(
             collection_name=collection,
             id=memory.id,
@@ -422,7 +411,8 @@ class MemoryManagementService:
         metadata: Optional[dict[str, Any]] = None,
         check_duplicate: bool = True,
         check_conflicts: bool = True,
-        auto_resolve_conflicts: bool = True,
+        auto_resolve_conflicts: bool = False,
+        resolution_strategy: Optional[ConflictResolutionStrategy] = None,
     ) -> Memory:
         """
         Create a new memory with optional deduplication and conflict resolution.
@@ -438,7 +428,8 @@ class MemoryManagementService:
             metadata: Optional metadata
             check_duplicate: Whether to check for duplicates
             check_conflicts: Whether to check for conflicting memories
-            auto_resolve_conflicts: Whether to automatically resolve conflicts
+            auto_resolve_conflicts: Explicitly opt in to automatic conflict resolution
+            resolution_strategy: Optional request-local conflict resolution policy
 
         Returns:
             Created memory
@@ -459,7 +450,8 @@ class MemoryManagementService:
 
         async with self.qdrant.write_lock(user_id) as lock:
             return await self._store_unless_duplicate(
-                memory, metadata, check_duplicate, check_conflicts, auto_resolve_conflicts, lock
+                memory, metadata, check_duplicate, check_conflicts, auto_resolve_conflicts,
+                lock, resolution_strategy
             )
 
     async def _store_unless_duplicate(
@@ -470,6 +462,7 @@ class MemoryManagementService:
         check_conflicts: bool,
         auto_resolve_conflicts: bool,
         lock: WriteLock,
+        resolution_strategy: Optional[ConflictResolutionStrategy] = None,
     ) -> Memory:
         """Check a new memory against the existing ones and store it.
 
@@ -477,10 +470,12 @@ class MemoryManagementService:
         """
         text, user_id, memory_type = memory.text, memory.user_id, memory.type.value
 
+        # Encode at most once unless explicit resolution changes the stored text.
+        vector = self.embedder.encode_single(text)
         # Check duplicates
         if check_duplicate:
             existing, should_continue = await self._handle_duplicate_check(
-                memory, user_id, metadata
+                memory, user_id, metadata, vector
             )
             if not should_continue:
                 return cast(Memory, existing)
@@ -501,7 +496,7 @@ class MemoryManagementService:
                         f"Detected {len(conflicts)} conflict(s) for new memory: '{text[:50]}...'"
                     )
                     result = await self._apply_conflict_resolutions(
-                        memory, conflicts, auto_resolve_conflicts
+                        memory, conflicts, auto_resolve_conflicts, resolution_strategy
                     )
                     # If we got back an existing memory (keep_first), return it
                     if result.id != memory.id and result.id in [c.memory_1.id for c in conflicts]:
@@ -510,7 +505,9 @@ class MemoryManagementService:
 
         # Store and cache
         lock.ensure_held()
-        await self._store_and_cache_memory(memory, text)
+        if memory.text != text:
+            vector = self.embedder.encode_single(memory.text)
+        await self._store_and_cache_memory(memory, vector)
         logger.info(f"Created memory {memory.id} for user {user_id}")
         return memory
 
