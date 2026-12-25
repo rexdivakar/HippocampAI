@@ -3,10 +3,11 @@
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from hippocampai.api.deps import get_memory_client
+from hippocampai.api.tenant_scope import authenticated_owner
 from hippocampai.client import MemoryClient
 
 logger = logging.getLogger(__name__)
@@ -113,14 +114,22 @@ def inject_rules(
 @router.put("/rules/{rule_id}/feedback")
 def update_rule_effectiveness(
     rule_id: str,
-    request: RuleFeedbackRequest,
+    request: Request,
+    payload: RuleFeedbackRequest,
     client: MemoryClient = Depends(get_memory_client),
 ) -> dict[str, Any]:
     """Update rule effectiveness based on feedback."""
     if not client.config.enable_procedural_memory:
         raise HTTPException(status_code=400, detail="Procedural memory is disabled")
 
-    rule = client.procedural.update_rule_effectiveness(rule_id, request.was_successful)
+    existing = client.procedural.get_rule(rule_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    actor = authenticated_owner(request, write=True)
+    if actor is not None and str(existing.user_id) != actor:
+        raise HTTPException(status_code=404, detail="Rule not found")
+
+    rule = client.procedural.update_rule_effectiveness(rule_id, payload.was_successful)
     if rule is None:
         raise HTTPException(status_code=404, detail="Rule not found")
     return {

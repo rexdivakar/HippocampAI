@@ -171,7 +171,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.rate_limiter = None
         app.state.user_auth_enabled = user_auth_enabled
         if user_auth_enabled:
+            # Fail closed on Socket.IO as well when auth is required but unavailable.
+            try:
+                from hippocampai.api.websocket import configure_websocket_auth
+
+                configure_websocket_auth(None, user_auth_enabled=True)
+            except Exception:
+                logger.exception("Could not configure Socket.IO authentication")
             raise RuntimeError("Required authentication backend is unavailable") from e
+
+    try:
+        from hippocampai.api.websocket import configure_websocket_auth
+
+        configure_websocket_auth(app.state.auth_service, user_auth_enabled=user_auth_enabled)
+    except Exception:
+        logger.exception("Could not configure Socket.IO authentication")
 
     logger.info("HippocampAI services initialized successfully")
     yield

@@ -1,17 +1,24 @@
 """WebSocket support for real-time updates."""
 
 import logging
+import os
 from datetime import datetime
 from typing import Any, Optional
 
 import socketio
 
+from hippocampai.config import get_config
+
 logger = logging.getLogger(__name__)
+
+# Authentication hooks populated by the API lifespan when auth is enabled.
+_auth_service: Any = None
+_user_auth_enabled: Optional[bool] = None
 
 # Create Socket.IO server
 sio = socketio.AsyncServer(
     async_mode="asgi",
-    cors_allowed_origins="*",
+    cors_allowed_origins=get_config().cors_origins,
     logger=True,
     engineio_logger=True,
     allow_upgrades=True,
@@ -21,8 +28,38 @@ sio = socketio.AsyncServer(
 )
 
 # Store connected clients and their subscriptions
-# Format: {sid: {"user_id": str, "spaces": set[str], "agents": set[str]}}
+# Format: {sid: {"user_id": str, "authenticated": bool, "subscribed_user": str|None, ...}}
 connected_clients: dict[str, dict[str, Any]] = {}
+
+SUBSCRIBE_SCOPE = "memories:read"
+
+
+def configure_websocket_auth(auth_service: Any, user_auth_enabled: bool = True) -> None:
+    """Configure the auth service and mode used to validate socket connections."""
+    global _auth_service, _user_auth_enabled
+    _auth_service = auth_service
+    _user_auth_enabled = user_auth_enabled
+
+
+def _auth_required() -> bool:
+    """Return whether Socket.IO clients must authenticate with an API key."""
+    if _user_auth_enabled is not None:
+        return bool(_user_auth_enabled)
+    return os.getenv("USER_AUTH_ENABLED", "false").lower() == "true"
+
+
+def _extract_connect_token(
+    auth: Optional[dict[str, Any]], environ: dict[str, Any]
+) -> Optional[str]:
+    """Extract an API key from Socket.IO auth data or the HTTP Authorization header."""
+    if isinstance(auth, dict):
+        token = auth.get("api_key") or auth.get("token")
+        if isinstance(token, str) and token.strip():
+            return token.strip()
+    authorization = environ.get("HTTP_AUTHORIZATION") or environ.get("Authorization")
+    if isinstance(authorization, str) and authorization.startswith("Bearer "):
+        return authorization.removeprefix("Bearer ").strip() or None
+    return None
 
 
 # ============================================================================
@@ -32,12 +69,37 @@ connected_clients: dict[str, dict[str, Any]] = {}
 
 @sio.event
 async def connect(sid: str, environ: dict[str, Any], auth: Optional[dict[str, Any]] = None) -> None:
-    """Handle client connection."""
-    logger.info(f"Client connected: {sid}")
+    """Handle client connection, validating API keys when auth is enabled."""
+    auth_required = _auth_required()
+    authenticated = False
+    scopes: list[str] = []
+    user_id: Optional[str] = None
 
-    # Initialize client data
+    if auth_required:
+        if _auth_service is None:
+            raise socketio.exceptions.ConnectionRefusedError("Authentication service unavailable")
+        token = _extract_connect_token(auth, environ)
+        if not token:
+            raise socketio.exceptions.ConnectionRefusedError("Authentication required")
+        key_data = await _auth_service.validate_api_key(token)
+        if not key_data:
+            raise socketio.exceptions.ConnectionRefusedError("Invalid API key")
+        scopes = list(key_data.get("scopes") or [])
+        if SUBSCRIBE_SCOPE not in scopes:
+            raise socketio.exceptions.ConnectionRefusedError("Insufficient API key scope")
+        user_id = str(key_data["user_id"])
+        authenticated = True
+    elif isinstance(auth, dict) and auth.get("user_id"):
+        # Trusted local mode preserves the legacy client-provided user identity.
+        user_id = str(auth["user_id"])
+
+    logger.info(f"Client connected: {sid} (authenticated={authenticated})")
+
     connected_clients[sid] = {
-        "user_id": auth.get("user_id") if auth else None,
+        "user_id": user_id,
+        "authenticated": authenticated,
+        "scopes": scopes,
+        "subscribed_user": None,
         "spaces": set(),
         "agents": set(),
         "connected_at": datetime.now(),
@@ -62,16 +124,32 @@ async def disconnect(sid: str) -> None:
 @sio.event
 async def subscribe_user(sid: str, data: dict[str, Any]) -> None:
     """Subscribe to updates for a specific user."""
-    user_id = data.get("user_id")
-    if not user_id:
-        await sio.emit("error", {"message": "user_id required"}, room=sid)
+    client_data = connected_clients.get(sid)
+    if client_data is None:
+        await sio.emit("error", {"message": "Connection not initialized"}, room=sid)
         return
 
-    if sid in connected_clients:
-        connected_clients[sid]["user_id"] = user_id
-        await sio.enter_room(sid, f"user:{user_id}")
-        logger.info(f"Client {sid} subscribed to user {user_id}")
-        await sio.emit("subscribed", {"type": "user", "id": user_id}, room=sid)
+    requested_user = data.get("user_id") if isinstance(data, dict) else None
+    if client_data.get("authenticated"):
+        actor = str(client_data.get("user_id"))
+        if requested_user is not None and str(requested_user) != actor:
+            await sio.emit("error", {"message": "Forbidden user subscription"}, room=sid)
+            return
+        user_id = actor
+    else:
+        if not requested_user:
+            await sio.emit("error", {"message": "user_id required"}, room=sid)
+            return
+        user_id = str(requested_user)
+
+    previous = client_data.get("subscribed_user")
+    if previous and previous != user_id:
+        await sio.leave_room(sid, f"user:{previous}")
+    client_data["subscribed_user"] = user_id
+    client_data["user_id"] = user_id
+    await sio.enter_room(sid, f"user:{user_id}")
+    logger.info(f"Client {sid} subscribed to user {user_id}")
+    await sio.emit("subscribed", {"type": "user", "id": user_id}, room=sid)
 
 
 @sio.event
@@ -120,7 +198,8 @@ async def unsubscribe(sid: str, data: dict[str, Any]) -> None:
     # Update client data
     if sid in connected_clients:
         if sub_type == "user":
-            connected_clients[sid]["user_id"] = None
+            if connected_clients[sid].get("subscribed_user") == sub_id:
+                connected_clients[sid]["subscribed_user"] = None
         elif sub_type == "space":
             connected_clients[sid]["spaces"].discard(sub_id)
         elif sub_type == "agent":

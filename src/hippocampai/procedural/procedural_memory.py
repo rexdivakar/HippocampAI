@@ -188,6 +188,14 @@ class ProceduralMemoryManager:
             f"{rules_text}\n\n{base_prompt}"
         )
 
+    def get_rule(self, rule_id: str) -> Optional[ProceduralRule]:
+        """Return a procedural rule by ID, if it exists."""
+        for rules in self._rules.values():
+            for rule in rules:
+                if rule.id == rule_id:
+                    return rule
+        return None
+
     def update_rule_effectiveness(
         self, rule_id: str, was_successful: bool
     ) -> Optional[ProceduralRule]:
