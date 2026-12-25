@@ -1,5 +1,6 @@
 """Comprehensive tests for Memory Management APIs."""
 
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -18,7 +19,9 @@ from tests.conftest import namespaced_collection
 @pytest_asyncio.fixture
 async def redis_store():
     """Create Redis store for testing."""
-    store = AsyncMemoryKVStore(redis_url="redis://localhost:6379", cache_ttl=60)
+    store = AsyncMemoryKVStore(
+        redis_url=os.getenv("REDIS_URL", "redis://localhost:6379/0"), cache_ttl=60
+    )
     await store.connect()
     yield store
     # Cleanup
