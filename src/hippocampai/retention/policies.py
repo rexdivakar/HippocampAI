@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from hippocampai.models.search import RetentionPolicy
 from hippocampai.vector.qdrant_store import QdrantStore
@@ -11,16 +11,24 @@ logger = logging.getLogger(__name__)
 
 
 class RetentionPolicyManager:
-    """Manage retention policies and automatic memory cleanup."""
+    """Manage retention policies and explainable, cleanup-safe memory deletion."""
 
-    def __init__(self, qdrant_store: QdrantStore):
+    def __init__(
+        self,
+        qdrant_store: QdrantStore,
+        delete_callback: Optional[Callable[[str], bool]] = None,
+    ):
         """
         Initialize retention policy manager.
 
         Args:
             qdrant_store: QdrantStore instance for memory operations
+            delete_callback: Optional full-deletion callback (e.g. MemoryClient.delete_memory)
+                used instead of direct Qdrant deletion so graph/TMS/caches/session derivations
+                are invalidated consistently.
         """
         self.qdrant = qdrant_store
+        self._delete_callback = delete_callback
         self._policies: dict[str, RetentionPolicy] = {}  # policy_id -> RetentionPolicy
         self._user_policies: dict[str, list[str]] = {}  # user_id -> [policy_ids]
 
@@ -33,6 +41,7 @@ class RetentionPolicyManager:
         min_importance: Optional[float] = None,
         min_access_count: Optional[int] = None,
         tags_to_preserve: Optional[list[str]] = None,
+        min_confidence: Optional[float] = None,
         enabled: bool = True,
     ) -> RetentionPolicy:
         """
@@ -58,6 +67,7 @@ class RetentionPolicyManager:
             retention_days=retention_days,
             min_importance=min_importance,
             min_access_count=min_access_count,
+            min_confidence=min_confidence,
             tags_to_preserve=tags_to_preserve or [],
             enabled=enabled,
         )
@@ -108,6 +118,7 @@ class RetentionPolicyManager:
         min_importance: Optional[float] = None,
         min_access_count: Optional[int] = None,
         tags_to_preserve: Optional[list[str]] = None,
+        min_confidence: Optional[float] = None,
         enabled: Optional[bool] = None,
     ) -> Optional[RetentionPolicy]:
         """
@@ -128,6 +139,8 @@ class RetentionPolicyManager:
             policy.min_importance = min_importance
         if min_access_count is not None:
             policy.min_access_count = min_access_count
+        if min_confidence is not None:
+            policy.min_confidence = min_confidence
         if tags_to_preserve is not None:
             policy.tags_to_preserve = tags_to_preserve
         if enabled is not None:
@@ -178,7 +191,10 @@ class RetentionPolicyManager:
 
         total_deleted = 0
         policies_applied = 0
-        deleted_by_policy = {}
+        deleted_by_policy: dict[str, int] = {}
+        decisions: list[dict[str, Any]] = []
+        protected_count = 0
+        failed_count = 0
 
         for policy in policies:
             logger.info(f"Applying retention policy '{policy.name}'")
@@ -210,28 +226,55 @@ class RetentionPolicyManager:
                     collection_name=collection, filters=filters if filters else None, limit=10000
                 )
 
-                # Check each memory against policy
-                to_delete = []
+                to_delete_ids: list[str] = []
                 for mem in memories:
                     payload = mem["payload"]
-                    if policy.should_delete(payload):
-                        to_delete.append(mem["id"])
-
-                # Delete memories
-                if to_delete:
-                    if not dry_run:
-                        self.qdrant.delete(collection_name=collection, ids=to_delete)
-                        policy_deleted += len(to_delete)
-                        total_deleted += len(to_delete)
-                        logger.info(
-                            f"Deleted {len(to_delete)} memories from {collection} (policy: {policy.name})"
-                        )
+                    explanation = policy.explain(payload)
+                    decision = {
+                        "memory_id": mem["id"],
+                        "user_id": payload.get("user_id"),
+                        "type": payload.get("type"),
+                        "policy_id": policy.id,
+                        "policy_name": policy.name,
+                        **explanation,
+                    }
+                    decisions.append(decision)
+                    if explanation["reason"] == "pinned_or_protected":
+                        protected_count += 1
+                    if explanation["decision"] != "delete":
+                        continue
+                    if self._delete_callback is not None:
+                        if dry_run:
+                            policy_deleted += 1
+                            total_deleted += 1
+                            continue
+                        try:
+                            deleted_ok = bool(self._delete_callback(str(mem["id"])))
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning(
+                                "Retention delete callback failed for %s: %s", mem["id"], exc
+                            )
+                            deleted_ok = False
+                        if deleted_ok:
+                            policy_deleted += 1
+                            total_deleted += 1
+                        else:
+                            failed_count += 1
                     else:
-                        logger.info(
-                            f"[DRY RUN] Would delete {len(to_delete)} memories from {collection} (policy: {policy.name})"
-                        )
-                        policy_deleted += len(to_delete)
-                        total_deleted += len(to_delete)
+                        to_delete_ids.append(str(mem["id"]))
+
+                if to_delete_ids:
+                    if not dry_run:
+                        self.qdrant.delete(collection_name=collection, ids=to_delete_ids)
+                    policy_deleted += len(to_delete_ids)
+                    total_deleted += len(to_delete_ids)
+                    logger.info(
+                        "%s %d memories from %s (policy: %s)",
+                        "[DRY RUN] Would delete" if dry_run else "Deleted",
+                        len(to_delete_ids),
+                        collection,
+                        policy.name,
+                    )
 
             # Update policy statistics
             if not dry_run:
@@ -242,7 +285,11 @@ class RetentionPolicyManager:
             policies_applied += 1
 
         logger.info(
-            f"Retention policies applied: {policies_applied} policies, {total_deleted} memories deleted"
+            "%s retention policies applied: %d policies, %d eligible memories (%d protected)",
+            "[DRY RUN]" if dry_run else "Ran",
+            policies_applied,
+            total_deleted,
+            protected_count,
         )
 
         return {
@@ -250,6 +297,9 @@ class RetentionPolicyManager:
             "policies_applied": policies_applied,
             "deleted_by_policy": deleted_by_policy,
             "dry_run": dry_run,
+            "decisions": decisions,
+            "protected_count": protected_count,
+            "failed_count": failed_count,
         }
 
     def get_expiring_memories(

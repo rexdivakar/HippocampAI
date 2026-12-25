@@ -72,6 +72,49 @@ class KnowledgeGraph(MemoryGraph):
 
         return node_id
 
+    def remove_memory(self, memory_id: str) -> None:
+        """Remove a memory node, its edges, and now-orphaned derived nodes.
+
+        Entity/fact/topic nodes shared with other memories are preserved;
+        derived nodes that have no remaining memory relationships are pruned
+        and removed from the auxiliary indices so deleted content cannot
+        resurface through graph lookup or persistence.
+        """
+        if memory_id not in self.graph:
+            return
+
+        indexed = self._memory_index.pop(memory_id, None)
+        user_id = indexed.get("user_id") if indexed else self.graph.nodes[memory_id].get("user_id")
+        if memory_id in self.graph:
+            self.graph.remove_node(memory_id)
+        if user_id is not None:
+            self._user_graphs[user_id].discard(memory_id)
+            if not self._user_graphs[user_id]:
+                self._user_graphs.pop(user_id, None)
+
+        node_types = {NodeType.FACT.value, NodeType.ENTITY.value, NodeType.TOPIC.value}
+        orphans = [
+            node
+            for node, attrs in list(self.graph.nodes(data=True))
+            if attrs.get("node_type") in node_types
+            and (self.graph.in_degree(node) + self.graph.out_degree(node)) == 0
+        ]
+        for node in orphans:
+            attrs = self.graph.nodes[node]
+            node_type = attrs.get("node_type")
+            if node_type == NodeType.FACT.value:
+                self._fact_index.pop(attrs.get("fact_id"), None)
+            elif node_type == NodeType.TOPIC.value:
+                self._topic_index.pop(attrs.get("topic"), None)
+            elif node_type == NodeType.ENTITY.value:
+                self._entity_index.pop(attrs.get("entity_id"), None)
+            self.graph.remove_node(node)
+
+        logger.debug(
+            "Removed memory %s and %d orphaned derived graph node(s)", memory_id, len(orphans)
+        )
+        self._on_dirty()
+
     def add_fact(
         self,
         fact: ExtractedFact,

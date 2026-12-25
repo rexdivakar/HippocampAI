@@ -160,6 +160,15 @@ class MemoryVersionControl:
         """Get all versions of a memory."""
         return self._versions.get(memory_id, [])
 
+    def purge_memory(self, memory_id: str) -> int:
+        """Delete all stored content versions for a forgotten memory.
+
+        Audit trail entries remain (without memory text) so deletions stay
+        accountable without retaining the forgotten payload itself.
+        """
+        versions = self._versions.pop(memory_id, [])
+        return len(versions)
+
     def compare_versions(
         self, memory_id: str, version1: int, version2: int
     ) -> Optional[dict[str, Any]]:
