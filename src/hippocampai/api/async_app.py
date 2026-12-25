@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from hippocampai.adapters.factory import create_llm
+from hippocampai.api.middleware import require_admin
 from hippocampai.api.tenant_scope import (
     deny_global_cleanup,
     owned_memory_ids,
@@ -29,6 +30,7 @@ from hippocampai.pipeline.memory_lifecycle import MemoryTier
 from hippocampai.retrieval.rerank import Reranker
 from hippocampai.services.background_tasks import BackgroundTaskManager
 from hippocampai.services.memory_service import MemoryManagementService
+from hippocampai.storage.local_store import create_memory_kv_store
 from hippocampai.storage.redis_store import AsyncMemoryKVStore
 from hippocampai.vector.qdrant_store import QdrantStore
 
@@ -52,12 +54,13 @@ except ImportError:
 _service: Optional[MemoryManagementService] = None
 _redis_store: Optional[AsyncMemoryKVStore] = None
 _background_tasks: Optional[BackgroundTaskManager] = None
+_job_queue: Any = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Lifespan context manager for startup/shutdown."""
-    global _service, _redis_store, _background_tasks
+    global _service, _redis_store, _background_tasks, _job_queue
 
     # Startup
     config = get_config()
@@ -80,19 +83,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         batch_size=config.embed_batch_size,
         dimension=config.embed_dimension,
     )
-    reranker = Reranker(
-        model_name=config.reranker_model, cache_ttl=config.rerank_cache_ttl
-    )
+    reranker = Reranker(model_name=config.reranker_model, cache_ttl=config.rerank_cache_ttl)
 
-    _redis_store = AsyncMemoryKVStore(
+    _redis_store = await create_memory_kv_store(
         redis_url=config.redis_url,
         cache_ttl=config.redis_cache_ttl,
         max_connections=config.redis_max_connections,
         min_idle=config.redis_min_idle,
+        backend=config.cache_backend,
     )
-    await _redis_store.connect()
+    app.state.cache_store = _redis_store
+    app.state.cache_backend = _redis_store.backend_name
     logger.info(
-        f"Redis connected with connection pool (max={config.redis_max_connections}, min_idle={config.redis_min_idle})"
+        "Memory cache initialized (backend=%s, ttl=%ss)",
+        _redis_store.backend_name,
+        config.redis_cache_ttl,
     )
 
     # Initialize LLM (optional, for extraction and consolidation)
@@ -116,6 +121,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # Initialize background tasks (if enabled)
     if config.enable_background_tasks:
+        if config.jobs_backend == "sqlite":
+            from hippocampai.jobs.queue import SQLiteJobQueue
+
+            _job_queue = SQLiteJobQueue(config.jobs_sqlite_path)
+            await _job_queue.connect()
+            app.state.job_queue = _job_queue
+            await _job_queue.recover_stale_running()
+            logger.info("Durable SQLite job queue initialized at %s", config.jobs_sqlite_path)
+        else:
+            _job_queue = None
         _background_tasks = BackgroundTaskManager(
             service=_service,
             dedup_interval_hours=config.dedup_interval_hours,
@@ -125,45 +140,52 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             auto_consolidation_enabled=config.auto_consolidation_enabled,
             dedup_threshold=config.dedup_threshold,
             consolidation_threshold=config.consolidation_threshold,
+            job_queue=_job_queue,
+            job_poll_seconds=config.jobs_poll_seconds,
         )
         await _background_tasks.start()
-        logger.info("Background tasks enabled and started")
+        logger.info("Background tasks enabled and started (jobs_backend=%s)", config.jobs_backend)
     else:
         logger.info("Background tasks disabled by configuration")
 
-    # Initialize AuthService and RateLimiter for SaaS mode
+    # Initialize AuthService/RateLimiter for auth and admin metadata.
     import os
 
     user_auth_enabled = os.getenv("USER_AUTH_ENABLED", "false").lower() == "true"
     try:
-
-        import asyncpg
-
         from hippocampai.auth.auth_service import AuthService
-        from hippocampai.auth.rate_limiter import RateLimiter
+        from hippocampai.auth.db import create_db_pool
+        from hippocampai.auth.rate_limiter import LocalRateLimiter, RateLimiter
 
-        # Ensure Redis is connected
-        if _redis_store is not None:
-            await _redis_store.connect()
-            if _redis_store.store._client is None:
-                raise RuntimeError("Redis client not initialized")
-
-        db_pool = await asyncpg.create_pool(
-            host=config.postgres_host,
-            port=config.postgres_port,
-            database=config.postgres_db,
-            user=config.postgres_user,
-            password=config.postgres_password,
-            min_size=2,
-            max_size=10,
+        db_pool = await create_db_pool(
+            db_type=config.db_type,
+            pg_host=config.postgres_host,
+            pg_port=config.postgres_port,
+            pg_database=config.postgres_db,
+            pg_user=config.postgres_user,
+            pg_password=config.postgres_password,
+            pg_min_size=2,
+            pg_max_size=10,
+            sqlite_path=config.sqlite_path,
         )
         app.state.db_pool = db_pool  # Store pool for direct access
         app.state.auth_service = AuthService(db_pool)
-        app.state.rate_limiter = RateLimiter(_redis_store.store._client)  # Use existing Redis
+        app.state.db_type = config.db_type
+        raw_redis_client = _redis_store.raw_client
+        if raw_redis_client is not None:
+            app.state.rate_limiter = RateLimiter(raw_redis_client)
+            app.state.rate_limiter_backend = "redis"
+        else:
+            app.state.rate_limiter = LocalRateLimiter()
+            app.state.rate_limiter_backend = "local"
         app.state.user_auth_enabled = user_auth_enabled
 
-        logger.info(f"AuthService initialized (user_auth_enabled={user_auth_enabled})")
-        logger.info("RateLimiter initialized successfully")
+        logger.info(
+            "AuthService initialized (db_type=%s, user_auth_enabled=%s)",
+            config.db_type,
+            user_auth_enabled,
+        )
+        logger.info("RateLimiter initialized (backend=%s)", app.state.rate_limiter_backend)
 
     except Exception as e:
         logger.warning("Could not initialize AuthService/RateLimiter: %s", type(e).__name__)
@@ -180,6 +202,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 logger.exception("Could not configure Socket.IO authentication")
             raise RuntimeError("Required authentication backend is unavailable") from e
 
+    # Persist structured audit logs when the schema is available; preserve the
+    # in-memory fallback for older PostgreSQL deployments without audit_logs.
+    from hippocampai.audit import AuditLogger, RetentionManager
+
+    audit_pool = getattr(app.state, "db_pool", None)
+    if audit_pool is not None:
+        try:
+            async with audit_pool.acquire() as conn:
+                await conn.fetchrow("SELECT 1 FROM audit_logs LIMIT 1")
+        except Exception as e:
+            logger.warning(
+                "Structured audit_logs table unavailable; using in-memory audit logger (%s)",
+                type(e).__name__,
+            )
+            audit_pool = None
+    app.state.audit_logger = AuditLogger(db_pool=audit_pool)
+    app.state.retention_manager = RetentionManager(db_pool=audit_pool)
+
     try:
         from hippocampai.api.websocket import configure_websocket_auth
 
@@ -194,11 +234,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("Shutting down HippocampAI services...")
     if _background_tasks:
         await _background_tasks.stop()
+    if _job_queue:
+        await _job_queue.close()
     if _redis_store:
         await _redis_store.close()
     if hasattr(app.state, "db_pool") and app.state.db_pool:
         await app.state.db_pool.close()
-        logger.info("PostgreSQL connection pool closed")
+        logger.info("Database connection pool closed")
+    _service = None
+    _redis_store = None
+    _background_tasks = None
+    _job_queue = None
 
 
 app = FastAPI(
@@ -250,30 +296,31 @@ try:
 except ImportError as e:
     logger.warning(f"Could not load celery routes: {e}")
 
-# Include admin routes
-# SECURITY WARNING: Admin routes require authentication and authorization!
-# Only enable in production with proper auth middleware configured.
+# Include admin, usage and audit routes. Admin mutations are protected by the
+# global AuthMiddleware and require_admin dependencies.
 try:
-    import os
+    from hippocampai.api.admin_routes import router as admin_router
 
-    # Only register admin routes if explicitly enabled and auth is configured
-    ADMIN_ROUTES_ENABLED = os.getenv("ENABLE_ADMIN_ROUTES", "false").lower() == "true"
-    AUTH_CONFIGURED = os.getenv("AUTH_ENABLED", "false").lower() == "true"
-
-    if ADMIN_ROUTES_ENABLED:
-        if not AUTH_CONFIGURED:
-            logger.critical(
-                "SECURITY RISK: Admin routes enabled without authentication! "
-                "Set AUTH_ENABLED=true and configure authentication middleware."
-            )
-        from hippocampai.api.admin_routes import router as admin_router
-
-        app.include_router(admin_router)
-        logger.warning("Admin routes registered. ENSURE authentication middleware is configured!")
-    else:
-        logger.info("Admin routes disabled (set ENABLE_ADMIN_ROUTES=true to enable)")
+    app.include_router(admin_router)
+    logger.info("Admin routes registered successfully")
 except ImportError as e:
     logger.warning(f"Could not load admin routes: {e}")
+
+try:
+    from hippocampai.api.usage_routes import router as usage_router
+
+    app.include_router(usage_router)
+    logger.info("Usage routes registered successfully")
+except ImportError as e:
+    logger.warning(f"Could not load usage routes: {e}")
+
+try:
+    from hippocampai.api.audit_routes import router as audit_router
+
+    app.include_router(audit_router)
+    logger.info("Audit routes registered successfully")
+except ImportError as e:
+    logger.warning(f"Could not load audit routes: {e}")
 
 
 # Dependency to get service
@@ -282,6 +329,45 @@ def get_service() -> MemoryManagementService:
     if _service is None:
         raise HTTPException(status_code=500, detail="Service not initialized")
     return _service
+
+
+async def _audit_event(
+    action: str,
+    description: str,
+    user_id: Optional[str] = None,
+    *,
+    resource_type: Optional[str] = None,
+    resource_id: Optional[str] = None,
+    metadata: Optional[dict[str, Any]] = None,
+) -> None:
+    """Persist a structured audit event when an audit logger is configured."""
+    audit_logger = getattr(app.state, "audit_logger", None)
+    if audit_logger is None:
+        return
+    try:
+        from uuid import UUID
+
+        from hippocampai.audit.models import AuditAction
+
+        actor_uuid = None
+        if user_id:
+            try:
+                actor_uuid = UUID(str(user_id))
+            except (ValueError, TypeError):
+                actor_uuid = None
+        payload = dict(metadata or {})
+        if user_id and actor_uuid is None:
+            payload.setdefault("actor_id", str(user_id))
+        await audit_logger.log(
+            action=AuditAction(action),
+            description=description,
+            user_id=actor_uuid,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            metadata=payload,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to write audit event %s: %s", action, exc)
 
 
 async def _require_owned_read(
@@ -494,6 +580,14 @@ async def create_memory(
                 auto_resolve_conflicts=auto_resolve,
                 resolution_strategy=strategy,
             )
+            await _audit_event(
+                "memory_create",
+                f"Memory created: {memory.id}",
+                request.user_id,
+                resource_type="memory",
+                resource_id=str(memory.id),
+                metadata={"type": str(getattr(memory.type, "value", memory.type))},
+            )
             return memory
         except ConflictResolutionError as e:
             # Handle conflict resolution errors specifically
@@ -579,6 +673,14 @@ async def batch_create_memories(
         result: list[Memory] = await service.batch_create_memories(
             memories_data, check_duplicates=request.check_duplicates
         )
+        users = sorted({memory.user_id for memory in result}) if result else []
+        await _audit_event(
+            "memory_create",
+            f"Batch created {len(result)} memories",
+            users[0] if len(users) == 1 else None,
+            resource_type="memory",
+            metadata={"count": len(result), "user_ids": users},
+        )
         return result
     except Exception as e:
         logger.error(f"Batch create failed: {e}", exc_info=True)
@@ -610,6 +712,13 @@ async def batch_delete_memories(
     """Batch delete multiple memories."""
     try:
         results = await service.batch_delete_memories(request.memory_ids, request.user_id)
+        await _audit_event(
+            "memory_bulk_delete",
+            f"Batch delete requested for {len(request.memory_ids)} memories",
+            request.user_id,
+            resource_type="memory",
+            metadata={"deleted_count": sum(results.values()), "total": len(request.memory_ids)},
+        )
         return {
             "success": True,
             "deleted_count": sum(results.values()),
@@ -871,6 +980,13 @@ async def update_memory(
         )
         if not memory:
             raise HTTPException(status_code=404, detail="Memory not found")
+        await _audit_event(
+            "memory_update",
+            f"Memory updated: {memory_id}",
+            memory.user_id,
+            resource_type="memory",
+            resource_id=memory_id,
+        )
         return memory
     except HTTPException:
         raise
@@ -890,6 +1006,13 @@ async def delete_memory(
         deleted = await service.delete_memory(memory_id, user_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Memory not found or unauthorized")
+        await _audit_event(
+            "memory_delete",
+            f"Memory deleted: {memory_id}",
+            user_id,
+            resource_type="memory",
+            resource_id=memory_id,
+        )
         return {"success": True, "memory_id": memory_id}
     except HTTPException:
         raise
@@ -916,8 +1039,35 @@ async def get_background_status(
     tasks: BackgroundTaskManager = Depends(get_background_tasks),
 ) -> dict[str, Any]:
     """Get status of background tasks."""
-    result: dict[str, Any] = tasks.get_status()
+    result: dict[str, Any] = await tasks.get_status_async()
     return result
+
+
+@app.get("/v1/background/jobs", dependencies=[Depends(require_admin)])
+async def list_background_jobs(
+    status: Optional[str] = None,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """List durable background jobs and queue stats (admin only)."""
+    if _job_queue is None:
+        return {"durable_jobs": False, "jobs": [], "stats": None}
+    from hippocampai.jobs.queue import JobStatus
+
+    status_filter: Optional[JobStatus] = None
+    if status:
+        try:
+            status_filter = JobStatus(status)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid job status. Choose: {[s.value for s in JobStatus]}",
+            ) from exc
+    jobs = await _job_queue.list_jobs(status=status_filter, limit=max(1, min(limit, 500)))
+    return {
+        "durable_jobs": True,
+        "jobs": [job.to_dict() for job in jobs],
+        "stats": await _job_queue.stats(),
+    }
 
 
 @app.post("/v1/background/dedup/trigger")
@@ -2042,9 +2192,19 @@ async def get_tier_statistics(
 # ============================================================================
 
 
+try:
+    import socketio
+
+    from hippocampai.api.websocket import sio
+
+    socket_app = socketio.ASGIApp(sio, app)
+except ImportError:  # pragma: no cover - python-socketio is in the saas extra
+    socket_app = app
+
+
 def run_server(host: str = "127.0.0.1", port: int = 8000) -> None:
-    """Run FastAPI server."""
-    uvicorn.run(app, host=host, port=port)
+    """Run FastAPI server with Socket.IO support when available."""
+    uvicorn.run(socket_app, host=host, port=port)
 
 
 if __name__ == "__main__":

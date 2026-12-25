@@ -4,10 +4,9 @@ import json
 import secrets
 from datetime import datetime, timedelta
 from typing import Any, Optional, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import bcrypt
-from asyncpg import Pool
 
 from hippocampai.auth.models import (
     APIKey,
@@ -23,11 +22,11 @@ from hippocampai.auth.models import (
 class AuthService:
     """Service for managing users and API keys."""
 
-    def __init__(self, db_pool: Pool):
-        """Initialize with database connection pool.
+    def __init__(self, db_pool: Any):
+        """Initialize with a database pool.
 
         Args:
-            db_pool: asyncpg connection pool
+            db_pool: asyncpg pool or SQLite adapter pool from auth.db.create_db_pool
         """
         self.db_pool = db_pool
 
@@ -105,10 +104,11 @@ class AuthService:
             try:
                 row = await conn.fetchrow(
                     """
-                    INSERT INTO users (email, hashed_password, full_name, tier, is_admin)
-                    VALUES ($1, $2, $3, $4, $5)
+                    INSERT INTO users (id, email, hashed_password, full_name, tier, is_admin)
+                    VALUES ($1, $2, $3, $4, $5, $6)
                     RETURNING *
                     """,
+                    uuid4(),
                     user_data.email,
                     hashed_password,
                     user_data.full_name,
@@ -272,12 +272,13 @@ class AuthService:
             row = await conn.fetchrow(
                 """
                 INSERT INTO api_keys (
-                    user_id, key_prefix, key_hash, name, scopes,
+                    id, user_id, key_prefix, key_hash, name, scopes,
                     rate_limit_tier, expires_at
                 )
-                VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)
+                VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
                 RETURNING *
                 """,
+                uuid4(),
                 user_id,
                 key_prefix,
                 key_hash,
@@ -455,11 +456,12 @@ class AuthService:
             await conn.execute(
                 """
                 INSERT INTO api_key_usage (
-                    api_key_id, endpoint, method, status_code,
+                    id, api_key_id, endpoint, method, status_code,
                     tokens_used, response_time_ms
                 )
-                VALUES ($1, $2, $3, $4, $5, $6)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
                 """,
+                uuid4(),
                 api_key_id,
                 endpoint,
                 method,

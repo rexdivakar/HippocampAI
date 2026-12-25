@@ -1,6 +1,6 @@
 """Configuration with env var overrides."""
 
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -16,14 +16,30 @@ class Config(BaseSettings):
     collection_facts: str = Field(default="hippocampai_facts", validation_alias="COLLECTION_FACTS")
     collection_prefs: str = Field(default="hippocampai_prefs", validation_alias="COLLECTION_PREFS")
 
-    # Redis
+    # Redis / local cache
     redis_url: str = Field(default="redis://localhost:6379", validation_alias="REDIS_URL")
     redis_db: int = Field(default=0, validation_alias="REDIS_DB")
+    cache_backend: Literal["auto", "redis", "local"] = Field(
+        default="auto", validation_alias="CACHE_BACKEND"
+    )
     redis_cache_ttl: int = Field(default=300, validation_alias="REDIS_CACHE_TTL")  # 5 minutes
     redis_max_connections: int = Field(default=100, validation_alias="REDIS_MAX_CONNECTIONS")
     redis_min_idle: int = Field(default=10, validation_alias="REDIS_MIN_IDLE")
 
-    # PostgreSQL (for authentication)
+    # Auth/admin metadata database: SQLite standalone default, PostgreSQL optional.
+    db_type: Literal["sqlite", "postgres"] = Field(default="sqlite", validation_alias="DB_TYPE")
+    sqlite_path: str = Field(default="data/hippocampai_auth.db", validation_alias="SQLITE_PATH")
+
+    # Durable background jobs: SQLite default, in-memory legacy mode optional.
+    jobs_backend: Literal["sqlite", "memory"] = Field(
+        default="sqlite", validation_alias="JOBS_BACKEND"
+    )
+    jobs_sqlite_path: str = Field(
+        default="data/hippocampai_jobs.db", validation_alias="JOBS_SQLITE_PATH"
+    )
+    jobs_poll_seconds: float = Field(default=1.0, gt=0, validation_alias="JOBS_POLL_SECONDS")
+
+    # PostgreSQL (used when DB_TYPE=postgres)
     postgres_host: str = Field(default="localhost", validation_alias="POSTGRES_HOST")
     postgres_port: int = Field(default=5432, validation_alias="POSTGRES_PORT")
     postgres_db: str = Field(default="hippocampai", validation_alias="POSTGRES_DB")

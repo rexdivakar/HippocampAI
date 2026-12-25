@@ -28,6 +28,13 @@ HippocampAI supports two operational modes:
 - **Local Mode** (`USER_AUTH_ENABLED=false`) - No authentication, ideal for development and self-hosted deployments
 - **SaaS Mode** (`USER_AUTH_ENABLED=true`) - Full authentication, rate limiting, and multi-tenant support
 
+**Lightweight standalone storage defaults:** auth/accounts/audit metadata uses
+SQLite (`DB_TYPE=sqlite`; set `DB_TYPE=postgres` for hosted PostgreSQL), cache
+can use a process-local fallback when Redis is unavailable (`CACHE_BACKEND=auto`
+or `local`), and background maintenance jobs persist in local SQLite
+(`JOBS_BACKEND=sqlite`). Use one API worker process with local cache/SQLite
+jobs; use Redis + PostgreSQL + Celery/RQ for multi-worker distributed setups.
+
 ### Key Features
 
 **Unified SaaS + Library Control:**

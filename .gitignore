@@ -232,6 +232,8 @@ dist
 .ruff_cache
 frontend/node_modules/
 data/consolidation.db
+data/hippocampai_auth.db*
+data/hippocampai_jobs.db*
 
 # Agent skills (generated locally; not part of the repository)
 .agents/skills/

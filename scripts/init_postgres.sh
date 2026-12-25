@@ -55,6 +55,8 @@ if [ "$EXISTING_TABLES" -gt 0 ]; then
     echo -e "${YELLOW}Dropping existing tables...${NC}"
     PGPASSWORD="$POSTGRES_PASSWORD" psql -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" -d "$POSTGRES_DB" <<EOF
 DROP TABLE IF EXISTS audit_log CASCADE;
+DROP TABLE IF EXISTS audit_logs CASCADE;
+DROP TABLE IF EXISTS audit_retention_policies CASCADE;
 DROP TABLE IF EXISTS sessions CASCADE;
 DROP TABLE IF EXISTS rate_limit_buckets CASCADE;
 DROP TABLE IF EXISTS api_key_usage CASCADE;

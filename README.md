@@ -270,8 +270,13 @@ All variables are read from `.env` (or shell environment). Complete list is in `
 |----------|---------|-------------|
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant endpoint. Use `http://qdrant:6333` inside Docker compose, or a Qdrant Cloud cluster URL. |
 | `QDRANT_API_KEY` | unset | Qdrant Cloud API key. Leave unset for unauthenticated local Qdrant. |
-| `REDIS_URL` | `redis://localhost:6379` | Redis for caching and Celery broker |
-| `POSTGRES_HOST` | `localhost` | PostgreSQL host (used for auth) |
+| `REDIS_URL` | `redis://localhost:6379` | Redis for caching and Celery broker (optional in local mode) |
+| `CACHE_BACKEND` | `auto` | `auto` (Redis with process-local fallback), `redis` (require Redis), or `local` |
+| `DB_TYPE` | `sqlite` | Auth/tenant/audit metadata backend: `sqlite` (standalone) or `postgres` (hosted) |
+| `SQLITE_PATH` | `data/hippocampai_auth.db` | SQLite metadata file when `DB_TYPE=sqlite` |
+| `JOBS_BACKEND` | `sqlite` | Durable background jobs: `sqlite` (default) or `memory` (legacy in-process loops) |
+| `JOBS_SQLITE_PATH` | `data/hippocampai_jobs.db` | SQLite durable job file when `JOBS_BACKEND=sqlite` |
+| `POSTGRES_HOST` | `localhost` | PostgreSQL host (used when `DB_TYPE=postgres`) |
 
 **LLM**
 

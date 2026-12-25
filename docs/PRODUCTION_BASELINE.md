@@ -36,10 +36,13 @@ put optional real-provider tests behind environment approvals and restricted cre
 
 - Preserve exact memory identity, distinct facts, deletion/tombstone behavior,
   temporal history, tenant isolation and explicit consolidation.
-- Keep one PostgreSQL relational backend for hosted durable transactions, Qdrant
-  for existing vector/payload storage, Redis for cache/coordination/broker, and
-  separately configurable worker/model runtime as needed. Avoid new databases
-  until justified by a measured requirement.
+- Keep one relational metadata backend for hosted durable transactions: Qdrant
+  stays authoritative for memory records/vectors/payloads, while hosted
+  deployments use PostgreSQL and standalone/local deployments use SQLite for
+  auth/accounts/audit/tenant/job metadata. Redis cache/broker and Celery/RQ
+  workers are optional distributed extensions; local cache and SQLite durable
+  jobs cover single-process profiles. Avoid new databases until justified by a
+  measured requirement.
 - Verify cold startup, shutdown, crash recovery, database and cache outages,
   queue retry/idempotency, concurrent writers, token scopes, credentials,
   migrations, dependency updates and backup restoration.

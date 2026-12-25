@@ -7,7 +7,10 @@ import logging
 from datetime import date, datetime
 from typing import Any, Optional, Set, cast
 
-import redis.asyncio as redis
+try:
+    import redis.asyncio as redis
+except ImportError:  # pragma: no cover - optional dependency for local-only installs
+    redis = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -48,11 +51,16 @@ class AsyncRedisKVStore:
         self.db = db
         self.max_connections = max_connections
         self.min_idle = min_idle
-        self._client: Optional[redis.Redis] = None
-        self._pool: Optional[redis.ConnectionPool] = None
+        self._client: Optional[Any] = None
+        self._pool: Optional[Any] = None
 
     async def connect(self) -> None:
         """Establish connection to Redis with connection pooling."""
+        if redis is None:
+            raise RuntimeError(
+                "Redis package is not installed. Install hippocampai[saas] (or redis) "
+                "or set CACHE_BACKEND=local."
+            )
         if self._client is None:
             # Create connection pool for better performance
             self._pool = redis.ConnectionPool.from_url(
@@ -235,6 +243,16 @@ class AsyncMemoryKVStore:
     def backend(self) -> AsyncRedisKVStore:
         """Backward compatibility - alias for store."""
         return self.store
+
+    @property
+    def raw_client(self) -> Optional[Any]:
+        """Underlying Redis client when connected, otherwise None."""
+        return getattr(self.store, "_client", None)
+
+    @property
+    def backend_name(self) -> str:
+        """Cache backend identifier."""
+        return "redis"
 
     async def connect(self) -> None:
         """Connect to Redis."""
