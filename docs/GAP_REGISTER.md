@@ -1,6 +1,6 @@
 # Gap register against ChatGPT production-hardening review
 
-Baseline verified on `main` at `6cafa27` (Phase 4 merged; Phase 5 PR open).
+Baseline verified on `main` at `6cafa27` (Phase 4 merged; Phase 5 PR [#71](https://github.com/rexdivakar/HippocampAI/pull/71) open).
 Status values: **FIXED/VERIFIED** (implemented and locally tested), **PARTIAL**
 (existing/implemented path with material gaps), **OPEN** (not implemented or
 not validated). Evidence points to tests/docs/PRs; no claim is made for
