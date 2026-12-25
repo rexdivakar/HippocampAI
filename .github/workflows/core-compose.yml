@@ -4,6 +4,7 @@ on:
     paths:
       - 'compose.core.yml'
       - 'Dockerfile'
+      - 'scripts/core_readiness.py'
       - 'src/hippocampai/**'
       - 'pyproject.toml'
       - '.github/workflows/core-compose.yml'
@@ -12,6 +13,7 @@ on:
     paths:
       - 'compose.core.yml'
       - 'Dockerfile'
+      - 'scripts/core_readiness.py'
       - 'src/hippocampai/**'
       - 'pyproject.toml'
       - '.github/workflows/core-compose.yml'
@@ -69,6 +71,14 @@ jobs:
               assert texts[tenant] in {row["memory"]["text"] for row in result}
           print("PASS: local HTTP remember, recall and tenant filter smoke test")
           PY
+      - name: Verify dependency outage fails readiness
+        run: |
+          docker compose -f compose.core.yml stop redis
+          if docker compose -f compose.core.yml exec -T hippocampai python /app/scripts/core_readiness.py; then
+            echo "Readiness incorrectly passed while Redis was stopped"
+            exit 1
+          fi
+          docker compose -f compose.core.yml up -d --wait --wait-timeout 120 redis
       - name: Diagnostics
         if: failure()
         run: |
