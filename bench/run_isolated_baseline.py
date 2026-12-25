@@ -14,9 +14,12 @@ Safety:
 from __future__ import annotations
 
 import argparse
+import cProfile
+import io
 import json
 import os
 import platform
+import pstats
 import socket
 import subprocess
 import sys
@@ -177,6 +180,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Output path prefix for .json and .md reports",
     )
     parser.add_argument("--namespace", default=None, help="Unique collection namespace")
+    parser.add_argument(
+        "--profile-dir",
+        type=Path,
+        default=None,
+        help="Optional directory for ingest/recall cProfile outputs",
+    )
     args = parser.parse_args(argv)
 
     qdrant_url, qdrant_api_key, redis_url = validate_service_config()
@@ -184,14 +193,44 @@ def main(argv: list[str] | None = None) -> int:
     if not namespace.startswith("phase2bench_"):
         raise SystemExit("Namespace must start with 'phase2bench_' for safe cleanup")
 
+    ingest_profile = recall_profile = None
+    if args.profile_dir is not None:
+        args.profile_dir.mkdir(parents=True, exist_ok=True)
+        for label in ("ingest", "recall"):
+            for extension in ("prof", "txt"):
+                (args.profile_dir / f"{label}.{extension}").unlink(missing_ok=True)
+        ingest_profile = cProfile.Profile()
+        recall_profile = cProfile.Profile()
+
     from qdrant_client import QdrantClient
 
     qdrant = QdrantClient(url=qdrant_url, api_key=qdrant_api_key or None, timeout=30)
     before = {c.name for c in qdrant.get_collections().collections}
     try:
         backend = IsolatedHippocamp(qdrant_url, qdrant_api_key, namespace)
+        if ingest_profile is not None and recall_profile is not None:
+            original_add = backend.add
+            original_search = backend.search
+
+            def profiled_add(user: Any, text: Any) -> Any:
+                return ingest_profile.runcall(original_add, user, text)
+
+            def profiled_search(user: Any, query: Any, k: int) -> Any:
+                return recall_profile.runcall(original_search, user, query, k)
+
+            backend.add = profiled_add  # type: ignore[method-assign]
+            backend.search = profiled_search  # type: ignore[method-assign]
         suites = {"synthetic": compare_memory.synthetic(args.profile)}
         results = compare_memory.evaluate(backend, suites)
+        if args.profile_dir is not None and ingest_profile and recall_profile:
+            for label, profile in (("ingest", ingest_profile), ("recall", recall_profile)):
+                profile.dump_stats(str(args.profile_dir / f"{label}.prof"))
+                stream = io.StringIO()
+                stats = pstats.Stats(profile, stream=stream).strip_dirs()
+                stats.sort_stats("cumulative").print_stats(40)
+                stats.sort_stats("tottime").print_stats(40)
+                (args.profile_dir / f"{label}.txt").write_text(stream.getvalue(), encoding="utf-8")
+            print(f"Profiles saved in {args.profile_dir}", flush=True)
         qdrant_version = "unknown"
         try:
             headers = {"api-key": qdrant_api_key} if qdrant_api_key else {}
