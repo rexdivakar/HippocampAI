@@ -219,6 +219,13 @@ pack = client.assemble_context(
 )
 ```
 
+`entity_focus` adds a bounded ranking bonus of up to 0.2 (split evenly across
+matched focus terms) when a memory's text, tags, `entities`, or
+`metadata["entities"]` contain a focus term (case-insensitive whole-word
+matching). Non-matching memories are still eligible; entity focus only changes
+their relative ranking. Items dropped because `max_items` is reached are
+reported with the `max_items` drop reason.
+
 ### 5. Debugging Context Selection
 
 ```python
