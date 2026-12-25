@@ -1,6 +1,7 @@
 """Tests for prospective memory (remembering to remember)."""
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 import pytest
 
@@ -278,6 +279,40 @@ class TestRecurrence:
 
 
 class TestLifecycle:
+    @pytest.mark.parametrize("by_time", [False, True])
+    def test_evaluation_respects_expiry(
+        self, manager: ProspectiveMemoryManager, by_time: bool
+    ) -> None:
+        now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+        def reminder(user: str, deadline: datetime) -> ProspectiveIntent:
+            return manager.create_intent(
+                user_id=user,
+                intent_text="Check report",
+                trigger_type=ProspectiveTriggerType.HYBRID,
+                context_keywords=["report"],
+                trigger_at=now,
+                expires_at=deadline,
+            )
+
+        past = now - timedelta(seconds=1)
+        expired = reminder("u1", past)
+        active = reminder("u1", now)
+        other = reminder("u2", past)
+        with patch("hippocampai.prospective.prospective_memory.datetime") as clock:
+            clock.now.return_value = now
+            triggered = (
+                manager.evaluate_time_triggers()
+                if by_time
+                else manager.evaluate_context("u1", "report")
+            )
+
+        assert triggered == [active]
+        assert expired.status == ProspectiveStatus.EXPIRED
+        assert expired.trigger_count == 0
+        assert expired.triggered_at is None
+        assert other.status == (ProspectiveStatus.EXPIRED if by_time else ProspectiveStatus.PENDING)
+
     def test_expire_stale(self, manager: ProspectiveMemoryManager) -> None:
         past = datetime.now(timezone.utc) - timedelta(days=1)
         manager.create_intent(

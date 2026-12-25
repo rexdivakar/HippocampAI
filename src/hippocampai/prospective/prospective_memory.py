@@ -263,7 +263,10 @@ class ProspectiveMemoryManager:
         ]
 
         triggered: list[ProspectiveIntent] = []
+        now = datetime.now(timezone.utc)
         for intent in pending:
+            if self._expire_if_stale(intent, now):
+                continue
             if self._matches_context(intent, context_text, context_embedding):
                 self._fire_intent(intent)
                 triggered.append(intent)
@@ -287,6 +290,9 @@ class ProspectiveMemoryManager:
                     ProspectiveTriggerType.TIME_BASED,
                     ProspectiveTriggerType.HYBRID,
                 }:
+                    continue
+
+                if self._expire_if_stale(intent, now):
                     continue
 
                 # Check trigger_at
@@ -418,6 +424,19 @@ class ProspectiveMemoryManager:
     # Lifecycle
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _expire_if_stale(intent: ProspectiveIntent, now: datetime) -> bool:
+        """Expire a pending intent only after its deadline has passed."""
+        if (
+            intent.status == ProspectiveStatus.PENDING
+            and intent.expires_at is not None
+            and now > intent.expires_at
+        ):
+            intent.status = ProspectiveStatus.EXPIRED
+            intent.updated_at = now
+            return True
+        return False
+
     def expire_stale_intents(self, user_id: Optional[str] = None) -> int:
         """Expire intents that have passed their expires_at deadline.
 
@@ -429,13 +448,7 @@ class ProspectiveMemoryManager:
 
         for uid in users:
             for intent in self._intents.get(uid, []):
-                if (
-                    intent.status == ProspectiveStatus.PENDING
-                    and intent.expires_at
-                    and now > intent.expires_at
-                ):
-                    intent.status = ProspectiveStatus.EXPIRED
-                    intent.updated_at = now
+                if self._expire_if_stale(intent, now):
                     count += 1
 
         if count:
