@@ -27,8 +27,10 @@ from bench.eval.judge import build_default_judge
 
 def _build_client() -> Any:
     from hippocampai import MemoryClient
+    from hippocampai.config import Config
 
-    return MemoryClient()
+    # The answer/grade provider is separate; never send every ingested turn to it.
+    return MemoryClient(config=Config(), llm_provider="none", allow_cloud=False)
 
 
 def _build_judge() -> Optional[Any]:
@@ -56,8 +58,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--ingest-type",
         default="fact",
-        help="Memory type for ingested messages. An explicit type skips the LLM "
-        "classification call per message (faster, avoids rate limits). Default: fact",
+        help="Memory type for ingested messages. The evaluator disables the ingestion LLM. Default: fact",
     )
     parser.add_argument(
         "--no-qa",
@@ -69,6 +70,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.k <= 0:
+        parser.error("--k must be positive")
     dataset = load_dataset(args.dataset, args.path)
     client = _build_client()
     judge = None if args.no_qa else _build_judge()
@@ -95,7 +98,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         prefix = Path(args.output)
         prefix.parent.mkdir(parents=True, exist_ok=True)
         prefix.with_suffix(".json").write_text(
-            json.dumps(report.to_dict(), indent=2), encoding="utf-8"
+            json.dumps(report.to_dict(), indent=2, allow_nan=False), encoding="utf-8"
         )
         prefix.with_suffix(".md").write_text(report.to_markdown(), encoding="utf-8")
         print(f"\nWrote report to {prefix.with_suffix('.json')} and {prefix.with_suffix('.md')}")
