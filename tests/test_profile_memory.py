@@ -30,3 +30,18 @@ def test_profile_does_not_mask_argument_error(monkeypatch, tmp_path):
         profile_memory.main()
     assert exc.value.code == 2
     assert not list(tmp_path.iterdir())
+
+
+def test_failed_rerun_removes_previous_phase_artifacts(monkeypatch, tmp_path):
+    for label in ("ingest", "recall"):
+        for extension in ("prof", "txt"):
+            (tmp_path / f"{label}.{extension}").write_text("old")
+
+    def benchmark_main():
+        raise SystemExit(2)
+
+    monkeypatch.setattr(profile_memory.compare_memory, "main", benchmark_main)
+    monkeypatch.setattr(sys, "argv", ["profile_memory", "--profile-dir", str(tmp_path)])
+    with pytest.raises(SystemExit):
+        profile_memory.main()
+    assert not list(tmp_path.iterdir())
