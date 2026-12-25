@@ -26,6 +26,11 @@ class Config(BaseSettings):
     redis_max_connections: int = Field(default=100, validation_alias="REDIS_MAX_CONNECTIONS")
     redis_min_idle: int = Field(default=10, validation_alias="REDIS_MIN_IDLE")
 
+    # Deployment profile: auto, embedded (library-only), standalone, or distributed.
+    deployment_profile: Literal["auto", "embedded", "standalone", "distributed"] = Field(
+        default="auto", validation_alias="DEPLOYMENT_PROFILE"
+    )
+
     # Auth/admin metadata database: SQLite standalone default, PostgreSQL optional.
     db_type: Literal["sqlite", "postgres"] = Field(default="sqlite", validation_alias="DB_TYPE")
     sqlite_path: str = Field(default="data/hippocampai_auth.db", validation_alias="SQLITE_PATH")

@@ -117,6 +117,18 @@ Controls how quickly importance decays per memory type.
 | `HALF_LIFE_EVENTS` | int | `14` | Events half-life (days) |
 | `HALF_LIFE_PROCEDURAL` | int | `180` | Procedural rules half-life (days) (v0.5.0) |
 
+### Deployment profiles
+
+| Variable | Type | Default | Description |
+|----------|------|---------|-------------|
+| `DEPLOYMENT_PROFILE` | str | `auto` | `auto`, `embedded` (Python library only), `standalone` (SQLite metadata, local cache fallback, SQLite durable jobs, one API worker), or `distributed` (PostgreSQL + Redis; SQLite jobs require one worker or use Celery/RQ) |
+
+Validate a configuration before deployment with
+`hippocampai-metadata profile --json` (or `python -m hippocampai.deployment profile --json`).
+`auto` resolves to `standalone` for SQLite metadata and `distributed` for
+PostgreSQL metadata so existing configurations remain compatible. The HTTP API
+rejects `embedded`.
+
 ### Cache
 
 | Variable | Type | Default | Description |

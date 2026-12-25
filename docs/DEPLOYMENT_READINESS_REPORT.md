@@ -1,8 +1,16 @@
 # HippocampAI Deployment Readiness Report
 
+> **Historical snapshot (2026-02-11, version 0.3.0):** these readiness claims
+> were not re-validated against the current codebase and must not be treated as
+> proof of production readiness. See
+> [`ENGINEERING_PROGRESS.md`](ENGINEERING_PROGRESS.md),
+> [`GAP_REGISTER.md`](GAP_REGISTER.md) and
+> [`PHASE4_DEPLOYMENT_PACKAGING.md`](PHASE4_DEPLOYMENT_PACKAGING.md) for the
+> current verified state, local test results and remaining gaps.
+
 **Date**: February 11, 2026
 **Version**: 0.3.0
-**Status**: ✅ **PRODUCTION READY**
+**Status**: ⚠️ **HISTORICAL / NOT CURRENT VALIDATION**
 
 ---
 

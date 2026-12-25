@@ -11,8 +11,12 @@ services:
     ports:
       - "${API_PORT:-8000}:8000"
     environment:
-      # Metadata database: sqlite (standalone default here) or postgres (default in compose)
+      # Distributed compose stack: PostgreSQL + Redis + single API worker for SQLite jobs.
+      # Override to standalone with DB_TYPE=sqlite, CACHE_BACKEND=local, DEPLOYMENT_PROFILE=standalone.
+      DEPLOYMENT_PROFILE: ${DEPLOYMENT_PROFILE:-distributed}
       DB_TYPE: ${DB_TYPE:-postgres}
+      CACHE_BACKEND: ${CACHE_BACKEND:-redis}
+      # Metadata database: sqlite (standalone) or postgres (default in compose)
       SQLITE_PATH: ${SQLITE_PATH:-/app/data/hippocampai_auth.db}
       JOBS_BACKEND: ${JOBS_BACKEND:-sqlite}
       JOBS_SQLITE_PATH: ${JOBS_SQLITE_PATH:-/app/data/hippocampai_jobs.db}
@@ -33,10 +37,10 @@ services:
       # Redis / cache (auto = Redis with local fallback)
       REDIS_URL: redis://redis:6379
       REDIS_DB: 0
+      CACHE_BACKEND: ${CACHE_BACKEND:-redis}
       REDIS_CACHE_TTL: 300
       REDIS_MAX_CONNECTIONS: 100
       REDIS_MIN_IDLE: 10
-      CACHE_BACKEND: ${CACHE_BACKEND:-auto}
 
       # LLM Configuration
       LLM_PROVIDER: ${LLM_PROVIDER:-groq}

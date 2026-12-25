@@ -8,7 +8,6 @@ import typer
 from rich import print
 from rich.table import Table
 
-from hippocampai.api.app import run_server
 from hippocampai.client import MemoryClient
 from hippocampai.config import get_config
 
@@ -107,6 +106,8 @@ def run_api(
     port: int = typer.Option(8000, "--port", "-p", help="Port to bind"),
 ) -> None:
     """Run FastAPI server."""
+    from hippocampai.api.async_app import run_server
+
     print(f"[green]Starting HippocampAI API server at http://{host}:{port}[/green]")
     run_server(host=host, port=port)
 

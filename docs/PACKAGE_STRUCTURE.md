@@ -207,20 +207,56 @@ rank-bm25>=0.2
 sentence-transformers>=2.2
 tenacity>=8.2
 python-json-logger>=2.0
+PyYAML>=6.0
+numpy>=1.24
+networkx>=3.0
 ```
 
 ### SaaS Dependencies (optional, `pip install hippocampai[saas]`)
 
 ```
+typer[all]>=0.9
 fastapi>=0.110
-uvicorn>=0.24
+uvicorn[standard]>=0.24
+python-socketio>=5.11
 celery[redis]>=5.3
 redis>=5.0
 asyncpg>=0.29
+aiosqlite>=0.19
 bcrypt>=4.0
+email-validator>=2.0
 apscheduler>=3.10
-flower>=2.0
+duckdb>=1.0
+alembic>=1.13
+sqlalchemy[asyncio]>=2.0
+anthropic/openai/groq/ollama providers
 ```
+
+### Lightweight optional extras
+
+| Extra | Packages | Use |
+| --- | --- | --- |
+| `parquet` | `pyarrow` | Parquet export/import |
+| `postgres` | `psycopg2-binary` | Sync PostgreSQL tooling/consolidation path |
+| `rq` | `rq` | Redis Queue task backend |
+| `prospective` | `croniter` | Custom cron recurrence in prospective memory |
+| `mcp` | `mcp` | Local MCP server |
+| `all` | all of the above + SaaS + providers | Everything (`install "hippocampai[all]"`) |
+
+Framework adapters (LangChain/LangGraph, LlamaIndex, CrewAI, Pydantic AI,
+AutoGen) remain lazy-imported and are installed separately as documented in
+`docs/INTEGRATIONS.md` so the core package does not force framework versions.
+
+### Deployment profiles and metadata CLI
+
+- `DEPLOYMENT_PROFILE=auto|embedded|standalone|distributed` selects and
+  validates runtime expectations at API startup (`standalone` is SQLite/local
+  cache/SQLite jobs; `distributed` requires PostgreSQL + shared Redis and warns
+  when single-owner SQLite jobs are used).
+- `hippocampai-metadata` (`python -m hippocampai.deployment`) exposes `profile`,
+  `status`, `migrate`, `rollback`, `backup`, `restore` for SQLite metadata and
+  PostgreSQL migration tracking. See `docs/PHASE4_DEPLOYMENT_PACKAGING.md` and
+  `docs/BACKUP_RECOVERY.md`.
 
 ## Migration Guide
 
