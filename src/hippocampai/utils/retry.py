@@ -10,6 +10,7 @@ from typing import Any, Callable, Literal, Optional, TypeVar
 from tenacity import (
     before_sleep_log,
     retry,
+    retry_if_exception,
     retry_if_exception_type,
     stop_after_attempt,
     wait_exponential,
@@ -24,6 +25,19 @@ DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_MIN_WAIT = 1  # seconds
 DEFAULT_MAX_WAIT = 10  # seconds
 DEFAULT_MULTIPLIER = 2
+
+
+def is_qdrant_transient_failure(exc: BaseException) -> bool:
+    """Return True for retryable Qdrant transport and HTTP failures."""
+    if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
+        return True
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int) and (status_code == 429 or 500 <= status_code < 600):
+        return True
+    # qdrant-client wraps some 429 responses in a retry-after exception.
+    if getattr(exc, "retry_after_s", None) is not None:
+        return True
+    return "resourceexhausted" in type(exc).__name__.lower()
 
 
 def get_qdrant_retry_decorator(
@@ -48,14 +62,7 @@ def get_qdrant_retry_decorator(
         Retry decorator configured for Qdrant
     """
     return retry(
-        retry=retry_if_exception_type(
-            (
-                ConnectionError,
-                TimeoutError,
-                OSError,
-                # Qdrant-specific exceptions would go here
-            )
-        ),
+        retry=retry_if_exception(is_qdrant_transient_failure),
         stop=stop_after_attempt(max_attempts),
         wait=wait_exponential(
             multiplier=DEFAULT_MULTIPLIER,
