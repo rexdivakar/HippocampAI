@@ -24,7 +24,8 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   handleReset = (): void => {
-    this.setState({ hasError: false, error: null });
+    // React.lazy retains rejected import promises; reload requests fresh chunks.
+    window.location.reload();
   };
 
   render(): ReactNode {
