@@ -140,6 +140,9 @@ class LocomoDataset(EvalDataset):
                     if not isinstance(turn, dict):
                         continue
                     text = turn.get("text") or turn.get("clean_text") or ""
+                    caption = turn.get("blip_caption")
+                    if isinstance(caption, str) and caption.strip():
+                        text = f"{text}\nImage caption: {caption}".strip()
                     if not text:
                         continue
                     messages.append(
@@ -186,7 +189,8 @@ class LongMemEvalDataset(EvalDataset):
     Expected shape: a list of items, each with ``question_id``, ``question``,
     ``answer``, ``question_type``, and ``haystack_sessions`` (a list of sessions,
     each a list of ``{"role", "content"}`` turns). ``answer_session_ids`` /
-    per-turn ``has_answer`` flags, when present, populate evidence.
+    per-turn ``has_answer`` flags, when present, populate evidence. Session-only
+    labels are not expanded into turn-level evidence.
     """
 
     name = "longmemeval"
@@ -203,12 +207,13 @@ class LongMemEvalDataset(EvalDataset):
             session_ids = item.get("haystack_session_ids") or [
                 f"sess_{i}" for i in range(len(haystack))
             ]
-            answer_sessions = set(str(s) for s in (item.get("answer_session_ids") or []))
+            session_dates = item.get("haystack_dates") or []
 
             sessions: list[EvalSession] = []
             evidence: list[str] = []
             for s_idx, turns in enumerate(haystack):
                 sid = str(session_ids[s_idx]) if s_idx < len(session_ids) else f"sess_{s_idx}"
+                session_date = session_dates[s_idx] if s_idx < len(session_dates) else None
                 messages: list[EvalMessage] = []
                 for t_idx, turn in enumerate(turns):
                     if not isinstance(turn, dict):
@@ -222,10 +227,11 @@ class LongMemEvalDataset(EvalDataset):
                             speaker=turn.get("role", "user"),
                             text=content,
                             msg_id=msg_id,
-                            timestamp=turn.get("timestamp") or item.get("timestamp"),
+                            timestamp=turn.get("timestamp") or session_date,
                         )
                     )
-                    if turn.get("has_answer") or sid in answer_sessions:
+                    # Session labels alone do not identify a relevant individual turn.
+                    if turn.get("has_answer") is True:
                         evidence.append(msg_id)
                 if messages:
                     sessions.append(EvalSession(session_id=sid, messages=messages))

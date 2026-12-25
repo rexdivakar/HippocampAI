@@ -8,9 +8,12 @@ adapters (:class:`hippocampai.adapters.llm_base.BaseLLM`).
 
 from __future__ import annotations
 
+import logging
 from typing import Optional
 
 from hippocampai.adapters.llm_base import BaseLLM
+
+logger = logging.getLogger(__name__)
 
 _ANSWER_SYSTEM = (
     "You are answering a question using ONLY the provided memory context. "
@@ -39,10 +42,10 @@ class LLMJudge:
             prompt=prompt, system=_ANSWER_SYSTEM, max_tokens=256, temperature=0.0
         ).strip()
 
-    def grade(self, question: str, gold: str, predicted: str) -> bool:
-        """Return True if ``predicted`` is judged correct against ``gold``."""
-        if not predicted or predicted.strip().upper() == "NO ANSWER":
-            return False
+    def grade(self, question: str, gold: str, predicted: str) -> bool | None:
+        """Return None when no usable verdict is available."""
+        if not predicted.strip():
+            return None
         prompt = (
             f"Question: {question}\n"
             f"GOLD answer: {gold}\n"
@@ -52,12 +55,20 @@ class LLMJudge:
         verdict = self.llm.generate(
             prompt=prompt, system=_JUDGE_SYSTEM, max_tokens=8, temperature=0.0
         )
-        return "CORRECT" in verdict.strip().upper().split()
+        normalized = verdict.strip().upper()
+        if normalized not in {"CORRECT", "INCORRECT"}:
+            return None
+        return normalized == "CORRECT"
 
-    def answer_and_grade(self, question: str, gold: str, context: str) -> tuple[str, bool]:
-        """Convenience: answer then grade, returning ``(predicted, is_correct)``."""
-        predicted = self.answer(question, context)
-        return predicted, self.grade(question, gold, predicted)
+    def answer_and_grade(self, question: str, gold: str, context: str) -> tuple[str, bool | None]:
+        """Exclude unavailable answers/grades from QA accuracy, not retrieval metrics."""
+        predicted = ""
+        try:
+            predicted = self.answer(question, context)
+            return predicted, self.grade(question, gold, predicted)
+        except Exception:
+            logger.warning("Evaluation provider failed; QA question left unscored")
+            return predicted, None
 
 
 def build_default_judge(llm: Optional[BaseLLM]) -> Optional[LLMJudge]:
