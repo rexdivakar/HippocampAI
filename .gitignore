@@ -231,3 +231,10 @@ dist
 .ruff_cache
 frontend/node_modules/
 data/consolidation.db
+
+# Agent skills (generated locally; not part of the repository)
+.agents/skills/
+.claude/skills/
+.codex/skills/
+.commandcode/skills/
+.opencode/skill/
