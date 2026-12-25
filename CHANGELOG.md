@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Latest Version]
 
+### Production readiness (pending validation)
+
+- Scope keyword retrieval and cached results by user and enforce session and memory filters consistently across hybrid retrieval.
+- Recover keyword-only matches, use batched candidate hydration, and apply rank fusion scores consistently.
+- Centralize model-provider selection and support explicit OpenAI-compatible endpoints, including self-hosted gateways.
+- Fail closed when HTTP authentication is configured but unavailable. Public multi-tenant authorization still requires further verification.
+- Add retrieval, cache, retention and provider regression coverage.
+- Reuse the final memory embedding for deduplication, storage and graph ingestion; preserve distinct model configurations across SDK clients.
+- REST conflict resolution is now explicit opt-in via boolean `metadata.auto_resolve`; conflict detection can flag memories without deleting them, and strategy selection is request-local.
+- Compaction retains unsummarized originals and aborts archiving when summary persistence fails.
+- Honor configured embedding dimensions in the async API and configured storage/model settings during signup and compaction.
+
 ### Added
 
 - **MCP server**: `hippocampai-mcp` (`pip install "hippocampai[mcp]"`) exposes `remember`, `recall`, `get_memories`, `update_memory` and `delete_memory` to local MCP hosts such as Claude Code and Cursor over stdio. Each server process serves one user, set with `--user-id` or `HIPPOCAMPAI_USER_ID`. See [docs/MCP_SERVER.md](docs/MCP_SERVER.md), which `docs/INTEGRATIONS.md` already linked to.

@@ -16,11 +16,9 @@ def reciprocal_rank_fusion(
         Fused ranking [(id, rrf_score), ...]
     """
     rrf_scores: dict[str, float] = {}
-    all_ids: set[str] = set()
 
     for ranking in rankings:
         for rank, (doc_id, _) in enumerate(ranking[:k], start=1):
-            all_ids.add(doc_id)
             rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (rank + c)
 
     fused = sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True)

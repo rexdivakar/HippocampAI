@@ -44,3 +44,12 @@ def test_fuse_scores():
 
     assert 0.7 < score < 0.9
     assert abs(score - 0.82) < 0.05
+
+
+def test_bm25_does_not_return_unrelated_points():
+    from hippocampai.retrieval.bm25 import BM25Retriever
+
+    index = BM25Retriever(["Violet telescope.", "Green bicycle."])
+    assert [idx for idx, _ in index.search("telescope")] == [0]
+    assert index.search("unrelated") == []
+    assert BM25Retriever([]).search("anything") == []

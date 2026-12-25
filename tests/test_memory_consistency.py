@@ -223,3 +223,75 @@ def test_different_write_attributes_are_not_discarded(client, monkeypatch, actio
     assert again.id != old.id
     assert client.get_memory(old.id).importance == 3
     assert client.get_memory(again.id).importance == 8
+
+
+def test_keyword_recall_is_scoped_even_after_user_switch(client):
+    from hippocampai.models.search import SearchMode
+
+    for user in ("alice", "bob"):
+        client.remember(
+            f"{user} keeps a violet telescope", user_id=user, type="fact", session_id="shared"
+        )
+    for user in ("alice", "bob", "alice"):
+        hits = client.retriever.retrieve(
+            "violet telescope", user, k=10, search_mode=SearchMode.KEYWORD_ONLY,
+            enable_reranking=False,
+        )
+        assert hits
+        assert {hit.memory.user_id for hit in hits} == {user}
+    assert client.retriever.retrieve(
+        "violet telescope", "nobody", search_mode=SearchMode.KEYWORD_ONLY,
+        enable_reranking=False,
+    ) == []
+
+
+def test_session_scope_does_not_cross_user_or_widen_query(client):
+    first = client.remember("Violet telescope in Raleigh", user_id="alice", session_id="shared")
+    client.remember("Violet telescope in Lisbon", user_id="bob", session_id="shared")
+    client.remember("Violet telescope at home", user_id="alice", session_id="other")
+    assert {m.id for m in client.get_memories("alice", {"session_id": "shared"})} == {first.id}
+    from hippocampai.models.search import SearchMode
+
+    for mode in (SearchMode.VECTOR_ONLY, SearchMode.KEYWORD_ONLY, SearchMode.HYBRID):
+        hits = client.retriever.retrieve(
+            "violet telescope", "alice", session_id="shared", k=10,
+            search_mode=mode, enable_reranking=False,
+        )
+        assert {hit.memory.id for hit in hits} == {first.id}
+
+
+def test_hybrid_keeps_lexical_only_candidates(client, monkeypatch):
+    from hippocampai.models.search import SearchMode
+
+    first = client.remember("Violet telescope in Raleigh", user_id="alice", type="fact")
+    client.retriever.rebuild_bm25("alice")
+    monkeypatch.setattr(client.qdrant, "search", lambda **kwargs: [])
+    hits = client.retriever.retrieve(
+        "violet telescope", "alice", search_mode=SearchMode.HYBRID,
+        enable_reranking=False,
+    )
+    assert [hit.memory.id for hit in hits] == [first.id]
+
+
+def test_client_config_overrides_do_not_mutate_other_clients(client):
+    original = client.config.collection_facts
+    second = MemoryClient(config=client.config, collection_facts="other_facts")
+    assert second.config.collection_facts == "other_facts"
+    assert client.config.collection_facts == original
+    assert second.config is not client.config
+
+
+def test_remember_reuses_one_embedding_for_dedup_storage_and_graph(client, monkeypatch):
+    from unittest.mock import Mock
+
+    client.config.enable_realtime_graph = True
+    client.truth_maintenance = None
+    encode = Mock(wraps=client.embedder.encode_single)
+    monkeypatch.setattr(client.embedder, "encode_single", encode)
+    add = Mock(wraps=client.graph.add_memory)
+    monkeypatch.setattr(client.graph, "add_memory", add)
+    memory = client.remember("Alice drinks tea", user_id="alice", type="fact", importance=3)
+    encode.assert_called_once_with(memory.text)
+    add.assert_called_once()
+    assert np.allclose(add.call_args.kwargs["embedding"], WordEmbedder().encode_single(memory.text))
+    assert client.get_memory(memory.id).text == memory.text

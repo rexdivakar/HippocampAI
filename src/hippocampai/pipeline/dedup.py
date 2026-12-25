@@ -1,7 +1,9 @@
 """Memory deduplicator using embeddings + reranker."""
 
 import logging
-from typing import Any, Literal
+from typing import Any, Literal, Optional
+
+import numpy as np
 
 from hippocampai.embed.embedder import Embedder
 from hippocampai.models.memory import Memory
@@ -48,7 +50,7 @@ class MemoryDeduplicator:
         self.threshold = similarity_threshold
 
     def check_duplicate(
-        self, new_memory: Memory, user_id: str
+        self, new_memory: Memory, user_id: str, vector: Optional[np.ndarray] = None
     ) -> tuple[Literal["store", "skip", "update"], list[str]]:
         """Use ANN only to find candidates; suppress exact identity matches only."""
         if new_memory.user_id != user_id:
@@ -56,7 +58,8 @@ class MemoryDeduplicator:
         collection = new_memory.collection_name(
             self.qdrant.collection_facts, self.qdrant.collection_prefs
         )
-        vector = self.embedder.encode_single(new_memory.text)
+        if vector is None:
+            vector = self.embedder.encode_single(new_memory.text)
         candidates = self.qdrant.search(
             collection_name=collection,
             vector=vector,

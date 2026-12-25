@@ -3,6 +3,7 @@
 import logging
 import threading
 from typing import Any, cast
+from weakref import WeakValueDictionary
 
 import numpy as np
 from sentence_transformers import SentenceTransformer
@@ -55,7 +56,9 @@ class Embedder:
         return result
 
 
-_embedder_instance = None
+_embedder_instances: WeakValueDictionary[tuple[str, int, bool, int], Embedder] = (
+    WeakValueDictionary()
+)
 _embedder_lock = threading.Lock()
 
 
@@ -65,14 +68,16 @@ def get_embedder(
     quantized: bool = False,
     dimension: int = 384,
 ) -> Embedder:
-    """Get shared embedder instance."""
-    global _embedder_instance
+    """Share only identically configured models while a caller retains them."""
+    key = (model_name, batch_size, quantized, dimension)
     with _embedder_lock:
-        if _embedder_instance is None:
-            _embedder_instance = Embedder(
+        instance = _embedder_instances.get(key)
+        if instance is None:
+            instance = Embedder(
                 model_name=model_name,
                 batch_size=batch_size,
                 quantized=quantized,
                 dimension=dimension,
             )
-    return _embedder_instance
+            _embedder_instances[key] = instance
+        return instance

@@ -2,15 +2,13 @@
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 from uuid import uuid4
 
 import numpy as np
 
-from hippocampai.adapters.provider_anthropic import AnthropicLLM
-from hippocampai.adapters.provider_groq import GroqLLM
-from hippocampai.adapters.provider_ollama import OllamaLLM
-from hippocampai.adapters.provider_openai import OpenAILLM
+from hippocampai.adapters.factory import create_llm
+from hippocampai.adapters.llm_base import BaseLLM
 from hippocampai.config import Config, get_config
 from hippocampai.embed.embedder import get_embedder
 from hippocampai.graph import RelationType
@@ -137,32 +135,9 @@ def _apply_config_overrides(
             config.half_life_prospective = half_lives["prospective"]
 
 
-def _initialize_llm(
-    config: Config,
-) -> Optional[Union[OllamaLLM, OpenAILLM, GroqLLM, AnthropicLLM]]:
-    """Initialize LLM based on config provider."""
-    import os
-
-    provider_map = {
-        "ollama": lambda: OllamaLLM(model=config.llm_model, base_url=config.llm_base_url),
-        "openai": lambda: OpenAILLM(
-            api_key=os.getenv("OPENAI_API_KEY", ""), model=config.llm_model
-        ),
-        "groq": lambda: GroqLLM(api_key=os.getenv("GROQ_API_KEY", ""), model=config.llm_model),
-        "anthropic": lambda: AnthropicLLM(
-            api_key=os.getenv("ANTHROPIC_API_KEY", ""), model=config.llm_model
-        ),
-    }
-
-    if config.llm_provider == "ollama":
-        return provider_map["ollama"]()
-
-    if config.llm_provider in provider_map and config.allow_cloud:
-        env_key = f"{config.llm_provider.upper()}_API_KEY"
-        if os.getenv(env_key):
-            return provider_map[config.llm_provider]()
-
-    return None
+def _initialize_llm(config: Config) -> Optional[BaseLLM]:
+    """Initialize the selected provider using the shared policy."""
+    return create_llm(config)
 
 
 class MemoryClient:
@@ -197,7 +172,7 @@ class MemoryClient:
             user_auth: Whether to use authentication (None = auto-detect from env, False = local mode, True = remote mode)
             api_key: API key for authentication (if None, will check HIPPOCAMPAI_API_KEY env var)
         """
-        self.config = config or get_config()
+        self.config = (config or get_config()).model_copy(deep=True)
         self.telemetry = get_telemetry(enabled=enable_telemetry)
 
         # Authentication setup
@@ -645,11 +620,11 @@ class MemoryClient:
         return self.qdrant.write_lock(user_id)
 
     def _store_unless_duplicate(
-        self, memory: Memory, trace_id: str, user_id: str, lock: WriteLock
+        self, memory: Memory, trace_id: str, user_id: str, lock: WriteLock, vector: np.ndarray
     ) -> tuple[Memory, Optional[str]]:
         """Store a new memory or return an exact, active same-scope duplicate."""
         self.telemetry.add_event(trace_id, "deduplication_check", status="in_progress")
-        dedup_action, dup_ids = self.deduplicator.check_duplicate(memory, user_id)
+        dedup_action, dup_ids = self.deduplicator.check_duplicate(memory, user_id, vector)
         self.telemetry.add_event(
             trace_id,
             "deduplication_check",
@@ -668,19 +643,17 @@ class MemoryClient:
                 return existing, None
 
         lock.ensure_held()
-        collection = self._store_memory_in_qdrant(memory, trace_id)
-        self.retriever.add_to_corpus(memory.id, memory.text, collection)
+        collection = self._store_memory_in_qdrant(memory, trace_id, vector)
+        self.retriever.add_to_corpus(memory.id, memory.text, collection, user_id=memory.user_id)
         return memory, collection
 
-    def _store_memory_in_qdrant(self, memory: Memory, trace_id: str) -> str:
+    def _store_memory_in_qdrant(
+        self, memory: Memory, trace_id: str, vector: np.ndarray
+    ) -> str:
         """Store memory in Qdrant and return collection name."""
         collection: str = memory.collection_name(
             self.config.collection_facts, self.config.collection_prefs
         )
-
-        self.telemetry.add_event(trace_id, "embedding", status="in_progress")
-        vector = self.embedder.encode_single(memory.text)
-        self.telemetry.add_event(trace_id, "embedding", status="success")
 
         self.telemetry.add_event(trace_id, "vector_store", status="in_progress")
         payload = memory.model_dump(mode="json")
@@ -696,7 +669,7 @@ class MemoryClient:
         logger.info(f"Stored memory: {memory.id}, type={memory.type}")
         return collection
 
-    def _update_knowledge_graph(self, memory: Memory) -> None:
+    def _update_knowledge_graph(self, memory: Memory, vector: np.ndarray) -> None:
         """Extract entities, facts, and relationships and populate the KnowledgeGraph.
 
         This method is called after storing a memory in Qdrant. Failures here
@@ -709,11 +682,7 @@ class MemoryClient:
                 "type": memory.type.value,
                 "created_at": memory.created_at.isoformat(),
             }
-            try:
-                memory_embedding: Optional[np.ndarray] = self.embedder.encode_single(memory.text)
-            except Exception:
-                memory_embedding = None
-            self.graph.add_memory(memory.id, memory.user_id, metadata, embedding=memory_embedding)
+            self.graph.add_memory(memory.id, memory.user_id, metadata, embedding=vector)
 
             # 2. Extract and add entities
             entities = self.entity_recognizer.extract_entities(memory.text)
@@ -982,14 +951,20 @@ class MemoryClient:
             self.telemetry.add_event(trace_id, "semantic_enrichment", status="success")
             self.telemetry.track_memory_size(memory.text_length, memory.token_count)
 
+            # Encode the final enriched text once, outside the storage lease.
+            self.telemetry.add_event(trace_id, "embedding", status="in_progress")
+            vector = self.embedder.encode_single(memory.text)
+            self.telemetry.add_event(trace_id, "embedding", status="success")
             with self.write_lock(user_id) as lock:
-                memory, collection = self._store_unless_duplicate(memory, trace_id, user_id, lock)
+                memory, collection = self._store_unless_duplicate(
+                    memory, trace_id, user_id, lock, vector
+                )
             if collection is None:
                 return memory
 
             # Update knowledge graph (real-time incremental)
             if self.config.enable_realtime_graph:
-                self._update_knowledge_graph(memory)
+                self._update_knowledge_graph(memory, vector)
 
             # Auto-resolve conflicts if enabled
             if auto_resolve_conflicts:
@@ -1780,21 +1755,17 @@ class MemoryClient:
         )
 
         try:
-            filters = filters or {}
+            filters = dict(filters or {})
             include_expired = filters.pop("include_expired", False)
             min_importance = filters.pop("min_importance", None)
             max_importance = filters.pop("max_importance", None)
             session_id_filter = filters.pop("session_id", None)
 
-            # Build Qdrant filters
-            # Support querying by session_id OR user_id for flexibility
+            # Session scope narrows the user's memories; it must never widen
+            # the query to a different user's data.
+            qdrant_filters = {"user_id": user_id}
             if session_id_filter:
-                # If session_id is provided, use OR logic to match either user_id or session_id
-                qdrant_filters = {
-                    "should": [{"user_id": user_id}, {"session_id": session_id_filter}]
-                }
-            else:
-                qdrant_filters = {"user_id": user_id}
+                qdrant_filters["session_id"] = session_id_filter
 
             if "type" in filters:
                 qdrant_filters["type"] = filters["type"]
@@ -2677,7 +2648,12 @@ class MemoryClient:
         Returns:
             List of Memory objects
         """
-        return self.get_memories(user_id="*", filters={"session_id": session_id}, limit=limit)
+        session = self.get_session(session_id)
+        if session is None:
+            return []
+        return self.get_memories(
+            user_id=session.user_id, filters={"session_id": session_id}, limit=limit
+        )
 
     def get_child_sessions(self, parent_session_id: str) -> list[Session]:
         """Get child sessions of a parent session.

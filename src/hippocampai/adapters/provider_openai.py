@@ -20,13 +20,15 @@ logger = logging.getLogger(__name__)
 class OpenAILLM(BaseLLM):
     """OpenAI LLM adapter."""
 
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini"):
+    def __init__(
+        self, api_key: str, model: str = "gpt-4o-mini", base_url: Optional[str] = None
+    ):
         try:
             from openai import OpenAI
         except ImportError:
             raise ImportError("openai package required: pip install openai")
 
-        self.client = OpenAI(api_key=api_key)
+        self.client = OpenAI(api_key=api_key, base_url=base_url)
         self.model = model
         logger.info(f"Initialized OpenAI: {model}")
 
@@ -62,7 +64,7 @@ class OpenAILLM(BaseLLM):
                 result: str = self._chat_with_retry(messages, max_tokens, temperature)
                 return result
             except Exception as e:
-                logger.error(f"OpenAI chat failed: {e}")
+                logger.error("OpenAI chat failed: %s", type(e).__name__)
                 error_type, _ = classify_llm_error(e)
                 get_telemetry().end_llm_invocation(
                     invocation_id,

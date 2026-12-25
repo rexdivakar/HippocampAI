@@ -708,12 +708,15 @@ Analysis:"""
         use client.get_session_memories() which goes through the MemoryClient.
         """
         try:
+            session = self.get_session(session_id)
+            if session is None:
+                return []
             memories = []
             # Query both collections
             for collection in [self.qdrant.collection_facts, self.qdrant.collection_prefs]:
                 results = self.qdrant.scroll(
                     collection_name=collection,
-                    filters={"session_id": session_id},
+                    filters={"session_id": session_id, "user_id": session.user_id},
                     limit=1000,
                 )
                 for data in results:

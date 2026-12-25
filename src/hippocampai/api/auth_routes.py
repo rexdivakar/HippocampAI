@@ -192,13 +192,19 @@ async def signup(request: SignupRequest) -> SignupResponse:
 
     # Create a welcome memory to initialize the session
     try:
-        qdrant_url = os.getenv("QDRANT_URL", "http://localhost:6333")
-        store = QdrantStore(url=qdrant_url)
-
-        # Get embedder to generate vector for the welcome memory
+        from hippocampai.config import get_config
         from hippocampai.embed.embedder import get_embedder
 
-        embedder = get_embedder()
+        config = get_config()
+        store = QdrantStore(
+            url=config.qdrant_url, api_key=config.qdrant_api_key,
+            collection_facts=config.collection_facts, collection_prefs=config.collection_prefs,
+            dimension=config.embed_dimension,
+        )
+        embedder = get_embedder(
+            model_name=config.embed_model, batch_size=config.embed_batch_size,
+            quantized=config.embed_quantized, dimension=config.embed_dimension,
+        )
 
         # Create welcome message
         welcome_text = f"Welcome to HippocampAI! Your session was created on {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}."
