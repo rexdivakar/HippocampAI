@@ -27,7 +27,6 @@ from bench.eval.judge import build_default_judge
 
 def _build_client() -> Any:
     from hippocampai import MemoryClient
-
     from hippocampai.config import Config
 
     # The answer/grade provider is separate; never send every ingested turn to it.
