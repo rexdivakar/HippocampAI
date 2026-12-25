@@ -11,7 +11,12 @@ services:
     ports:
       - "${API_PORT:-8000}:8000"
     environment:
-      # PostgreSQL (for authentication)
+      # Metadata database: sqlite (standalone default here) or postgres (default in compose)
+      DB_TYPE: ${DB_TYPE:-postgres}
+      SQLITE_PATH: ${SQLITE_PATH:-/app/data/hippocampai_auth.db}
+      JOBS_BACKEND: ${JOBS_BACKEND:-sqlite}
+      JOBS_SQLITE_PATH: ${JOBS_SQLITE_PATH:-/app/data/hippocampai_jobs.db}
+      # PostgreSQL (used when DB_TYPE=postgres)
       POSTGRES_URL: postgresql://${POSTGRES_USER:-hippocampai}:${POSTGRES_PASSWORD:-hippocampai_secret}@postgres:5432/${POSTGRES_DB:-hippocampai}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
@@ -25,12 +30,13 @@ services:
       COLLECTION_FACTS: hippocampai_facts
       COLLECTION_PREFS: hippocampai_prefs
 
-      # Redis (with connection pooling)
+      # Redis / cache (auto = Redis with local fallback)
       REDIS_URL: redis://redis:6379
       REDIS_DB: 0
       REDIS_CACHE_TTL: 300
       REDIS_MAX_CONNECTIONS: 100
       REDIS_MIN_IDLE: 10
+      CACHE_BACKEND: ${CACHE_BACKEND:-auto}
 
       # LLM Configuration
       LLM_PROVIDER: ${LLM_PROVIDER:-groq}
@@ -124,7 +130,8 @@ services:
       start_period: 40s
     volumes:
       - ./logs:/app/logs
-    command: uvicorn hippocampai.api.app:socket_app --host 0.0.0.0 --port 8000 --workers 1
+      - hippocampai_data:/app/data
+    command: uvicorn hippocampai.api.async_app:socket_app --host 0.0.0.0 --port 8000 --workers 1
 
   # ==================== Task Queue Services ====================
 
@@ -431,6 +438,8 @@ networks:
 # ==================== Volumes ====================
 volumes:
   postgres_data:
+    driver: local
+  hippocampai_data:
     driver: local
   qdrant_data:
     driver: local

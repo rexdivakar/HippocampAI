@@ -1,7 +1,7 @@
 """Admin API routes for user and API key management."""
 
 from typing import Any, List, Optional, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
@@ -33,6 +33,34 @@ def get_auth_service(request: Request) -> AuthService:
         AuthService instance
     """
     return cast(AuthService, request.app.state.auth_service)
+
+
+async def _audit_admin_event(
+    request: Request,
+    action: str,
+    description: str,
+    *,
+    user_id: Optional[UUID] = None,
+    user_email: Optional[str] = None,
+    ip_address: Optional[str] = None,
+) -> None:
+    audit_logger = getattr(request.app.state, "audit_logger", None)
+    if audit_logger is None:
+        return
+    try:
+        from hippocampai.audit import AuditAction as _AuditAction
+
+        await audit_logger.log(
+            action=_AuditAction(action),
+            description=description,
+            user_id=user_id,
+            user_email=user_email,
+            ip_address=ip_address,
+        )
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger(__name__).warning("Failed to write admin audit event", exc_info=True)
 
 
 # Authentication Endpoints
@@ -77,9 +105,10 @@ async def admin_login(
     async with auth_service.db_pool.acquire() as conn:
         await conn.execute(
             """
-            INSERT INTO sessions (user_id, session_token, ip_address, user_agent, expires_at)
-            VALUES ($1, $2, $3, $4, NOW() + INTERVAL '7 days')
+            INSERT INTO sessions (id, user_id, session_token, ip_address, user_agent, expires_at)
+            VALUES ($1, $2, $3, $4, $5, NOW() + INTERVAL '7 days')
             """,
+            uuid4(),
             user.id,
             session_token,
             ip_address,
@@ -96,6 +125,15 @@ async def admin_login(
             user.id,
             ip_address,
         )
+
+    await _audit_admin_event(
+        request,
+        "login",
+        f"Admin login succeeded: {user.email}",
+        user_id=user.id,
+        user_email=user.email,
+        ip_address=ip_address,
+    )
 
     return {
         "user": user,
@@ -125,6 +163,12 @@ async def admin_logout(
                 "DELETE FROM sessions WHERE session_token = $1",
                 session_token,
             )
+        await _audit_admin_event(
+            request,
+            "logout",
+            "Admin logout",
+            ip_address=request.client.host if request.client else None,
+        )
 
     return {"message": "Logged out successfully"}
 

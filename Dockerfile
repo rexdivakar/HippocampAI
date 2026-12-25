@@ -64,4 +64,7 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
     CMD curl -f http://localhost:8000/healthz || exit 1
 
 # Default command (can be overridden in docker-compose)
-CMD ["uvicorn", "hippocampai.api.async_app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+# Keep one worker by default so SQLite auth metadata, durable jobs and local
+# cache have a single owner. Scale with Redis/PostgreSQL/Celery and an explicit
+# --workers override for distributed deployments.
+CMD ["uvicorn", "hippocampai.api.async_app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

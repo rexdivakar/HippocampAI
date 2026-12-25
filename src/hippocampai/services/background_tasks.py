@@ -34,6 +34,8 @@ class BackgroundTaskManager:
         prospective_manager: Optional[Any] = None,
         prospective_eval_interval_seconds: int = 60,
         trigger_manager: Optional[Any] = None,
+        job_queue: Optional[Any] = None,
+        job_poll_seconds: float = 1.0,
     ):
         """
         Initialize background task manager.
@@ -59,18 +61,32 @@ class BackgroundTaskManager:
         self.prospective_manager = prospective_manager
         self.prospective_eval_interval_seconds = prospective_eval_interval_seconds
         self.trigger_manager = trigger_manager
+        self.job_queue = job_queue
+        self.job_poll_seconds = max(0.05, float(job_poll_seconds))
 
         self._tasks: list[asyncio.Task] = []
+        self._worker_task: Optional[asyncio.Task] = None
         self._running = False
 
     async def start(self) -> None:
-        """Start all background tasks."""
+        """Start all background tasks (durable SQLite queue or legacy in-process loops)."""
         if self._running:
             logger.warning("Background tasks already running")
             return
 
         self._running = True
         logger.info("Starting background tasks...")
+
+        if self.job_queue is not None:
+            await self.job_queue.connect()
+            recovered = await self.job_queue.recover_stale_running()
+            if recovered:
+                logger.info("Recovered %d interrupted background job(s)", recovered)
+            await self._register_recurring_jobs()
+            self._worker_task = asyncio.create_task(self._durable_worker_loop())
+            self._tasks.append(self._worker_task)
+            logger.info("Started durable SQLite background job worker")
+            return
 
         # Start expiration task (always enabled)
         self._tasks.append(asyncio.create_task(self._expiration_loop()))
@@ -89,6 +105,47 @@ class BackgroundTaskManager:
 
         logger.info(f"Started {len(self._tasks)} background tasks")
 
+    async def _register_recurring_jobs(self) -> None:
+        """Register/refresh durable recurring schedules in the SQLite queue."""
+        if self.job_queue is None:
+            return
+        registration = [
+            (
+                "maintenance:expiration",
+                "expire_memories",
+                max(1, int(self.expiration_interval_hours * 3600)),
+                True,
+            ),
+            (
+                "maintenance:deduplication",
+                "deduplication",
+                max(1, int(self.dedup_interval_hours * 3600)),
+                self.auto_dedup_enabled,
+            ),
+            (
+                "maintenance:consolidation",
+                "consolidation",
+                max(1, int(self.consolidation_interval_hours * 3600)),
+                self.auto_consolidation_enabled,
+            ),
+            (
+                "maintenance:prospective",
+                "prospective_evaluation",
+                max(1, int(self.prospective_eval_interval_seconds)),
+                self.prospective_manager is not None,
+            ),
+        ]
+        for job_key, job_type, interval, enabled in registration:
+            if enabled:
+                await self.job_queue.upsert_recurring(
+                    job_key=job_key,
+                    job_type=job_type,
+                    interval_seconds=interval,
+                    payload={},
+                )
+            else:
+                await self.job_queue.deactivate_recurring(job_key)
+
     async def stop(self) -> None:
         """Stop all background tasks."""
         if not self._running:
@@ -106,6 +163,71 @@ class BackgroundTaskManager:
         self._tasks.clear()
 
         logger.info("Background tasks stopped")
+
+    async def _execute_durable_job(self, job_type: str, payload: dict[str, Any]) -> Any:
+        if job_type == "expire_memories":
+            expired = await self.service.expire_memories()
+            return {"expired": expired}
+        if job_type == "deduplication":
+            logger.info(
+                "Durable deduplication job: automatic per-user deduplication is not "
+                "configured; use /v1/background/dedup/trigger for a specific user."
+            )
+            return {"status": "skipped", "reason": "per-user_execution_required"}
+        if job_type == "consolidation":
+            logger.info(
+                "Durable consolidation job: automatic per-user consolidation is not "
+                "configured; use /v1/background/consolidate/trigger for a specific user."
+            )
+            return {"status": "skipped", "reason": "per-user_execution_required"}
+        if job_type == "prospective_evaluation":
+            return await self._run_prospective_evaluation()
+        raise ValueError(f"Unknown durable job type: {job_type}")
+
+    async def _durable_one(self, job: Any) -> dict[str, Any]:
+        try:
+            result = await self._execute_durable_job(job.job_type, job.payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Durable job %s (%s) failed: %s", job.id, job.job_type, exc)
+            await self.job_queue.fail(job.id, str(exc))
+            updated = await self.job_queue.get_job(job.id)
+            return updated.to_dict() if updated else {"id": job.id, "status": "failed"}
+        updated = await self.job_queue.complete(job.id, result)
+        return updated.to_dict() if updated else {"id": job.id, "status": "completed"}
+
+    async def run_due_jobs(
+        self, limit: int = 100, now: Optional[Any] = None
+    ) -> list[dict[str, Any]]:
+        """Execute due durable jobs synchronously (useful for tests/maintenance)."""
+        if self.job_queue is None:
+            return []
+        processed: list[dict[str, Any]] = []
+        for _ in range(max(0, limit)):
+            job = await self.job_queue.claim_next(now=now)
+            if job is None:
+                break
+            processed.append(await self._durable_one(job))
+        return processed
+
+    async def _durable_worker_loop(self) -> None:
+        logger.info("Durable background job loop started (poll: %.2fs)", self.job_poll_seconds)
+        while self._running:
+            try:
+                if self.job_queue is None:
+                    return
+                job = await self.job_queue.claim_next()
+                if job is None:
+                    await asyncio.sleep(self.job_poll_seconds)
+                    continue
+                await self._durable_one(job)
+            except asyncio.CancelledError:
+                logger.info("Durable background job loop cancelled")
+                break
+            except Exception as exc:  # noqa: BLE001
+                logger.error("Durable background job loop error: %s", exc, exc_info=True)
+                await asyncio.sleep(min(5.0, self.job_poll_seconds))
 
     async def _expiration_loop(self) -> None:
         """Periodic task to expire old memories."""
@@ -218,6 +340,36 @@ class BackgroundTaskManager:
         )
         return result
 
+    async def _run_prospective_evaluation(self) -> dict[str, Any]:
+        if self.prospective_manager is None:
+            return {"status": "disabled", "triggered": 0, "expired": 0}
+        triggered = self.prospective_manager.evaluate_time_triggers()
+        if triggered:
+            logger.info("Prospective evaluation: %d time-based intent(s) fired", len(triggered))
+            if self.trigger_manager is not None:
+                from hippocampai.triggers.trigger_manager import TriggerEvent
+
+                for intent in triggered:
+                    try:
+                        self.trigger_manager.evaluate_triggers(
+                            event=TriggerEvent.ON_PROSPECTIVE_TRIGGER,
+                            memory_data={
+                                "id": intent.id,
+                                "text": intent.intent_text,
+                                "type": "prospective",
+                                "intent_id": intent.id,
+                                "action_description": intent.action_description,
+                                "priority": intent.priority,
+                            },
+                            user_id=intent.user_id,
+                        )
+                    except Exception as te:  # noqa: BLE001
+                        logger.warning("Trigger evaluation failed for intent %s: %s", intent.id, te)
+        expired = self.prospective_manager.expire_stale_intents()
+        if expired:
+            logger.info("Prospective evaluation: expired %d stale intent(s)", expired)
+        return {"triggered": len(triggered), "expired": expired}
+
     async def _prospective_evaluation_loop(self) -> None:
         """Periodic task to evaluate time-based prospective intents."""
         interval = self.prospective_eval_interval_seconds
@@ -277,6 +429,7 @@ class BackgroundTaskManager:
             "running": self._running,
             "active_tasks": len([t for t in self._tasks if not t.done()]),
             "total_tasks": len(self._tasks),
+            "durable_jobs": self.job_queue is not None,
             "config": {
                 "dedup_interval_hours": self.dedup_interval_hours,
                 "consolidation_interval_hours": self.consolidation_interval_hours,
@@ -287,5 +440,18 @@ class BackgroundTaskManager:
                 "consolidation_threshold": self.consolidation_threshold,
                 "prospective_eval_interval_seconds": self.prospective_eval_interval_seconds,
                 "prospective_enabled": self.prospective_manager is not None,
+                "durable_jobs": self.job_queue is not None,
+                "job_poll_seconds": self.job_poll_seconds,
             },
         }
+
+    async def get_status_async(self) -> dict:
+        """Status including durable job queue statistics when configured."""
+        status = self.get_status()
+        if self.job_queue is not None:
+            try:
+                status["jobs"] = await self.job_queue.stats()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not read durable job stats: %s", exc)
+                status["jobs"] = {"error": type(exc).__name__}
+        return status

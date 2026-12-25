@@ -117,17 +117,33 @@ Controls how quickly importance decays per memory type.
 | `HALF_LIFE_EVENTS` | int | `14` | Events half-life (days) |
 | `HALF_LIFE_PROCEDURAL` | int | `180` | Procedural rules half-life (days) (v0.5.0) |
 
-### Redis
+### Cache
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
+| `CACHE_BACKEND` | str | `auto` | `auto` (Redis then local fallback), `redis` (require Redis), `local` (process-local cache) |
 | `REDIS_URL` | str | `redis://localhost:6379` | Redis connection URL |
 | `REDIS_DB` | int | `0` | Redis database number |
 | `REDIS_CACHE_TTL` | int | `300` | Cache TTL in seconds (5 min) |
 | `REDIS_MAX_CONNECTIONS` | int | `100` | Connection pool max size |
 | `REDIS_MIN_IDLE` | int | `10` | Minimum idle connections |
 
-### PostgreSQL
+### Auth Metadata (SQLite default, PostgreSQL optional)
+
+| Variable | Type | Default | Description |
+|----------|------|---------|-------------|
+| `DB_TYPE` | str | `sqlite` | `sqlite` for standalone/local metadata or `postgres` for hosted/distributed deployments |
+| `SQLITE_PATH` | str | `data/hippocampai_auth.db` | SQLite auth/tenant/audit metadata file |
+
+### Durable Background Jobs
+
+| Variable | Type | Default | Description |
+|----------|------|---------|-------------|
+| `JOBS_BACKEND` | str | `sqlite` | `sqlite` durable local queue or `memory` legacy in-process loops |
+| `JOBS_SQLITE_PATH` | str | `data/hippocampai_jobs.db` | SQLite job queue path |
+| `JOBS_POLL_SECONDS` | float | `1.0` | Worker poll interval |
+
+### PostgreSQL (used when `DB_TYPE=postgres`)
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
@@ -138,6 +154,14 @@ Controls how quickly importance decays per memory type.
 | `POSTGRES_PASSWORD` | str | `hippocampai_secret` | Database password |
 
 ### Background Tasks & Scheduling
+
+**Standalone defaults:** auth/tenant/audit metadata uses SQLite
+(`DB_TYPE=sqlite`, `SQLITE_PATH=data/hippocampai_auth.db`), cache uses Redis
+when available or a process-local fallback (`CACHE_BACKEND=auto`; set `local`
+to avoid Redis), and background maintenance jobs persist in
+`JOBS_SQLITE_PATH=data/hippocampai_jobs.db`. For distinct local runtime keep one
+API worker process; distributed deployments should set `DB_TYPE=postgres`,
+provide Redis, and use Celery/RQ for multi-worker jobs.
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|

@@ -325,12 +325,10 @@ class AuditLogger:
                 row_dict = dict(row)
                 row_dict["action"] = AuditAction(row_dict["action"])
                 row_dict["severity"] = AuditSeverity(row_dict["severity"])
-                if row_dict.get("old_value"):
-                    row_dict["old_value"] = json.loads(row_dict["old_value"])
-                if row_dict.get("new_value"):
-                    row_dict["new_value"] = json.loads(row_dict["new_value"])
-                if row_dict.get("metadata"):
-                    row_dict["metadata"] = json.loads(row_dict["metadata"])
+                for json_field in ("old_value", "new_value", "metadata"):
+                    value = row_dict.get(json_field)
+                    if isinstance(value, str):
+                        row_dict[json_field] = json.loads(value)
                 events.append(AuditEvent(**row_dict))
 
             return AuditLog(

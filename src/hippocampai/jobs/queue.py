@@ -1,0 +1,595 @@
+"""Durable SQLite-backed background job queue.
+
+Used by the standalone/local runtime so maintenance jobs survive restarts without
+Redis or Celery. This queue assumes a single local worker process; distributed
+deployments can continue to use Celery/RQ workers.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from enum import Enum
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
+
+
+class JobStatus(str, Enum):
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def _parse_dt(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    return datetime.fromisoformat(value)
+
+
+def _json_load(value: Optional[str], fallback: Any) -> Any:
+    if value is None:
+        return fallback
+    try:
+        return json.loads(value)
+    except (ValueError, TypeError):
+        return fallback
+
+
+@dataclass
+class JobRecord:
+    """A persisted background job record."""
+
+    id: str
+    job_key: Optional[str]
+    job_type: str
+    payload: dict[str, Any]
+    status: JobStatus
+    priority: int
+    run_at: datetime
+    interval_seconds: int
+    attempts: int
+    max_retries: int
+    enabled: bool = True
+    result: Any = None
+    last_error: Optional[str] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "job_key": self.job_key,
+            "job_type": self.job_type,
+            "payload": self.payload,
+            "status": self.status.value,
+            "priority": self.priority,
+            "run_at": _iso(self.run_at),
+            "interval_seconds": self.interval_seconds,
+            "attempts": self.attempts,
+            "max_retries": self.max_retries,
+            "enabled": self.enabled,
+            "result": self.result,
+            "last_error": self.last_error,
+            "created_at": _iso(self.created_at) if self.created_at else None,
+            "updated_at": _iso(self.updated_at) if self.updated_at else None,
+            "started_at": _iso(self.started_at) if self.started_at else None,
+            "completed_at": _iso(self.completed_at) if self.completed_at else None,
+        }
+
+
+class SQLiteJobQueue:
+    """Async SQLite durable queue with retry, recurring schedules and recovery."""
+
+    def __init__(
+        self,
+        db_path: str = "data/hippocampai_jobs.db",
+        default_max_retries: int = 3,
+        retry_backoff_seconds: float = 5.0,
+        max_backoff_seconds: float = 300.0,
+    ) -> None:
+        self.db_path = os.path.expanduser(db_path)
+        self.default_max_retries = default_max_retries
+        self.retry_backoff_seconds = retry_backoff_seconds
+        self.max_backoff_seconds = max_backoff_seconds
+        self._conn: Any = None
+        self._lock = asyncio.Lock()
+
+    async def connect(self) -> None:
+        if self._conn is not None:
+            return
+        import aiosqlite
+
+        if self.db_path != ":memory:":
+            directory = os.path.dirname(self.db_path)
+            if directory:
+                os.makedirs(directory, mode=0o700, exist_ok=True)
+        conn = await aiosqlite.connect(self.db_path)
+        try:
+            conn.row_factory = aiosqlite.Row
+            await conn.execute("PRAGMA journal_mode=WAL")
+            await conn.execute("PRAGMA busy_timeout=5000")
+            await conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS background_jobs (
+                    id TEXT PRIMARY KEY,
+                    job_key TEXT UNIQUE,
+                    job_type TEXT NOT NULL,
+                    payload TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    priority INTEGER NOT NULL DEFAULT 0,
+                    run_at TEXT NOT NULL,
+                    interval_seconds INTEGER NOT NULL DEFAULT 0,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    max_retries INTEGER NOT NULL DEFAULT 3,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    result TEXT,
+                    last_error TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    started_at TEXT,
+                    completed_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_background_jobs_due
+                    ON background_jobs(status, enabled, run_at);
+                CREATE INDEX IF NOT EXISTS idx_background_jobs_key
+                    ON background_jobs(job_key);
+                """
+            )
+            await conn.commit()
+            if self.db_path != ":memory:":
+                try:
+                    os.chmod(self.db_path, 0o600)
+                except OSError:
+                    logger.debug("Could not restrict permissions on %s", self.db_path)
+            self._conn = conn
+        except Exception:
+            await conn.close()
+            raise
+
+    async def close(self) -> None:
+        async with self._lock:
+            if self._conn is not None:
+                await self._conn.close()
+                self._conn = None
+
+    @staticmethod
+    def _row_to_job(row: Any) -> JobRecord:
+        return JobRecord(
+            id=row["id"],
+            job_key=row["job_key"],
+            job_type=row["job_type"],
+            payload=_json_load(row["payload"], {}),
+            status=JobStatus(row["status"]),
+            priority=int(row["priority"]),
+            run_at=_parse_dt(row["run_at"]) or _utcnow(),
+            interval_seconds=int(row["interval_seconds"]),
+            attempts=int(row["attempts"]),
+            max_retries=int(row["max_retries"]),
+            enabled=bool(row["enabled"]),
+            result=_json_load(row["result"], None),
+            last_error=row["last_error"],
+            created_at=_parse_dt(row["created_at"]),
+            updated_at=_parse_dt(row["updated_at"]),
+            started_at=_parse_dt(row["started_at"]),
+            completed_at=_parse_dt(row["completed_at"]),
+        )
+
+    async def _fetch_one(self, query: str, params: tuple[Any, ...]) -> Any:
+        if self._conn is None:
+            raise RuntimeError("SQLiteJobQueue is not connected")
+        cursor = await self._conn.execute(query, params)
+        return await cursor.fetchone()
+
+    async def enqueue(
+        self,
+        job_type: str,
+        payload: Optional[dict[str, Any]] = None,
+        *,
+        job_key: Optional[str] = None,
+        priority: int = 0,
+        run_at: Optional[datetime] = None,
+        interval_seconds: int = 0,
+        max_retries: Optional[int] = None,
+        replace: bool = False,
+    ) -> JobRecord:
+        """Add a job. With job_key, duplicates return the existing active record unless replace."""
+        async with self._lock:
+            await self._ensure_connected()
+            now = _utcnow()
+            existing = None
+            if job_key is not None:
+                existing = await self._fetch_one(
+                    "SELECT * FROM background_jobs WHERE job_key = ?", (job_key,)
+                )
+                if existing is not None and not replace:
+                    return self._row_to_job(existing)
+            run_at_iso = _iso(run_at or now)
+            payload_json = json.dumps(payload or {}, default=str)
+            retries = self.default_max_retries if max_retries is None else max_retries
+            if existing is not None:
+                job_id = existing["id"]
+                await self._conn.execute(
+                    """
+                    UPDATE background_jobs
+                    SET job_type = ?, payload = ?, status = 'pending', priority = ?,
+                        run_at = ?, interval_seconds = ?, attempts = 0,
+                        max_retries = ?, enabled = 1, result = NULL, last_error = NULL,
+                        updated_at = ?, started_at = NULL, completed_at = NULL
+                    WHERE id = ?
+                    """,
+                    (
+                        job_type,
+                        payload_json,
+                        priority,
+                        run_at_iso,
+                        interval_seconds,
+                        retries,
+                        _iso(now),
+                        job_id,
+                    ),
+                )
+            else:
+                job_id = str(uuid.uuid4())
+                await self._conn.execute(
+                    """
+                    INSERT INTO background_jobs (
+                        id, job_key, job_type, payload, status, priority, run_at,
+                        interval_seconds, attempts, max_retries, enabled,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 0, ?, 1, ?, ?)
+                    """,
+                    (
+                        job_id,
+                        job_key,
+                        job_type,
+                        payload_json,
+                        priority,
+                        run_at_iso,
+                        interval_seconds,
+                        retries,
+                        _iso(now),
+                        _iso(now),
+                    ),
+                )
+            await self._conn.commit()
+            row = await self._fetch_one("SELECT * FROM background_jobs WHERE id = ?", (job_id,))
+            return self._row_to_job(row)
+
+    async def upsert_recurring(
+        self,
+        job_key: str,
+        job_type: str,
+        interval_seconds: int,
+        payload: Optional[dict[str, Any]] = None,
+        *,
+        priority: int = 0,
+        scheduled_at: Optional[datetime] = None,
+    ) -> JobRecord:
+        """Register or re-enable a recurring job; preserves an existing schedule."""
+        if interval_seconds <= 0:
+            raise ValueError("Recurring jobs require interval_seconds > 0")
+        async with self._lock:
+            await self._ensure_connected()
+            now = _utcnow()
+            existing = await self._fetch_one(
+                "SELECT * FROM background_jobs WHERE job_key = ?", (job_key,)
+            )
+            payload_json = json.dumps(payload or {}, default=str)
+            if existing is None:
+                job_id = str(uuid.uuid4())
+                next_run = scheduled_at or (now + timedelta(seconds=interval_seconds))
+                await self._conn.execute(
+                    """
+                    INSERT INTO background_jobs (
+                        id, job_key, job_type, payload, status, priority, run_at,
+                        interval_seconds, attempts, max_retries, enabled,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 0, ?, 1, ?, ?)
+                    """,
+                    (
+                        job_id,
+                        job_key,
+                        job_type,
+                        payload_json,
+                        priority,
+                        _iso(next_run),
+                        interval_seconds,
+                        self.default_max_retries,
+                        _iso(now),
+                        _iso(now),
+                    ),
+                )
+            elif existing["status"] in {"failed", "cancelled", "completed"}:
+                next_run = scheduled_at or (now + timedelta(seconds=interval_seconds))
+                await self._conn.execute(
+                    """
+                    UPDATE background_jobs
+                    SET job_type = ?, payload = ?, status = 'pending', priority = ?,
+                        run_at = ?, interval_seconds = ?, attempts = 0, enabled = 1,
+                        last_error = NULL, updated_at = ?, started_at = NULL,
+                        completed_at = NULL
+                    WHERE job_key = ?
+                    """,
+                    (
+                        job_type,
+                        payload_json,
+                        priority,
+                        _iso(next_run),
+                        interval_seconds,
+                        _iso(now),
+                        job_key,
+                    ),
+                )
+            else:
+                await self._conn.execute(
+                    """
+                    UPDATE background_jobs
+                    SET enabled = 1, job_type = ?, payload = ?, interval_seconds = ?,
+                        priority = ?, updated_at = ?
+                    WHERE job_key = ?
+                    """,
+                    (
+                        job_type,
+                        payload_json,
+                        interval_seconds,
+                        priority,
+                        _iso(now),
+                        job_key,
+                    ),
+                )
+            await self._conn.commit()
+            row = await self._fetch_one(
+                "SELECT * FROM background_jobs WHERE job_key = ?", (job_key,)
+            )
+            return self._row_to_job(row)
+
+    async def deactivate_recurring(self, job_key: str) -> None:
+        async with self._lock:
+            await self._ensure_connected()
+            await self._conn.execute(
+                "UPDATE background_jobs SET enabled = 0, updated_at = ? WHERE job_key = ?",
+                (_iso(_utcnow()), job_key),
+            )
+            await self._conn.commit()
+
+    async def claim_next(self, now: Optional[datetime] = None) -> Optional[JobRecord]:
+        """Atomically move the next due pending job to running and return it."""
+        async with self._lock:
+            await self._ensure_connected()
+            current = now or _utcnow()
+            now_iso = _iso(current)
+            row = await self._fetch_one(
+                """
+                SELECT * FROM background_jobs
+                WHERE status = 'pending' AND enabled = 1 AND run_at <= ?
+                ORDER BY priority DESC, run_at ASC, created_at ASC
+                LIMIT 1
+                """,
+                (now_iso,),
+            )
+            if row is None:
+                return None
+            await self._conn.execute(
+                """
+                UPDATE background_jobs
+                SET status = 'running', attempts = attempts + 1,
+                    started_at = ?, completed_at = NULL, updated_at = ?
+                WHERE id = ? AND status = 'pending'
+                """,
+                (now_iso, now_iso, row["id"]),
+            )
+            await self._conn.commit()
+            updated = await self._fetch_one(
+                "SELECT * FROM background_jobs WHERE id = ?", (row["id"],)
+            )
+            return self._row_to_job(updated)
+
+    async def complete(
+        self,
+        job_id: str,
+        result: Any = None,
+        now: Optional[datetime] = None,
+    ) -> Optional[JobRecord]:
+        async with self._lock:
+            await self._ensure_connected()
+            row = await self._fetch_one("SELECT * FROM background_jobs WHERE id = ?", (job_id,))
+            if row is None:
+                return None
+            current = now or _utcnow()
+            now_iso = _iso(current)
+            result_json = json.dumps(result, default=str) if result is not None else None
+            if int(row["interval_seconds"]) > 0 and bool(row["enabled"]):
+                next_run = current + timedelta(seconds=int(row["interval_seconds"]))
+                await self._conn.execute(
+                    """
+                    UPDATE background_jobs
+                    SET status = 'pending', attempts = 0, run_at = ?, started_at = NULL,
+                        completed_at = ?, result = ?, last_error = NULL, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (_iso(next_run), now_iso, result_json, now_iso, job_id),
+                )
+            else:
+                await self._conn.execute(
+                    """
+                    UPDATE background_jobs
+                    SET status = 'completed', completed_at = ?, result = ?,
+                        last_error = NULL, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now_iso, result_json, now_iso, job_id),
+                )
+            await self._conn.commit()
+            updated = await self._fetch_one("SELECT * FROM background_jobs WHERE id = ?", (job_id,))
+            return self._row_to_job(updated)
+
+    async def fail(
+        self,
+        job_id: str,
+        error: str,
+        now: Optional[datetime] = None,
+    ) -> Optional[JobRecord]:
+        async with self._lock:
+            await self._ensure_connected()
+            row = await self._fetch_one("SELECT * FROM background_jobs WHERE id = ?", (job_id,))
+            if row is None:
+                return None
+            current = now or _utcnow()
+            now_iso = _iso(current)
+            attempts = int(row["attempts"])
+            max_retries = int(row["max_retries"])
+            interval = int(row["interval_seconds"])
+            if attempts <= max_retries:
+                backoff = min(
+                    self.retry_backoff_seconds * (2 ** max(0, attempts - 1)),
+                    self.max_backoff_seconds,
+                )
+                retry_at = current + timedelta(seconds=backoff)
+                await self._conn.execute(
+                    """
+                    UPDATE background_jobs
+                    SET status = 'pending', run_at = ?, started_at = NULL,
+                        completed_at = NULL, last_error = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (_iso(retry_at), error, now_iso, job_id),
+                )
+            elif interval > 0 and bool(row["enabled"]):
+                next_run = current + timedelta(seconds=interval)
+                await self._conn.execute(
+                    """
+                    UPDATE background_jobs
+                    SET status = 'pending', attempts = 0, run_at = ?, started_at = NULL,
+                        completed_at = ?, last_error = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (_iso(next_run), now_iso, error, now_iso, job_id),
+                )
+            else:
+                await self._conn.execute(
+                    """
+                    UPDATE background_jobs
+                    SET status = 'failed', completed_at = ?, last_error = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now_iso, error, now_iso, job_id),
+                )
+            await self._conn.commit()
+            updated = await self._fetch_one("SELECT * FROM background_jobs WHERE id = ?", (job_id,))
+            return self._row_to_job(updated)
+
+    async def recover_stale_running(self, now: Optional[datetime] = None) -> int:
+        """Requeue jobs left running by a previous crashed process."""
+        async with self._lock:
+            await self._ensure_connected()
+            now_iso = _iso(now or _utcnow())
+            cursor = await self._conn.execute(
+                """
+                UPDATE background_jobs
+                SET status = 'pending', run_at = ?, started_at = NULL,
+                    attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
+                    updated_at = ?
+                WHERE status = 'running'
+                """,
+                (now_iso, now_iso),
+            )
+            await self._conn.commit()
+            return int(cursor.rowcount or 0)
+
+    async def get_job(self, job_id: str) -> Optional[JobRecord]:
+        async with self._lock:
+            await self._ensure_connected()
+            row = await self._fetch_one("SELECT * FROM background_jobs WHERE id = ?", (job_id,))
+            return self._row_to_job(row) if row is not None else None
+
+    async def get_job_by_key(self, job_key: str) -> Optional[JobRecord]:
+        async with self._lock:
+            await self._ensure_connected()
+            row = await self._fetch_one(
+                "SELECT * FROM background_jobs WHERE job_key = ?", (job_key,)
+            )
+            return self._row_to_job(row) if row is not None else None
+
+    async def list_jobs(
+        self,
+        status: Optional[JobStatus | str] = None,
+        limit: int = 100,
+        include_disabled: bool = True,
+    ) -> list[JobRecord]:
+        async with self._lock:
+            await self._ensure_connected()
+            clauses: list[str] = []
+            params: list[Any] = []
+            if status is not None:
+                status_value = status.value if isinstance(status, JobStatus) else str(status)
+                clauses.append("status = ?")
+                params.append(status_value)
+            if not include_disabled:
+                clauses.append("enabled = 1")
+            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            params.append(limit)
+            cursor = await self._conn.execute(
+                f"SELECT * FROM background_jobs {where} ORDER BY priority DESC, run_at ASC LIMIT ?",
+                tuple(params),
+            )
+            rows = await cursor.fetchall()
+            return [self._row_to_job(row) for row in rows]
+
+    async def cancel_job(self, job_id: str, now: Optional[datetime] = None) -> bool:
+        async with self._lock:
+            await self._ensure_connected()
+            now_iso = _iso(now or _utcnow())
+            cursor = await self._conn.execute(
+                """
+                UPDATE background_jobs
+                SET status = 'cancelled', completed_at = ?, updated_at = ?
+                WHERE id = ? AND status = 'pending'
+                """,
+                (now_iso, now_iso, job_id),
+            )
+            await self._conn.commit()
+            return bool(cursor.rowcount)
+
+    async def stats(self) -> dict[str, Any]:
+        async with self._lock:
+            await self._ensure_connected()
+            cursor = await self._conn.execute(
+                "SELECT status, COUNT(*) AS count FROM background_jobs GROUP BY status"
+            )
+            rows = await cursor.fetchall()
+            by_status = {row["status"]: int(row["count"]) for row in rows}
+            cursor = await self._conn.execute(
+                "SELECT COUNT(*) AS count FROM background_jobs WHERE enabled = 1"
+            )
+            enabled_row = await cursor.fetchone()
+            return {
+                "total": sum(by_status.values()),
+                "by_status": by_status,
+                "enabled": int(enabled_row["count"]) if enabled_row else 0,
+                "db_path": self.db_path,
+            }
+
+    async def _ensure_connected(self) -> None:
+        if self._conn is None:
+            await self.connect()
+        if self._conn is None:
+            raise RuntimeError("SQLiteJobQueue is not connected")

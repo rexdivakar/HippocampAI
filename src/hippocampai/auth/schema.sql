@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS users (
     email_verified BOOLEAN DEFAULT false,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    last_login_at TIMESTAMP WITH TIME ZONE
+    last_login_at TIMESTAMP WITH TIME ZONE,
+    last_login_ip INET
 );
 
 -- Create index on email for faster lookups
@@ -223,6 +224,56 @@ SELECT
 FROM api_keys ak
 LEFT JOIN api_key_usage aku ON ak.id = aku.api_key_id
 GROUP BY ak.id, ak.user_id, ak.name, ak.key_prefix, ak.rate_limit_tier, ak.is_active, ak.created_at;
+
+-- Structured audit events (mirrors audit/schema.sql for single-schema installs)
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    user_email VARCHAR(255),
+    api_key_id UUID REFERENCES api_keys(id) ON DELETE SET NULL,
+    tenant_id VARCHAR(100),
+    action VARCHAR(50) NOT NULL,
+    severity VARCHAR(20) NOT NULL DEFAULT 'info',
+    resource_type VARCHAR(50),
+    resource_id VARCHAR(255),
+    ip_address INET,
+    user_agent TEXT,
+    endpoint VARCHAR(255),
+    method VARCHAR(10),
+    description TEXT NOT NULL,
+    old_value JSONB,
+    new_value JSONB,
+    metadata JSONB DEFAULT '{}',
+    success BOOLEAN NOT NULL DEFAULT true,
+    error_message TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_user_id ON audit_logs(user_id);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_tenant_id ON audit_logs(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_severity ON audit_logs(severity);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_resource ON audit_logs(resource_type, resource_id);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_success ON audit_logs(success);
+
+CREATE TABLE IF NOT EXISTS audit_retention_policies (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id VARCHAR(100) UNIQUE,
+    debug_retention VARCHAR(20) NOT NULL DEFAULT '30_days',
+    info_retention VARCHAR(20) NOT NULL DEFAULT '90_days',
+    warning_retention VARCHAR(20) NOT NULL DEFAULT '1_year',
+    error_retention VARCHAR(20) NOT NULL DEFAULT '3_years',
+    critical_retention VARCHAR(20) NOT NULL DEFAULT '7_years',
+    auth_events_retention VARCHAR(20) NOT NULL DEFAULT '3_years',
+    admin_events_retention VARCHAR(20) NOT NULL DEFAULT '7_years',
+    data_export_retention VARCHAR(20) NOT NULL DEFAULT '7_years',
+    enabled BOOLEAN NOT NULL DEFAULT true,
+    archive_before_delete BOOLEAN NOT NULL DEFAULT true,
+    archive_location TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 -- Grant permissions (adjust as needed)
 -- GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO hippocampai_app;
