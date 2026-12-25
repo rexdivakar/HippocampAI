@@ -1,4 +1,4 @@
-import { useState, useEffect, FormEvent } from 'react';
+import { useState, useEffect, useId, useRef, type FormEvent } from 'react';
 import { X, Edit, Save } from 'lucide-react';
 import type { Memory, MemoryType } from '../types';
 
@@ -15,7 +15,7 @@ interface EditMemoryModalProps {
   }) => Promise<void>;
 }
 
-const memoryTypes = ['fact', 'preference', 'goal', 'habit', 'event', 'context'];
+const memoryTypes: MemoryType[] = ['fact', 'preference', 'goal', 'habit', 'event', 'context', 'summary', 'procedural', 'prospective'];
 
 export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemoryModalProps) {
   const [text, setText] = useState('');
@@ -24,6 +24,8 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
   const [tags, setTags] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const formId = useId();
+  const submitting = useRef(false);
 
   // Initialize form with memory data when modal opens
   useEffect(() => {
@@ -40,6 +42,7 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting.current) return;
     setError('');
 
     if (!text.trim()) {
@@ -47,6 +50,7 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
       return;
     }
 
+    submitting.current = true;
     setLoading(true);
 
     try {
@@ -58,16 +62,17 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
       });
 
       onClose();
-    } catch (err: any) {
-      setError(err.message || 'Failed to update memory');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update memory');
       console.error('Update memory error:', err);
     } finally {
+      submitting.current = false;
       setLoading(false);
     }
   };
 
   const handleClose = () => {
-    if (!loading) {
+    if (!submitting.current) {
       setError('');
       onClose();
     }
@@ -75,7 +80,7 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
 
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-start justify-center p-4 pt-20 overflow-y-auto">
-      <div className="bg-white rounded-xl shadow-2xl max-w-2xl w-full my-8 overflow-hidden border border-gray-100">
+      <div role="dialog" aria-modal="true" aria-labelledby={`${formId}-title`} className="bg-white rounded-xl shadow-2xl max-w-2xl w-full my-8 overflow-hidden border border-gray-100">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-5 border-b border-gray-100">
           <div className="flex items-center space-x-3">
@@ -83,12 +88,14 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
               <Edit className="w-5 h-5 text-white" />
             </div>
             <div>
-              <h2 className="text-xl font-semibold text-gray-900">Edit Memory</h2>
+              <h2 id={`${formId}-title`} className="text-xl font-semibold text-gray-900">Edit Memory</h2>
               <p className="text-sm text-gray-500">Update memory details and metadata</p>
             </div>
           </div>
 
           <button
+            type="button"
+            aria-label="Close edit memory dialog"
             onClick={handleClose}
             disabled={loading}
             className="p-2 hover:bg-gray-100 rounded-lg transition-colors disabled:opacity-50 text-gray-400 hover:text-gray-600"
@@ -98,7 +105,7 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="p-6">
+        <form id={formId} onSubmit={handleSubmit} className="p-6">
           <div className="space-y-6">
             {/* Memory ID Display */}
             <div className="bg-gray-50 rounded-lg p-3">
@@ -137,7 +144,8 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
                   <button
                     key={t}
                     type="button"
-                    onClick={() => setType(t as 'fact' | 'preference' | 'goal' | 'habit' | 'event' | 'context')}
+                    onClick={() => setType(t)}
+                    aria-pressed={type === t}
                     disabled={loading}
                     className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${
                       type === t
@@ -213,7 +221,7 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
 
             {/* Error Message */}
             {error && (
-              <div className="bg-red-50 border border-red-200 rounded-lg p-3">
+              <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-3">
                 <p className="text-sm text-red-600">{error}</p>
               </div>
             )}
@@ -231,7 +239,8 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
             Cancel
           </button>
           <button
-            onClick={handleSubmit}
+            type="submit"
+            form={formId}
             disabled={loading || !text.trim()}
             className="px-4 py-2.5 text-sm font-medium bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center space-x-2 shadow-sm"
           >
