@@ -6,11 +6,20 @@ from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Optional, cast
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from hippocampai.adapters.factory import create_llm
+from hippocampai.api.tenant_scope import (
+    deny_global_cleanup,
+    owned_memory_ids,
+    require_batch_create_users,
+    require_memory_owner,
+    require_query_user,
+    require_read_user,
+    require_write_user,
+)
 from hippocampai.config import get_config
 from hippocampai.embed.embedder import get_embedder
 from hippocampai.models.memory import Memory, RetrievalResult
@@ -261,6 +270,24 @@ def get_service() -> MemoryManagementService:
     return _service
 
 
+async def _require_owned_read(
+    request: Request, service: MemoryManagementService = Depends(get_service)
+) -> None:
+    actor, ids = await owned_memory_ids(request, write=False)
+    if actor is not None:
+        for memory_id in ids:
+            require_memory_owner(actor, await service.get_memory(memory_id, track_access=False))
+
+
+async def _require_owned_write(
+    request: Request, service: MemoryManagementService = Depends(get_service)
+) -> None:
+    actor, ids = await owned_memory_ids(request, write=True)
+    if actor is not None:
+        for memory_id in ids:
+            require_memory_owner(actor, await service.get_memory(memory_id, track_access=False))
+
+
 # ============================================================================
 # Request/Response Models
 # ============================================================================
@@ -404,7 +431,12 @@ async def get_stats(service: MemoryManagementService = Depends(get_service)) -> 
 # ============================================================================
 
 
-@app.post("/v1/memories", response_model=Memory, status_code=status.HTTP_201_CREATED)
+@app.post(
+    "/v1/memories",
+    response_model=Memory,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_write_user)],
+)
 async def create_memory(
     request: MemoryCreate,
     skip_duplicate_check: bool = False,
@@ -483,69 +515,11 @@ async def create_memory(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.get("/v1/memories/{memory_id}", response_model=Memory)
-async def get_memory(
-    memory_id: str, service: MemoryManagementService = Depends(get_service)
-) -> Memory:
-    """Get a memory by ID."""
-    try:
-        memory = await service.get_memory(memory_id)
-        if not memory:
-            raise HTTPException(status_code=404, detail="Memory not found")
-        return memory
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Get memory failed: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.patch("/v1/memories/{memory_id}", response_model=Memory)
-async def update_memory(
-    memory_id: str,
-    request: MemoryUpdate,
-    service: MemoryManagementService = Depends(get_service),
-) -> Memory:
-    """Update an existing memory."""
-    try:
-        memory = await service.update_memory(
-            memory_id=memory_id,
-            text=request.text,
-            importance=request.importance,
-            tags=request.tags,
-            metadata=request.metadata,
-            expires_at=request.expires_at,
-        )
-        if not memory:
-            raise HTTPException(status_code=404, detail="Memory not found")
-        return memory
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Update memory failed: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.delete("/v1/memories/{memory_id}")
-async def delete_memory(
-    memory_id: str,
-    user_id: Optional[str] = None,
-    service: MemoryManagementService = Depends(get_service),
-) -> dict[str, Any]:
-    """Delete a memory."""
-    try:
-        deleted = await service.delete_memory(memory_id, user_id)
-        if not deleted:
-            raise HTTPException(status_code=404, detail="Memory not found or unauthorized")
-        return {"success": True, "memory_id": memory_id}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Delete memory failed: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.post("/v1/memories/query", response_model=list[Memory])
+@app.post(
+    "/v1/memories/query",
+    response_model=list[Memory],
+    dependencies=[Depends(require_read_user)],
+)
 async def query_memories(
     request: MemoryQuery, service: MemoryManagementService = Depends(get_service)
 ) -> list[Memory]:
@@ -576,7 +550,12 @@ async def query_memories(
 # ============================================================================
 
 
-@app.post("/v1/memories/batch", response_model=list[Memory], status_code=status.HTTP_201_CREATED)
+@app.post(
+    "/v1/memories/batch",
+    response_model=list[Memory],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_batch_create_users)],
+)
 async def batch_create_memories(
     request: BatchCreateRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[Memory]:
@@ -592,7 +571,11 @@ async def batch_create_memories(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.patch("/v1/memories/batch", response_model=list[Memory])
+@app.patch(
+    "/v1/memories/batch",
+    response_model=list[Memory],
+    dependencies=[Depends(_require_owned_write)],
+)
 async def batch_update_memories(
     request: BatchUpdateRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[Memory]:
@@ -606,7 +589,7 @@ async def batch_update_memories(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.delete("/v1/memories/batch")
+@app.delete("/v1/memories/batch", dependencies=[Depends(_require_owned_write)])
 async def batch_delete_memories(
     request: BatchDeleteRequest, service: MemoryManagementService = Depends(get_service)
 ) -> dict[str, Any]:
@@ -624,7 +607,11 @@ async def batch_delete_memories(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/v1/memories/batch/get", response_model=list[Memory])
+@app.post(
+    "/v1/memories/batch/get",
+    response_model=list[Memory],
+    dependencies=[Depends(_require_owned_read)],
+)
 async def batch_get_memories(
     request: BatchGetRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[Memory]:
@@ -646,7 +633,11 @@ async def batch_get_memories(
 # ============================================================================
 
 
-@app.post("/v1/memories/recall", response_model=list[RetrievalResult])
+@app.post(
+    "/v1/memories/recall",
+    response_model=list[RetrievalResult],
+    dependencies=[Depends(require_read_user)],
+)
 async def recall_memories(
     request: RecallRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[RetrievalResult]:
@@ -671,7 +662,11 @@ async def recall_memories(
 # ============================================================================
 
 
-@app.post("/v1/memories/extract", response_model=list[Memory])
+@app.post(
+    "/v1/memories/extract",
+    response_model=list[Memory],
+    dependencies=[Depends(require_write_user)],
+)
 async def extract_from_conversation(
     request: ExtractRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[Memory]:
@@ -695,7 +690,7 @@ async def extract_from_conversation(
 # ============================================================================
 
 
-@app.post("/v1/memories/deduplicate")
+@app.post("/v1/memories/deduplicate", dependencies=[Depends(require_write_user)])
 async def deduplicate_memories(
     request: DeduplicateRequest, service: MemoryManagementService = Depends(get_service)
 ) -> dict[str, Any]:
@@ -710,7 +705,7 @@ async def deduplicate_memories(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/v1/memories/consolidate")
+@app.post("/v1/memories/consolidate", dependencies=[Depends(require_write_user)])
 async def consolidate_memories(
     request: ConsolidateRequest, service: MemoryManagementService = Depends(get_service)
 ) -> dict[str, Any]:
@@ -732,7 +727,7 @@ async def consolidate_memories(
 # ============================================================================
 
 
-@app.post("/v1/memories/expire")
+@app.post("/v1/memories/expire", dependencies=[Depends(require_write_user)])
 async def expire_memories(
     request: ExpireRequest, service: MemoryManagementService = Depends(get_service)
 ) -> dict[str, Any]:
@@ -745,7 +740,7 @@ async def expire_memories(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/v1/memories/cleanup")
+@app.post("/v1/memories/cleanup", dependencies=[Depends(deny_global_cleanup)])
 async def cleanup_expired_memories(
     service: MemoryManagementService = Depends(get_service),
 ) -> dict[str, Any]:
@@ -758,7 +753,7 @@ async def cleanup_expired_memories(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.get("/v1/memories/analytics")
+@app.get("/v1/memories/analytics", dependencies=[Depends(require_query_user)])
 async def get_memory_analytics(
     user_id: str, service: MemoryManagementService = Depends(get_service)
 ) -> dict[str, Any]:
@@ -811,6 +806,81 @@ async def get_memory_analytics(
         }
     except Exception as e:
         logger.error(f"Analytics failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ============================================================================
+# Individual memories (after static collection routes)
+# ============================================================================
+
+
+@app.get(
+    "/v1/memories/{memory_id}",
+    response_model=Memory,
+    dependencies=[Depends(_require_owned_read)],
+)
+async def get_memory(
+    memory_id: str, service: MemoryManagementService = Depends(get_service)
+) -> Memory:
+    """Get a memory by ID."""
+    try:
+        memory = await service.get_memory(memory_id)
+        if not memory:
+            raise HTTPException(status_code=404, detail="Memory not found")
+        return memory
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Get memory failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.patch(
+    "/v1/memories/{memory_id}",
+    response_model=Memory,
+    dependencies=[Depends(_require_owned_write)],
+)
+async def update_memory(
+    memory_id: str,
+    request: MemoryUpdate,
+    service: MemoryManagementService = Depends(get_service),
+) -> Memory:
+    """Update an existing memory."""
+    try:
+        memory = await service.update_memory(
+            memory_id=memory_id,
+            text=request.text,
+            importance=request.importance,
+            tags=request.tags,
+            metadata=request.metadata,
+            expires_at=request.expires_at,
+        )
+        if not memory:
+            raise HTTPException(status_code=404, detail="Memory not found")
+        return memory
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Update memory failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/v1/memories/{memory_id}", dependencies=[Depends(_require_owned_write)])
+async def delete_memory(
+    memory_id: str,
+    user_id: Optional[str] = None,
+    service: MemoryManagementService = Depends(get_service),
+) -> dict[str, Any]:
+    """Delete a memory."""
+    try:
+        deleted = await service.delete_memory(memory_id, user_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Memory not found or unauthorized")
+        return {"success": True, "memory_id": memory_id}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Delete memory failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -874,7 +944,11 @@ async def trigger_background_consolidate(
 # ============================================================================
 
 
-@app.post("/v1/memories:remember", response_model=Memory)
+@app.post(
+    "/v1/memories:remember",
+    response_model=Memory,
+    dependencies=[Depends(require_write_user)],
+)
 async def remember(
     request: MemoryCreate, service: MemoryManagementService = Depends(get_service)
 ) -> Memory:
@@ -882,7 +956,11 @@ async def remember(
     return await create_memory(request, skip_duplicate_check=False, service=service)
 
 
-@app.post("/v1/memories:recall", response_model=list[RetrievalResult])
+@app.post(
+    "/v1/memories:recall",
+    response_model=list[RetrievalResult],
+    dependencies=[Depends(require_read_user)],
+)
 async def recall(
     request: RecallRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[RetrievalResult]:
@@ -890,7 +968,11 @@ async def recall(
     return await recall_memories(request, service)
 
 
-@app.post("/v1/memories:extract", response_model=list[Memory])
+@app.post(
+    "/v1/memories:extract",
+    response_model=list[Memory],
+    dependencies=[Depends(require_write_user)],
+)
 async def extract(
     request: ExtractRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[Memory]:

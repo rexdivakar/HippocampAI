@@ -22,6 +22,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - name: Build production frontend image
         run: docker build --file frontend/Dockerfile --tag hippocampai-frontend:ci frontend
+      - name: Audit installed frontend dependencies
+        run: docker run --rm hippocampai-frontend:ci npm audit --audit-level=high
 
   lint:
     name: Lint and type checks

@@ -1,5 +1,6 @@
 # Isolated private staging / single-trusted-user stack, not public SaaS.
-# Use a distinct project name and fresh volumes; never point at production data.
+# Use fresh volumes; never point at production data.
+name: hippocampai-core-staging
 services:
   hippocampai:
     build:
@@ -7,7 +8,7 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${CORE_API_PORT:-8000}:8000"
+      - "127.0.0.1:${CORE_API_PORT:-18000}:8000"
     environment:
       QDRANT_URL: http://qdrant:6333
       QDRANT_API_KEY: ${CORE_QDRANT_KEY:?set CORE_QDRANT_KEY}
@@ -21,7 +22,7 @@ services:
       ENABLE_ADMIN_ROUTES: "false"
       LLM_PROVIDER: ${LLM_PROVIDER:-none}
       LLM_MODEL: ${LLM_MODEL:-qwen2.5:7b-instruct}
-      LLM_BASE_URL: ${LLM_BASE_URL:-http://localhost:11434}
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:11434}
       ALLOW_CLOUD: ${ALLOW_CLOUD:-false}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
@@ -34,20 +35,22 @@ services:
       AUTO_CONSOLIDATION_ENABLED: "false"
       ACTIVE_CONSOLIDATION_ENABLED: "false"
       GRAPH_PERSISTENCE_PATH: /app/data/knowledge_graph.json
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
       qdrant:
-        condition: service_started
+        condition: service_healthy
     volumes:
-      - engine_data:/app/data
+      - core_engine_data:/app/data
     command: uvicorn hippocampai.api.async_app:app --host 0.0.0.0 --port 8000 --workers 1
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8000/healthz"]
+      test: ["CMD", "python", "/app/scripts/core_readiness.py"]
       interval: 15s
-      timeout: 5s
+      timeout: 12s
       retries: 40
       start_period: 90s
   postgres:
@@ -58,7 +61,7 @@ services:
       POSTGRES_USER: hippocampai
       POSTGRES_PASSWORD: ${CORE_POSTGRES_PASSWORD:?set CORE_POSTGRES_PASSWORD}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - core_postgres_data:/var/lib/postgresql/data
       - ./src/hippocampai/auth/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U hippocampai -d hippocampai"]
@@ -71,20 +74,30 @@ services:
     environment:
       QDRANT__SERVICE__API_KEY: ${CORE_QDRANT_KEY:?set CORE_QDRANT_KEY}
     volumes:
-      - qdrant_data:/qdrant/storage
+      - core_qdrant_data:/qdrant/storage
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          bash -ec 'exec 3<>/dev/tcp/127.0.0.1/6333;
+          printf "GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3;
+          read -r status <&3; [[ "$$status" == *" 200 "* ]]'
+      interval: 5s
+      timeout: 5s
+      retries: 30
   redis:
     image: redis:7.2-alpine
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     volumes:
-      - redis_data:/data
+      - core_redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 5s
       retries: 15
 volumes:
-  engine_data:
-  postgres_data:
-  qdrant_data:
-  redis_data:
+  core_engine_data:
+  core_postgres_data:
+  core_qdrant_data:
+  core_redis_data:

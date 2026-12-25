@@ -16,6 +16,9 @@ RUN npm ci
 # Copy source code
 COPY . .
 
+# Validate the production bundle and TypeScript before packaging.
+RUN npm run build
+
 # Expose port 81
 EXPOSE 81
 

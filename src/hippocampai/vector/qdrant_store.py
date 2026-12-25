@@ -1,6 +1,7 @@
 """Qdrant vector store with HNSW tuning."""
 
 import logging
+import threading
 import time
 from typing import Any, Optional
 
@@ -61,107 +62,29 @@ class QdrantStore:
         self.ef_search = ef_search
         self.collection_locks = f"{collection_facts}_locks"
         self._locks_ready = False
+        self._schema_lock = threading.RLock()
+        self._ready_collections: set[str] = set()
 
         logger.info(f"Connected to Qdrant at {resolved_url}")
         self._ensure_collections()
 
     def _ensure_collections(self, collection_name: Optional[str] = None) -> None:
-        """Create collections if they don't exist.
-
-        Args:
-            collection_name: If provided, only ensure this specific collection exists.
-                           Otherwise, ensure both default collections exist.
-        """
-        collections_to_ensure = (
+        """Explicitly create or revalidate the requested collection schemas."""
+        names = (
             [collection_name] if collection_name else [self.collection_facts, self.collection_prefs]
         )
+        for name in names:
+            self.ensure_collection(name)
 
-        for coll_name in collections_to_ensure:
-            # create_collection raises if the collection already exists (despite
-            # the name), so creation and index-ensuring are split: indices are
-            # (re)applied unconditionally below so a collection left over from
-            # before an index was added gets it too. create_payload_index is
-            # idempotent - re-creating an existing index is a no-op.
-            try:
-                self.client.create_collection(
-                    collection_name=coll_name,
-                    vectors_config=VectorParams(size=self.dimension, distance=Distance.COSINE),
-                    hnsw_config=HnswConfigDiff(m=self.hnsw_m, ef_construct=self.ef_construction),
-                    optimizers_config=OptimizersConfigDiff(indexing_threshold=20000),
-                    wal_config=WalConfigDiff(wal_capacity_mb=32),
-                )
-                logger.info(f"Created collection '{coll_name}'")
-                self._wait_for_collection_ready(coll_name)
-            except Exception as e:
-                if "already exists" in str(e).lower():
-                    logger.debug(f"Collection '{coll_name}' already exists, skipping creation")
-                else:
-                    logger.error(f"Error creating collection '{coll_name}': {e}")
-                    raise
+    def _ensure_for_write(self, collection_name: str) -> None:
+        """Initialize a new collection once per store, not once per point.
 
-            try:
-                # Create payload indices for 5-10x faster filtered queries
-                # Index user_id (KEYWORD for exact match)
-                self.client.create_payload_index(
-                    collection_name=coll_name,
-                    field_name="user_id",
-                    field_schema=PayloadSchemaType.KEYWORD,
-                )
-                # Index type (KEYWORD for memory type filtering)
-                self.client.create_payload_index(
-                    collection_name=coll_name,
-                    field_name="type",
-                    field_schema=PayloadSchemaType.KEYWORD,
-                )
-                # Index tags (KEYWORD for tag filtering)
-                self.client.create_payload_index(
-                    collection_name=coll_name,
-                    field_name="tags",
-                    field_schema=PayloadSchemaType.KEYWORD,
-                )
-                # Index importance (FLOAT for range queries)
-                self.client.create_payload_index(
-                    collection_name=coll_name,
-                    field_name="importance",
-                    field_schema=PayloadSchemaType.FLOAT,
-                )
-                # Index created_at (DATETIME for date range filtering)
-                self.client.create_payload_index(
-                    collection_name=coll_name,
-                    field_name="created_at",
-                    field_schema=PayloadSchemaType.DATETIME,
-                )
-                # Index updated_at (DATETIME for update date filtering)
-                self.client.create_payload_index(
-                    collection_name=coll_name,
-                    field_name="updated_at",
-                    field_schema=PayloadSchemaType.DATETIME,
-                )
-                # Index is_deleted (BOOL for soft-delete filtering)
-                self.client.create_payload_index(
-                    collection_name=coll_name,
-                    field_name="is_deleted",
-                    field_schema=PayloadSchemaType.BOOL,
-                )
-                # Index is_archived (BOOL for archive filtering)
-                self.client.create_payload_index(
-                    collection_name=coll_name,
-                    field_name="is_archived",
-                    field_schema=PayloadSchemaType.BOOL,
-                )
-                # Index session_id (KEYWORD for session filtering)
-                self.client.create_payload_index(
-                    collection_name=coll_name,
-                    field_name="session_id",
-                    field_schema=PayloadSchemaType.KEYWORD,
-                )
-
-                logger.info(
-                    f"Ensured 9 payload indices on '{coll_name}' (user_id, type, tags, importance, created_at, updated_at, is_deleted, is_archived, session_id)"
-                )
-            except Exception as e:
-                logger.error(f"Error ensuring payload indices on '{coll_name}': {e}")
-                raise
+        An explicitly removed or unavailable initialized collection must fail
+        the write rather than silently create an empty replacement.
+        """
+        with self._schema_lock:
+            if collection_name not in self._ready_collections:
+                self.ensure_collection(collection_name)
 
     def ensure_collection(
         self,
@@ -177,19 +100,22 @@ class QdrantStore:
             vector_size: Dimension of vectors (uses instance dimension if not provided)
             distance: Distance metric (Cosine, Euclid, or Dot)
         """
-        # Use instance dimension if not provided
-        dimension = vector_size if vector_size is not None else self.dimension
+        with self._schema_lock:
+            # Publish readiness only after successful collection and index setup.
+            self._ready_collections.discard(collection_name)
+            self._ensure_collection_schema(collection_name, vector_size, distance)
+            self._ready_collections.add(collection_name)
 
-        # Map string distance to Distance enum
+    def _ensure_collection_schema(
+        self, collection_name: str, vector_size: Optional[int], distance: str
+    ) -> None:
+        dimension = vector_size if vector_size is not None else self.dimension
         distance_map = {
-            "Cosine": Distance.COSINE,
             "cosine": Distance.COSINE,
-            "Euclid": Distance.EUCLID,
             "euclid": Distance.EUCLID,
-            "Dot": Distance.DOT,
             "dot": Distance.DOT,
         }
-        dist_metric = distance_map.get(distance, Distance.COSINE)
+        dist_metric = distance_map.get(distance.lower(), Distance.COSINE)
 
         try:
             self.client.create_collection(
@@ -201,67 +127,30 @@ class QdrantStore:
             )
             logger.info(f"Created collection '{collection_name}'")
             self._wait_for_collection_ready(collection_name)
-        except Exception as e:
-            if "already exists" in str(e).lower():
-                logger.debug(f"Collection '{collection_name}' already exists, skipping creation")
-            else:
-                logger.error(f"Error creating collection '{collection_name}': {e}")
+        except Exception as exc:
+            if "already exists" not in str(exc).lower():
                 raise
+            logger.debug(f"Collection '{collection_name}' already exists")
 
-        # (Re)ensure payload indices unconditionally - see _ensure_collections for why.
-        try:
+        # Ensure all indexes on initialization/explicit refresh, including
+        # schemas created by an older version. Qdrant treats existing indexes
+        # as idempotent. Do not repeat these network calls for every point.
+        schemas = {
+            "user_id": PayloadSchemaType.KEYWORD,
+            "type": PayloadSchemaType.KEYWORD,
+            "tags": PayloadSchemaType.KEYWORD,
+            "importance": PayloadSchemaType.FLOAT,
+            "created_at": PayloadSchemaType.DATETIME,
+            "updated_at": PayloadSchemaType.DATETIME,
+            "is_deleted": PayloadSchemaType.BOOL,
+            "is_archived": PayloadSchemaType.BOOL,
+            "session_id": PayloadSchemaType.KEYWORD,
+        }
+        for field, schema in schemas.items():
             self.client.create_payload_index(
-                collection_name=collection_name,
-                field_name="user_id",
-                field_schema=PayloadSchemaType.KEYWORD,
+                collection_name=collection_name, field_name=field, field_schema=schema
             )
-            self.client.create_payload_index(
-                collection_name=collection_name,
-                field_name="type",
-                field_schema=PayloadSchemaType.KEYWORD,
-            )
-            self.client.create_payload_index(
-                collection_name=collection_name,
-                field_name="tags",
-                field_schema=PayloadSchemaType.KEYWORD,
-            )
-            self.client.create_payload_index(
-                collection_name=collection_name,
-                field_name="importance",
-                field_schema=PayloadSchemaType.FLOAT,
-            )
-            self.client.create_payload_index(
-                collection_name=collection_name,
-                field_name="created_at",
-                field_schema=PayloadSchemaType.DATETIME,
-            )
-            self.client.create_payload_index(
-                collection_name=collection_name,
-                field_name="updated_at",
-                field_schema=PayloadSchemaType.DATETIME,
-            )
-            self.client.create_payload_index(
-                collection_name=collection_name,
-                field_name="is_deleted",
-                field_schema=PayloadSchemaType.BOOL,
-            )
-            self.client.create_payload_index(
-                collection_name=collection_name,
-                field_name="is_archived",
-                field_schema=PayloadSchemaType.BOOL,
-            )
-            self.client.create_payload_index(
-                collection_name=collection_name,
-                field_name="session_id",
-                field_schema=PayloadSchemaType.KEYWORD,
-            )
-
-            logger.info(
-                f"Ensured 9 payload indices on '{collection_name}' (user_id, type, tags, importance, created_at, updated_at, is_deleted, is_archived, session_id)"
-            )
-        except Exception as e:
-            logger.error(f"Error ensuring payload indices on '{collection_name}': {e}")
-            raise
+        logger.info(f"Ensured {len(schemas)} payload indices on '{collection_name}'")
 
     def _wait_for_collection_ready(self, collection_name: str, max_attempts: int = 10) -> None:
         """Wait for collection to be fully initialized and queryable."""
@@ -288,8 +177,7 @@ class QdrantStore:
         self, collection_name: str, id: str, vector: np.ndarray, payload: dict[str, Any]
     ) -> None:
         """Insert or update a point (with automatic retry on transient failures)."""
-        # Ensure collection exists before upserting (idempotent)
-        self._ensure_collections(collection_name)
+        self._ensure_for_write(collection_name)
 
         self.client.upsert(
             collection_name=collection_name,
@@ -325,6 +213,7 @@ class QdrantStore:
         if not (len(ids) == len(vectors) == len(payloads)):
             raise ValueError("ids, vectors, and payloads must have the same length")
 
+        self._ensure_for_write(collection_name)
         points = [
             PointStruct(
                 id=id_val,
