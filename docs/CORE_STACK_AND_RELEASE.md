@@ -24,6 +24,10 @@ every client path has identical authorization or persistence today.
 ## Private staging (new volumes only)
 
 The opt-in `compose.core.yml` starts the API, PostgreSQL, Qdrant and Redis.
+It defaults to project `hippocampai-core-staging`, host port 18000 and distinct
+`core_*` volume keys. Do not override the project name with that of another
+installation. The readiness probe checks the API, Qdrant, Redis and PostgreSQL;
+this does not replace the API's simple process-liveness endpoint.
 It does not publish database ports, uses a loopback API bind, and disables
 automatic deduplication, consolidation and scheduling. It is a **single-trusted-user
 staging stack**, not a public authenticated SaaS deployment. It does not migrate
@@ -57,7 +61,11 @@ PR #54 proposes a shared SDK and classifier provider factory. After that PR is
 validated and merged, SDK and classifier selection use the same factory. The existing Ollama,
 OpenAI, Groq, and Anthropic adapters are retained. `LLM_PROVIDER=none` selects a
 no-LLM engine; `ALLOW_CLOUD=false` blocks hosted adapters, but configured Ollama
-can still be reached over the network. For a custom Chat Completions endpoint:
+can still be reached over the network. For this isolated stack the default
+Ollama URL is `http://host.docker.internal:11434`; configure `LLM_BASE_URL` to
+an explicitly reachable endpoint when Ollama runs elsewhere. A host Ollama
+service must listen on an interface reachable by the container. For a custom
+Chat Completions endpoint:
 
 ```bash
 export LLM_PROVIDER=openai-compatible
