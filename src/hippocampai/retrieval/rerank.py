@@ -14,6 +14,7 @@ class Reranker:
     def __init__(
         self, model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2", cache_ttl: int = 86400
     ):
+        self.model_name = model_name
         self.model = CrossEncoder(model_name)
         self.cache = get_cache(ttl=cache_ttl)
         logger.info(f"Loaded reranker: {model_name}")
@@ -35,7 +36,15 @@ class Reranker:
         if not candidates:
             return []
 
-        query_hash = hashlib.md5(query.encode(), usedforsecurity=False).hexdigest()
+        # Scope cache by model and document contents, not only ID. Text edits
+        # must invalidate the previous score and models must not share scores.
+        query_hash = hashlib.sha256(
+            (self.model_name + "\0" + query).encode()
+        ).hexdigest()
+        cache_keys = [
+            f"rerank:{query_hash}:{hashlib.sha256(text.encode()).hexdigest()}"
+            for _, text, _ in candidates
+        ]
         results = []
 
         # Try cache first
@@ -43,8 +52,8 @@ class Reranker:
         uncached_pairs = []
         uncached_indices = []
 
-        for idx, (doc_id, text, orig_score) in enumerate(candidates):
-            cache_key = f"{query_hash}:{doc_id}"
+        for idx, (_doc_id, text, _orig_score) in enumerate(candidates):
+            cache_key = cache_keys[idx]
             cached = self.cache.get(cache_key)
             if cached is not None:
                 cached_scores[idx] = cached
@@ -57,8 +66,7 @@ class Reranker:
             scores = self.model.predict(uncached_pairs)
             for i, score in enumerate(scores):
                 idx = uncached_indices[i]
-                doc_id = candidates[idx][0]
-                cache_key = f"{query_hash}:{doc_id}"
+                cache_key = cache_keys[idx]
                 self.cache.set(cache_key, float(score))
                 cached_scores[idx] = float(score)
 
@@ -83,7 +91,9 @@ class Reranker:
             Similarity score (higher is more similar)
         """
         # Create cache key from both texts
-        cache_key = hashlib.md5(f"{text1}:{text2}".encode(), usedforsecurity=False).hexdigest()
+        cache_key = "rerank-single:" + hashlib.sha256(
+            repr((self.model_name, text1, text2)).encode()
+        ).hexdigest()
         cached = self.cache.get(cache_key)
         if cached is not None:
             return float(cached)

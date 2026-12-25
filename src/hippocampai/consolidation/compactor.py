@@ -325,8 +325,19 @@ class ConversationCompactor:
 
             # 7. Store summaries (if not dry run)
             if not dry_run and summaries:
+                # Do not archive singletons, failed clusters, or originals whose
+                # summary was not durably written.
                 self._store_summaries(summaries, user_id, session_id)
-                self._archive_original_memories(memories)
+                summarized_ids = {
+                    memory_id
+                    for summary in summaries
+                    for memory_id in summary.get("metadata", {}).get("original_ids", [])
+                    if memory_id
+                }
+                summarized_memories = [
+                    memory for memory in memories if memory.get("id") in summarized_ids
+                ]
+                self._archive_original_memories(summarized_memories)
                 result.actions.append(
                     {
                         "action": "store_summaries",
@@ -336,7 +347,7 @@ class ConversationCompactor:
                 result.actions.append(
                     {
                         "action": "archive_originals",
-                        "count": len(memories),
+                        "count": len(summarized_memories),
                     }
                 )
 
@@ -449,7 +460,10 @@ class ConversationCompactor:
         cutoff = datetime.now(timezone.utc) - timedelta(hours=lookback_hours)
         allowed_types = memory_types or self.COMPACTABLE_TYPES
 
-        collections = ["hippocampai_facts", "hippocampai_prefs"]
+        from hippocampai.config import get_config
+
+        config = get_config()
+        collections = [config.collection_facts, config.collection_prefs]
         all_memories = []
 
         for collection in collections:
@@ -683,10 +697,15 @@ Summary:"""
         self, summaries: list[dict], user_id: str, session_id: Optional[str]
     ) -> None:
         """Store summary memories in Qdrant."""
+        from hippocampai.config import get_config
         from hippocampai.embed.embedder import get_embedder
 
-        embedder = get_embedder()
-        collection = "hippocampai_facts"
+        config = get_config()
+        embedder = get_embedder(
+            model_name=config.embed_model, batch_size=config.embed_batch_size,
+            quantized=config.embed_quantized, dimension=config.embed_dimension,
+        )
+        collection = config.collection_facts
 
         for summary in summaries:
             try:
@@ -706,21 +725,29 @@ Summary:"""
                     "metadata": summary.get("metadata", {}),
                 }
 
-                from qdrant_client.models import PointStruct
+                from qdrant_client.models import PointStruct, UpdateStatus
 
-                self.client.upsert(
+                result = self.client.upsert(
                     collection_name=collection,
                     points=[PointStruct(id=memory_id, vector=vector.tolist(), payload=payload)],
+                    wait=True,
                 )
+                if result.status != UpdateStatus.COMPLETED:
+                    raise RuntimeError("Summary write was not confirmed by Qdrant")
 
             except Exception as e:
-                logger.warning(f"Failed to store summary: {e}")
+                # Abort before archiving any original. A partial write may leave
+                # extra summaries, but cannot hide the original evidence.
+                raise RuntimeError("Failed to store compaction summary") from e
 
     def _archive_original_memories(self, memories: list[dict]) -> None:
         """Mark original memories as archived."""
+        from hippocampai.config import get_config
+
+        config = get_config()
         for memory in memories:
             try:
-                collection = memory.get("collection", "hippocampai_facts")
+                collection = memory.get("collection", config.collection_facts)
                 memory_id = memory.get("id")
 
                 if memory_id:

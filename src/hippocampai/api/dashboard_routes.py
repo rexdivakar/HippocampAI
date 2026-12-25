@@ -197,7 +197,7 @@ async def get_dashboard_stats(
     try:
         # Get all memories for the user
         memories = client.get_memories(
-            user_id=user_id, filters={"session_id": user_id}, limit=10000
+            user_id=user_id, limit=10000
         )
         total_memories = len(memories)
 
@@ -266,8 +266,8 @@ async def get_recent_activity(
     try:
         activities: list[ActivityItem] = []
 
-        # Get recent memories (include session_id filter to match by either field)
-        memories = client.get_memories(user_id=user_id, filters={"session_id": user_id}, limit=50)
+        # Get recent memories for the requesting user
+        memories = client.get_memories(user_id=user_id, limit=50)
         recent_memories = sorted(memories, key=lambda m: m.created_at, reverse=True)[:limit]
 
         for memory in recent_memories:

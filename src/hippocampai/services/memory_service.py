@@ -25,7 +25,7 @@ from hippocampai.pipeline.conversation_memory import (
     ConversationTurn,
     SpeakerRole,
 )
-from hippocampai.pipeline.dedup import MemoryDeduplicator
+from hippocampai.pipeline.dedup import MemoryDeduplicator, same_memory_identity
 from hippocampai.pipeline.errors import MemoryNotFoundError
 from hippocampai.pipeline.memory_lifecycle import (
     LifecycleConfig,
@@ -257,6 +257,7 @@ class MemoryManagementService:
         k: int,
         filters: Optional[dict[str, Any]],
         custom_weights: Optional[dict[str, float]],
+        write_version: str = "0",
     ) -> str:
         """Generate a cache key for query results."""
         cache_data = {
@@ -266,54 +267,45 @@ class MemoryManagementService:
             "k": k,
             "filters": filters,
             "weights": custom_weights,
+            "write_version": write_version,
+            "schema": 2,
         }
         cache_str = json.dumps(cache_data, sort_keys=True)
         cache_hash = hashlib.sha256(cache_str.encode()).hexdigest()
         return f"query_cache:{cache_hash}"
 
     async def _handle_duplicate_check(
-        self, memory: Memory, user_id: str, metadata: Optional[dict[str, Any]]
+        self, memory: Memory, user_id: str, metadata: Optional[dict[str, Any]],
+        vector: Optional[np.ndarray] = None,
     ) -> tuple[Optional[Memory], bool]:
         """Handle duplicate check and return (existing_memory, should_continue)."""
         if (metadata or {}).get("skip_duplicate_check", False):
             return None, True
 
-        action, duplicate_ids = self.deduplicator.check_duplicate(memory, user_id)
+        action, duplicate_ids = self.deduplicator.check_duplicate(memory, user_id, vector)
 
-        if action == "skip":
+        if action in ("skip", "update") and duplicate_ids:
             logger.info(f"Skipping duplicate memory: {memory.id}")
             existing_id = duplicate_ids[0]
             try:
-                existing_memory = await self.get_memory(existing_id)
+                existing_memory = await self.get_memory(existing_id, track_access=False)
                 if existing_memory is None:
                     logger.warning(
                         f"Detected duplicate {existing_id} no longer exists, creating new memory"
                     )
                     return None, True
-                return existing_memory, False
+                if same_memory_identity(memory, existing_memory.model_dump(mode="json")):
+                    return existing_memory, False
+                return None, True
             except Exception as e:
                 logger.error(f"Error retrieving duplicate memory {existing_id}: {e}")
                 raise MemoryNotFoundError(f"Duplicate memory {existing_id} not found")
 
-        if action == "update":
-            logger.info(f"Updating existing memory: {duplicate_ids[0]}")
-            existing_id = duplicate_ids[0]
-            updated_memory = await self.update_memory(
-                memory_id=existing_id,
-                text=memory.text,
-                importance=memory.importance,
-                tags=memory.tags,
-            )
-            if updated_memory is None:
-                raise MemoryNotFoundError(
-                    f"Failed to update memory {existing_id} - memory not found"
-                )
-            return updated_memory, False
-
         return None, True
 
     async def _apply_conflict_resolutions(
-        self, memory: Memory, conflicts: list, auto_resolve: bool
+        self, memory: Memory, conflicts: list, auto_resolve: bool,
+        resolution_strategy: Optional[ConflictResolutionStrategy] = None,
     ) -> Memory:
         """Apply conflict resolutions and return possibly modified memory."""
         if not auto_resolve:
@@ -329,7 +321,7 @@ class MemoryManagementService:
 
         for conflict in conflicts:
             resolution = self.conflict_resolver.resolve_conflict(
-                conflict, strategy=self.conflict_resolution_strategy
+                conflict, strategy=resolution_strategy or self.conflict_resolution_strategy
             )
 
             if resolution.action == "keep_first":
@@ -377,12 +369,12 @@ class MemoryManagementService:
         key = f"hippocampai:bm25_write_ts:{user_id}"
         await self.redis.store.set(key, str(_time.time()))
 
-    async def _store_and_cache_memory(self, memory: Memory, text: str) -> None:
+    async def _store_and_cache_memory(self, memory: Memory, vector: np.ndarray) -> None:
         """Store memory in vector DB and cache."""
         collection = memory.collection_name(
             self.qdrant.collection_facts, self.qdrant.collection_prefs
         )
-        vector = self.embedder.encode_single(text)
+        text = memory.text
         self.qdrant.upsert(
             collection_name=collection,
             id=memory.id,
@@ -419,7 +411,8 @@ class MemoryManagementService:
         metadata: Optional[dict[str, Any]] = None,
         check_duplicate: bool = True,
         check_conflicts: bool = True,
-        auto_resolve_conflicts: bool = True,
+        auto_resolve_conflicts: bool = False,
+        resolution_strategy: Optional[ConflictResolutionStrategy] = None,
     ) -> Memory:
         """
         Create a new memory with optional deduplication and conflict resolution.
@@ -435,7 +428,8 @@ class MemoryManagementService:
             metadata: Optional metadata
             check_duplicate: Whether to check for duplicates
             check_conflicts: Whether to check for conflicting memories
-            auto_resolve_conflicts: Whether to automatically resolve conflicts
+            auto_resolve_conflicts: Explicitly opt in to automatic conflict resolution
+            resolution_strategy: Optional request-local conflict resolution policy
 
         Returns:
             Created memory
@@ -456,7 +450,8 @@ class MemoryManagementService:
 
         async with self.qdrant.write_lock(user_id) as lock:
             return await self._store_unless_duplicate(
-                memory, metadata, check_duplicate, check_conflicts, auto_resolve_conflicts, lock
+                memory, metadata, check_duplicate, check_conflicts, auto_resolve_conflicts,
+                lock, resolution_strategy
             )
 
     async def _store_unless_duplicate(
@@ -467,6 +462,7 @@ class MemoryManagementService:
         check_conflicts: bool,
         auto_resolve_conflicts: bool,
         lock: WriteLock,
+        resolution_strategy: Optional[ConflictResolutionStrategy] = None,
     ) -> Memory:
         """Check a new memory against the existing ones and store it.
 
@@ -474,10 +470,12 @@ class MemoryManagementService:
         """
         text, user_id, memory_type = memory.text, memory.user_id, memory.type.value
 
+        # Encode at most once unless explicit resolution changes the stored text.
+        vector = self.embedder.encode_single(text)
         # Check duplicates
         if check_duplicate:
             existing, should_continue = await self._handle_duplicate_check(
-                memory, user_id, metadata
+                memory, user_id, metadata, vector
             )
             if not should_continue:
                 return cast(Memory, existing)
@@ -498,7 +496,7 @@ class MemoryManagementService:
                         f"Detected {len(conflicts)} conflict(s) for new memory: '{text[:50]}...'"
                     )
                     result = await self._apply_conflict_resolutions(
-                        memory, conflicts, auto_resolve_conflicts
+                        memory, conflicts, auto_resolve_conflicts, resolution_strategy
                     )
                     # If we got back an existing memory (keep_first), return it
                     if result.id != memory.id and result.id in [c.memory_1.id for c in conflicts]:
@@ -507,7 +505,9 @@ class MemoryManagementService:
 
         # Store and cache
         lock.ensure_held()
-        await self._store_and_cache_memory(memory, text)
+        if memory.text != text:
+            vector = self.embedder.encode_single(memory.text)
+        await self._store_and_cache_memory(memory, vector)
         logger.info(f"Created memory {memory.id} for user {user_id}")
         return memory
 
@@ -615,6 +615,7 @@ class MemoryManagementService:
 
         # Update cache
         await self.redis.set_memory(memory.id, memory.model_dump(mode="json"))
+        await self._mark_bm25_dirty(memory.user_id)
 
         logger.info(f"Updated memory {memory_id}")
         return memory
@@ -702,9 +703,8 @@ class MemoryManagementService:
         memories = []
 
         # Build filter
-        query_filter = {"user_id": user_id}
-        if filters:
-            query_filter.update(filters)
+        query_filter = dict(filters or {})
+        query_filter["user_id"] = user_id
         if memory_type:
             query_filter["type"] = memory_type
 
@@ -719,6 +719,8 @@ class MemoryManagementService:
                 for result in results:
                     payload = result["payload"]
                     memory = Memory(**payload)
+                    if memory.user_id != user_id:
+                        continue
 
                     # Apply advanced filters
                     if tags and not any(tag in memory.tags for tag in tags):
@@ -886,6 +888,8 @@ class MemoryManagementService:
         await self.redis.batch_set_memories(
             [(m.id, m.model_dump(mode="json")) for m in memory_objects]
         )
+        for user_id in {m.user_id for m in memory_objects}:
+            await self._mark_bm25_dirty(user_id)
 
         logger.info(
             f"Batch created {len(memory_objects)} memories ({len(facts_memories)} facts, {len(prefs_memories)} prefs) using parallel embeddings + bulk upsert"
@@ -958,71 +962,60 @@ class MemoryManagementService:
         Returns:
             List of retrieval results
         """
-        # Generate cache key
-        cache_key = self._generate_query_cache_key(
-            query, user_id, session_id, k, filters, custom_weights
-        )
-
-        # Try to get from cache
-        cached_results = await self.redis.store.get(cache_key)
-        if cached_results:
-            logger.debug(f"Query cache hit for key {cache_key}")
-            # Deserialize results
-            return [RetrievalResult(**result) for result in cached_results]
-
-        # Cache miss - perform search
-        logger.debug(f"Query cache miss for key {cache_key}")
-
-        # Rebuild BM25 index if this worker's copy is stale.
-        # last_write_ts is stored in Redis by _mark_bm25_dirty() after every write
-        # or delete, so all workers share a consistent staleness signal.
+        # Cache entries are scoped to a user write version; mutations supersede
+        # existing query cache entries without scanning Redis keys.
         bm25_ts_key = f"hippocampai:bm25_write_ts:{user_id}"
         last_write_raw = await self.redis.store.get(bm25_ts_key)
         last_write_ts = float(last_write_raw) if last_write_raw is not None else 0.0
+        cache_key = self._generate_query_cache_key(
+            query, user_id, session_id, k, filters, custom_weights, str(last_write_ts)
+        )
+
+        cached_results = await self.redis.store.get(cache_key)
+        if cached_results is not None:
+            results = [RetrievalResult(**result) for result in cached_results]
+            if all(
+                result.memory.user_id == user_id
+                and not result.memory.is_expired()
+                and not result.memory.is_archived
+                and (session_id is None or result.memory.session_id == session_id)
+                for result in results
+            ):
+                return results
 
         if self.retriever.needs_bm25_rebuild(user_id, last_write_ts):
             loop = asyncio.get_event_loop()
             await loop.run_in_executor(None, self.retriever.rebuild_bm25, user_id)
             logger.debug(f"BM25 rebuilt for user {user_id} (write_ts={last_write_ts:.3f})")
 
-        # Update weights if provided
-        original_weights: dict[str, Any] | None = None
-        if custom_weights:
-            original_weights = self.retriever.weights.copy()
-            self.retriever.weights.update(custom_weights)
+        results = self.retriever.retrieve(
+            query=query,
+            user_id=user_id,
+            session_id=session_id,
+            k=k,
+            filters=filters,
+            weight_overrides=custom_weights,
+        )
 
+        # Cache the results
+        serialized_results = [result.model_dump(mode="json") for result in results]
+        await self.redis.store.set(
+            cache_key, serialized_results, ttl_seconds=self.query_cache_ttl
+        )
+
+        # Track Prometheus metrics
         try:
-            results = self.retriever.retrieve(
-                query=query,
-                user_id=user_id,
-                session_id=session_id,
-                k=k,
-                filters=filters,
+            from hippocampai.monitoring.prometheus_metrics import (
+                search_requests_total,
+                search_results_count,
             )
 
-            # Cache the results
-            serialized_results = [result.model_dump(mode="json") for result in results]
-            await self.redis.store.set(
-                cache_key, serialized_results, ttl_seconds=self.query_cache_ttl
-            )
+            search_requests_total.labels(search_type="hybrid", status="success").inc()
+            search_results_count.observe(len(results))
+        except Exception as metrics_err:
+            logger.warning(f"Failed to track Prometheus search metrics: {metrics_err}")
 
-            # Track Prometheus metrics
-            try:
-                from hippocampai.monitoring.prometheus_metrics import (
-                    search_requests_total,
-                    search_results_count,
-                )
-
-                search_requests_total.labels(search_type="hybrid", status="success").inc()
-                search_results_count.observe(len(results))
-            except Exception as metrics_err:
-                logger.warning(f"Failed to track Prometheus search metrics: {metrics_err}")
-
-            return cast(list[Any], results)
-        finally:
-            # Restore original weights
-            if custom_weights and original_weights is not None:
-                self.retriever.weights = original_weights
+        return cast(list[Any], results)
 
     async def deduplicate_user_memories(
         self, user_id: str, dry_run: bool = False

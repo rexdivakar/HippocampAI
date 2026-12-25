@@ -191,6 +191,15 @@ async def test_get_memories(service):
     # Query user123's memories
     memories = await service.get_memories(user_id="user123")
     assert len(memories) >= 2
+    assert {memory.user_id for memory in memories} == {"user123"}
+
+    # Caller-supplied filters must never override the authenticated owner.
+    conflicting = await service.get_memories(
+        user_id="user123", filters={"user_id": "user456", "type": "fact"}
+    )
+    assert conflicting
+    assert {memory.user_id for memory in conflicting} == {"user123"}
+    assert all(memory.type == MemoryType.FACT for memory in conflicting)
 
     # Query with type filter
     fact_memories = await service.get_memories(
@@ -577,3 +586,22 @@ async def test_end_to_end_workflow(service):
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "-s"])
+
+
+@pytest.mark.asyncio
+async def test_recall_cache_is_invalidated_by_update_and_delete(service):
+    user_id = "cache-invalidation-user"
+    memory = await service.create_memory(
+        text="The lighthouse is painted violet", user_id=user_id, memory_type="fact"
+    )
+    query = "lighthouse color"
+    before = await service.recall_memories(query, user_id)
+    assert any(r.memory.id == memory.id for r in before)
+
+    await service.update_memory(memory.id, text="The lighthouse is painted orange")
+    after = await service.recall_memories(query, user_id)
+    assert any(r.memory.text == "The lighthouse is painted orange" for r in after)
+    assert all(r.memory.text != "The lighthouse is painted violet" for r in after)
+
+    assert await service.delete_memory(memory.id, user_id)
+    assert not await service.recall_memories(query, user_id)

@@ -246,10 +246,18 @@ class QdrantStore:
                 FieldCondition(key="is_deleted", match=MatchValue(value=True))
             )
 
+        must_not_conditions.append(
+            FieldCondition(key="is_archived", match=MatchValue(value=True))
+        )
+
         if filters:
             if "user_id" in filters:
                 must_conditions.append(
                     FieldCondition(key="user_id", match=MatchValue(value=filters["user_id"]))
+                )
+            if "session_id" in filters:
+                must_conditions.append(
+                    FieldCondition(key="session_id", match=MatchValue(value=filters["session_id"]))
                 )
             if "type" in filters:
                 must_conditions.append(
@@ -333,35 +341,19 @@ class QdrantStore:
             )
 
         if filters:
-            # Handle "should" filter for OR logic (e.g., user_id OR session_id)
+            # Explicit ownership and session constraints are conjunctive.
+            # An optional OR group must never erase those constraints.
+            for key in ("user_id", "session_id"):
+                if key in filters:
+                    must_conditions.append(
+                        FieldCondition(key=key, match=MatchValue(value=filters[key]))
+                    )
             if "should" in filters:
                 for should_item in filters["should"]:
                     for key, value in should_item.items():
                         should_conditions.append(
                             FieldCondition(key=key, match=MatchValue(value=value))
                         )
-            else:
-                # Standard user_id filter
-                if "user_id" in filters:
-                    must_conditions.append(
-                        FieldCondition(key="user_id", match=MatchValue(value=filters["user_id"]))
-                    )
-                # Also check session_id if provided
-                if "session_id" in filters:
-                    # Use OR logic: match user_id OR session_id
-                    should_conditions.append(
-                        FieldCondition(
-                            key="user_id",
-                            match=MatchValue(value=filters.get("user_id", filters["session_id"])),
-                        )
-                    )
-                    should_conditions.append(
-                        FieldCondition(
-                            key="session_id", match=MatchValue(value=filters["session_id"])
-                        )
-                    )
-                    # Clear must_conditions for user_id since we're using should
-                    must_conditions = [c for c in must_conditions if c.key not in ("user_id",)]
 
             if "type" in filters:
                 must_conditions.append(
@@ -448,6 +440,19 @@ class QdrantStore:
             if raise_on_error:
                 raise
             return None
+
+    @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
+    def get_many(self, collection_name: str, ids: list[str]) -> list[dict[str, Any]]:
+        """Batch payload lookup. Callers must enforce authorization on returned points."""
+        if not ids:
+            return []
+        points = self.client.retrieve(
+            collection_name=collection_name,
+            ids=list(dict.fromkeys(ids)),
+            with_payload=True,
+            with_vectors=False,
+        )
+        return [{"id": str(point.id), "payload": point.payload} for point in points]
 
     @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
     def update(self, collection_name: str, id: str, payload: dict[str, Any]) -> bool:
