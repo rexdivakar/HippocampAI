@@ -1,0 +1,923 @@
+{
+  "backend": "hippocampai",
+  "profile": "smoke",
+  "seed": 24012,
+  "k": 5,
+  "embedding": "BAAI/bge-small-en-v1.5",
+  "embedding_revision": null,
+  "python": "3.13.17",
+  "platform": "macOS-15.8.4-arm64-arm-64bit-Mach-O",
+  "commit": "db415d3090ed92b86456a014241ac8cf3a00d436",
+  "commit_dirty": false,
+  "qdrant_scope": "non-loopback",
+  "qdrant_version": "1.20.2",
+  "redis_scope": "non-loopback",
+  "redis_db": "15",
+  "namespace": "phase2bench_bdea1f166b79",
+  "isolation_passed": true,
+  "timestamp": "2026-12-25T19:51:04.278385+00:00",
+  "suites": {
+    "synthetic": {
+      "queries": 48,
+      "records": 72,
+      "hit_at_5": 0.9583333333333334,
+      "recall_at_5": 0.9583333333333334,
+      "mrr_at_5": 0.7774305555555556,
+      "latency_p50_ms": 63.37108349543996,
+      "latency_p95_ms": 77.19124549767002,
+      "ingest_ops_sec": 11.616993842737774,
+      "unmapped_hits": 0,
+      "returned_hits": 240,
+      "evidence": [
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-11"
+          ],
+          "query_sha256": "53ecaeb73404077470082dc99457e962f8b0cda35f89b74964b14ca4749c79a8",
+          "ranked": [
+            "pref-11",
+            "pref-8",
+            "pref-2",
+            "pref-4",
+            "loc-11"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-0"
+          ],
+          "query_sha256": "c02aff6fc04c21cd4af26fee7ce9cb1c1360cf0cce684e889af0a3ab6583b6c5",
+          "ranked": [
+            "pref-0",
+            "pref-8",
+            "pref-4",
+            "pref-11",
+            "pref-2"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-13"
+          ],
+          "query_sha256": "975d5f596a86c33d243aa88feb5738948f81d904396929f9d7f01ae5bc4703e0",
+          "ranked": [
+            "loc-13",
+            "loc-15",
+            "loc-23",
+            "loc-14",
+            "loc-3"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-16"
+          ],
+          "query_sha256": "2a44eee86ef6bba205d4252cdec8ee283930ffffc170d33aa0d5084c573030a1",
+          "ranked": [
+            "pref-11",
+            "pref-8",
+            "loc-16",
+            "pref-16",
+            "pref-4"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.25
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-22"
+          ],
+          "query_sha256": "1c822029c5d74d4f002c91163491b7158d91438c6bcad7c858b690be1cf6e808",
+          "ranked": [
+            "loc-22",
+            "loc-23",
+            "loc-12",
+            "loc-20",
+            "loc-21"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-19"
+          ],
+          "query_sha256": "cf6e6446bb9f1f3335b0e29ddbd2d0fbb87f5046f4b5ba3142293a439c8dd960",
+          "ranked": [
+            "loc-19",
+            "loc-15",
+            "loc-10",
+            "loc-18",
+            "loc-14"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-12"
+          ],
+          "query_sha256": "dbf2d83feb2ebc656b0bd51bbd727006979e121844f4b25b30deaa706d6242ea",
+          "ranked": [
+            "loc-12",
+            "loc-15",
+            "loc-18",
+            "loc-10",
+            "loc-17"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-3"
+          ],
+          "query_sha256": "536da5778397ad7ff7b19a9e74dfd723dc198da74c4e24e0bff1b9963eb0e015",
+          "ranked": [
+            "loc-3",
+            "loc-4",
+            "loc-8",
+            "loc-7",
+            "loc-23"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-23"
+          ],
+          "query_sha256": "17ae2adf87f43241ff77c2f529571e466931926f3c48c807a19afdd303e78f7d",
+          "ranked": [
+            "loc-23",
+            "loc-22",
+            "loc-13",
+            "loc-21",
+            "loc-20"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-14"
+          ],
+          "query_sha256": "b41846f8980ecc52a917054477041d31e92eac40fcedd4fcc50d99b393d6ea38",
+          "ranked": [
+            "pref-4",
+            "pref-14",
+            "pref-11",
+            "loc-14",
+            "pref-8"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.5
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-21"
+          ],
+          "query_sha256": "5585f6606ca3c87a71840c84417414e3d6412e0aadc15190c8da65dce1aff822",
+          "ranked": [
+            "pref-11",
+            "pref-2",
+            "pref-21",
+            "pref-4",
+            "pref-8"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.3333333333333333
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-20"
+          ],
+          "query_sha256": "588ba84077622b88fb7fb74beef9f9c7e1dd98ead9a031be5e1dfd859c4b9a4d",
+          "ranked": [
+            "pref-20",
+            "pref-2",
+            "pref-11",
+            "pref-4",
+            "pref-8"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-7"
+          ],
+          "query_sha256": "1b135a77e29616a5c7e1f8d89e6c2906fc1759fd17d6856a94558ee299cbf98b",
+          "ranked": [
+            "pref-8",
+            "pref-4",
+            "pref-7",
+            "pref-2",
+            "pref-11"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.3333333333333333
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-6"
+          ],
+          "query_sha256": "58a309f618751776fa99229e36086c7c2e571e694591d246a510d42907946adf",
+          "ranked": [
+            "pref-8",
+            "pref-4",
+            "pref-2",
+            "pref-11",
+            "loc-6"
+          ],
+          "hit_at_5": 0.0,
+          "recall_at_5": 0.0,
+          "mrr_at_5": 0.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-10"
+          ],
+          "query_sha256": "3dae7c0dd642530f6a8634dacfeeec9bc7b6a965ccf061bc4d8c128aa501135e",
+          "ranked": [
+            "loc-10",
+            "loc-15",
+            "loc-19",
+            "loc-4",
+            "loc-14"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-21"
+          ],
+          "query_sha256": "18e763c91c2697808e4cf75bbbcff9c5226388e663d934de668d2625339b0f12",
+          "ranked": [
+            "loc-21",
+            "loc-23",
+            "loc-20",
+            "loc-22",
+            "loc-15"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-15"
+          ],
+          "query_sha256": "4342dee191884b6bfa803948c252324e75b9ba6557740a06418d5d80e583d3f5",
+          "ranked": [
+            "loc-15",
+            "loc-5",
+            "loc-14",
+            "loc-4",
+            "loc-18"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-12"
+          ],
+          "query_sha256": "14411e16f4657f160ff022e037d9cd582dd2f9ca40f88ce20b566d264e8e4735",
+          "ranked": [
+            "pref-11",
+            "pref-12",
+            "pref-2",
+            "loc-12",
+            "pref-8"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.5
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-1"
+          ],
+          "query_sha256": "66e7d9c0f3fc376674b0202e826808e46bd87f4e3d2644d6462c794b2e274ac2",
+          "ranked": [
+            "pref-11",
+            "pref-1",
+            "pref-8",
+            "pref-4",
+            "pref-2"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.5
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-7"
+          ],
+          "query_sha256": "7506ca6bbfc8c15338b6be01385b11e4937bc7a02d7c11d172924d8a8ad8aa3a",
+          "ranked": [
+            "loc-7",
+            "loc-4",
+            "loc-8",
+            "loc-17",
+            "loc-9"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-16"
+          ],
+          "query_sha256": "96038aa5351e05544026b1e83b21660d1dba37f5611ef873a3c4ffafc4658257",
+          "ranked": [
+            "loc-16",
+            "loc-15",
+            "loc-14",
+            "loc-18",
+            "loc-4"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-5"
+          ],
+          "query_sha256": "e9f739a1dbf2cd0e7e9628ca908d770732a66e2bf7298727dd4a11f420448a89",
+          "ranked": [
+            "loc-5",
+            "loc-15",
+            "loc-4",
+            "loc-8",
+            "loc-7"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-9"
+          ],
+          "query_sha256": "99cb3487ab960e27a435075616186f5ac1ae7aa1d80e6fd5ad18b6a91e6db0a6",
+          "ranked": [
+            "loc-9",
+            "loc-4",
+            "loc-8",
+            "loc-7",
+            "loc-5"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-18"
+          ],
+          "query_sha256": "fb4dd8d8a1eaa86f695e8cd2c3b4d592d3f1d325c5c55c93e5503f4becad5325",
+          "ranked": [
+            "pref-8",
+            "pref-11",
+            "pref-18",
+            "loc-18",
+            "pref-2"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.3333333333333333
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-4"
+          ],
+          "query_sha256": "c3c42f1a923418c450dc1dcd5eb019510b19c86ae204c472c842929f91786afb",
+          "ranked": [
+            "pref-4",
+            "pref-8",
+            "pref-2",
+            "pref-11",
+            "loc-4"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-0"
+          ],
+          "query_sha256": "675625427c0494754c68c75a961d45a501b470471667ccc4d0ebc672c578d3c0",
+          "ranked": [
+            "loc-0",
+            "loc-4",
+            "loc-10",
+            "loc-18",
+            "loc-14"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-19"
+          ],
+          "query_sha256": "5f33b548f40c00b69b7219acc09660e31ce151678e56ba5d4b19cbb34b64edb3",
+          "ranked": [
+            "pref-11",
+            "pref-8",
+            "loc-19",
+            "pref-4",
+            "pref-19"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.2
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-13"
+          ],
+          "query_sha256": "fbb9bdcb1b1fc002cb129b7c7df5905722ede73129f2eea5b1d0a796d7562636",
+          "ranked": [
+            "pref-13",
+            "pref-11",
+            "loc-13",
+            "pref-8",
+            "pref-4"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-2"
+          ],
+          "query_sha256": "647cdcebd009a190eeb5f634a80a29de267e8a1591619ab636727139fdb9a664",
+          "ranked": [
+            "loc-2",
+            "loc-7",
+            "loc-8",
+            "loc-4",
+            "loc-12"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-9"
+          ],
+          "query_sha256": "9b0956e0be4d19e93f16e6f048e4f9b706c49e21df81f7fd5caa3523edf585ac",
+          "ranked": [
+            "pref-8",
+            "pref-4",
+            "pref-2",
+            "pref-11",
+            "pref-9"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.2
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-20"
+          ],
+          "query_sha256": "a5437123438abe3e61482529bc689ed94483f2b9b7f5b20405012ed03e156643",
+          "ranked": [
+            "loc-20",
+            "loc-23",
+            "loc-10",
+            "loc-21",
+            "loc-22"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-18"
+          ],
+          "query_sha256": "92058e1f9e2b1975711ef8959bc21afaaf67e97d348d77a786739e710de293db",
+          "ranked": [
+            "loc-18",
+            "loc-8",
+            "loc-15",
+            "loc-10",
+            "loc-14"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-14"
+          ],
+          "query_sha256": "a8cb26f23cdf0baa7cc537e0e9671abbbf0e52a49d14e09ae51319ca1f0e3602",
+          "ranked": [
+            "loc-14",
+            "loc-4",
+            "loc-15",
+            "loc-10",
+            "loc-16"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-1"
+          ],
+          "query_sha256": "4018733be28ca4697c3a97d72d211a5e61dbc9fc1d05a0af4b21967bb125c65a",
+          "ranked": [
+            "loc-1",
+            "loc-15",
+            "loc-14",
+            "loc-18",
+            "loc-4"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-3"
+          ],
+          "query_sha256": "fe432a2136991b1c1698504500ae88b19fcbf5885907552d0bacd0d52ec7558d",
+          "ranked": [
+            "pref-4",
+            "pref-8",
+            "pref-2",
+            "pref-3",
+            "pref-11"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.25
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-2"
+          ],
+          "query_sha256": "f019eca937ee9a13c31b69730e4f58578de8d908be86c0b94ebfecd10d68c67d",
+          "ranked": [
+            "pref-2",
+            "pref-4",
+            "pref-8",
+            "pref-11",
+            "loc-2"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-10"
+          ],
+          "query_sha256": "d445290ac9fc7deb5044e4f281b8fcba03ef1f3adc478a47c0c37bdb8a1d895b",
+          "ranked": [
+            "pref-11",
+            "pref-8",
+            "pref-4",
+            "pref-10",
+            "pref-2"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.25
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-15"
+          ],
+          "query_sha256": "3f1b57932fe076c2aa799044d3102e6a413b1c6d479785d8da645aba9391dd7a",
+          "ranked": [
+            "pref-15",
+            "pref-11",
+            "pref-8",
+            "loc-15",
+            "pref-4"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-11"
+          ],
+          "query_sha256": "d97bf6218f827223ec0ad74301c4de3491c6610c0086f3433522d0d4ed133ad2",
+          "ranked": [
+            "loc-11",
+            "loc-15",
+            "loc-10",
+            "loc-18",
+            "loc-17"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-5"
+          ],
+          "query_sha256": "adde08f5f570a2bcbe73e7d9826d1a4450f9eba010d2ccb214d3b9d9b31f8d95",
+          "ranked": [
+            "pref-8",
+            "pref-4",
+            "pref-2",
+            "pref-11",
+            "loc-5"
+          ],
+          "hit_at_5": 0.0,
+          "recall_at_5": 0.0,
+          "mrr_at_5": 0.0
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-23"
+          ],
+          "query_sha256": "5175dbbd106798726f17c55db6923cd1912e9bf5d6eb0c8b2adee7a4d6c3e8ce",
+          "ranked": [
+            "pref-23",
+            "pref-11",
+            "pref-2",
+            "loc-23",
+            "pref-4"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-17"
+          ],
+          "query_sha256": "225d7ff9bbcc3cf5388c84da01777e98ebcd6385af6277e4fe7ae1e877eed524",
+          "ranked": [
+            "loc-17",
+            "loc-7",
+            "loc-15",
+            "loc-18",
+            "loc-10"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-6"
+          ],
+          "query_sha256": "d2173dc90de58628e37d743c8999ea1fdd3c930117e1500f8d606d038f0d5cf2",
+          "ranked": [
+            "loc-6",
+            "loc-4",
+            "loc-7",
+            "loc-8",
+            "loc-5"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-8"
+          ],
+          "query_sha256": "42a48b26d9a5ac486ece3dd17806f31c5180cfc7d05b69e5fa7023a64afa5b58",
+          "ranked": [
+            "loc-8",
+            "loc-4",
+            "loc-7",
+            "loc-18",
+            "loc-5"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-8"
+          ],
+          "query_sha256": "351bfc90e0efb28618245cba76b1a2801eae67654d4e1f951c092a0d000f70a7",
+          "ranked": [
+            "pref-8",
+            "pref-4",
+            "pref-2",
+            "pref-11",
+            "loc-8"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "fact",
+          "gold": [
+            "loc-4"
+          ],
+          "query_sha256": "28a4d736fac7962166fd1a1be8e9b948c8270cc96bad805f44a9ff688c4c533c",
+          "ranked": [
+            "loc-4",
+            "loc-14",
+            "loc-7",
+            "loc-8",
+            "loc-6"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-22"
+          ],
+          "query_sha256": "942b2ae524fad3ee3255d450284ab0b6ddb22d917c54f83039363e9357928ea9",
+          "ranked": [
+            "pref-2",
+            "pref-11",
+            "pref-22",
+            "loc-22",
+            "pref-4"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.3333333333333333
+        },
+        {
+          "group": "synthetic",
+          "category": "preference",
+          "gold": [
+            "pref-17"
+          ],
+          "query_sha256": "cc7e7247a53a67c2606790dc3ae8bb63aef7ffcf382d96793727a048146dd2b4",
+          "ranked": [
+            "pref-11",
+            "pref-8",
+            "pref-17",
+            "loc-17",
+            "pref-2"
+          ],
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.3333333333333333
+        }
+      ],
+      "storage_audits": [
+        {
+          "group": "synthetic",
+          "submitted_records": 72,
+          "expected_unique_texts": 72,
+          "stored_unique_texts": 72,
+          "missing_unique_texts": 0,
+          "unexpected_unique_texts": 0
+        }
+      ],
+      "by_category": {
+        "fact": {
+          "queries": 24,
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 1.0
+        },
+        "preference": {
+          "queries": 24,
+          "hit_at_5": 0.9166666666666666,
+          "recall_at_5": 0.9166666666666666,
+          "mrr_at_5": 0.5548611111111111
+        }
+      }
+    }
+  }
+}
