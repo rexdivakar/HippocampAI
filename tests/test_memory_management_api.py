@@ -191,6 +191,15 @@ async def test_get_memories(service):
     # Query user123's memories
     memories = await service.get_memories(user_id="user123")
     assert len(memories) >= 2
+    assert {memory.user_id for memory in memories} == {"user123"}
+
+    # Caller-supplied filters must never override the authenticated owner.
+    conflicting = await service.get_memories(
+        user_id="user123", filters={"user_id": "user456", "type": "fact"}
+    )
+    assert conflicting
+    assert {memory.user_id for memory in conflicting} == {"user123"}
+    assert all(memory.type == MemoryType.FACT for memory in conflicting)
 
     # Query with type filter
     fact_memories = await service.get_memories(

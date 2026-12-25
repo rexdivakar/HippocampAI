@@ -703,9 +703,8 @@ class MemoryManagementService:
         memories = []
 
         # Build filter
-        query_filter = {"user_id": user_id}
-        if filters:
-            query_filter.update(filters)
+        query_filter = dict(filters or {})
+        query_filter["user_id"] = user_id
         if memory_type:
             query_filter["type"] = memory_type
 
@@ -720,6 +719,8 @@ class MemoryManagementService:
                 for result in results:
                     payload = result["payload"]
                     memory = Memory(**payload)
+                    if memory.user_id != user_id:
+                        continue
 
                     # Apply advanced filters
                     if tags and not any(tag in memory.tags for tag in tags):

@@ -1,0 +1,79 @@
+name: Core stack validation
+on:
+  pull_request:
+    paths:
+      - 'compose.core.yml'
+      - 'Dockerfile'
+      - 'src/hippocampai/**'
+      - 'pyproject.toml'
+      - '.github/workflows/core-compose.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'compose.core.yml'
+      - 'Dockerfile'
+      - 'src/hippocampai/**'
+      - 'pyproject.toml'
+      - '.github/workflows/core-compose.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CORE_API_PORT: "18000"
+      CORE_QDRANT_KEY: ci-local-only-not-a-secret
+      CORE_POSTGRES_PASSWORD: ci-disposable-postgres-not-a-secret
+      LLM_PROVIDER: none
+      ALLOW_CLOUD: "false"
+      COMPOSE_PROJECT_NAME: hippocampai-core-ci
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Validate core service configuration
+        run: docker compose -f compose.core.yml config --quiet
+      - name: Build and start disposable core
+        run: docker compose -f compose.core.yml up --build --wait --wait-timeout 900
+      - name: Verify real HTTP writes, recall, and isolation
+        run: |
+          python3 - <<'PY'
+          import json
+          import urllib.request
+
+          def call(path, payload):
+              request = urllib.request.Request(
+                  "http://127.0.0.1:18000" + path,
+                  data=json.dumps(payload).encode(),
+                  headers={"Content-Type": "application/json"},
+              )
+              with urllib.request.urlopen(request, timeout=600) as response:
+                  return json.load(response)
+
+          texts = {"tenant-a": "The violet telescope is in Raleigh.",
+                   "tenant-b": "The violet telescope is in Lisbon."}
+          for tenant, text in texts.items():
+              memory = call("/v1/memories:remember", {
+                  "text": text, "user_id": tenant, "type": "fact", "session_id": "shared"
+              })
+              assert memory["user_id"] == tenant
+          for tenant in ("tenant-a", "tenant-b", "tenant-a"):
+              result = call("/v1/memories:recall", {
+                  "query": "Where is the violet telescope?", "user_id": tenant,
+                  "session_id": "shared", "k": 5
+              })
+              assert result, tenant
+              assert all(row["memory"]["user_id"] == tenant for row in result), tenant
+              assert texts[tenant] in {row["memory"]["text"] for row in result}
+          print("PASS: local HTTP remember, recall and tenant filter smoke test")
+          PY
+      - name: Diagnostics
+        if: failure()
+        run: |
+          docker compose -f compose.core.yml ps
+          docker compose -f compose.core.yml logs --tail 100
+      - name: Remove disposable CI volumes
+        if: always()
+        run: docker compose -f compose.core.yml down --volumes --remove-orphans
