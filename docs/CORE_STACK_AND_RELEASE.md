@@ -1,10 +1,15 @@
 # Core stack and release gates
 
-The memory engine remains Python-first. PostgreSQL handles account and relational
-metadata, Qdrant retains searchable memories, and Redis is a cache and coordination
-service. PostgreSQL is not yet the authoritative memory store. Do not introduce
-another vector or graph database just for a benchmark. A future ontology layer
-should be a separate extension with stable entity and relationship identifiers.
+The memory engine remains Python-first. Qdrant remains authoritative for
+searchable memories and vectors. SQLite is the default standalone metadata
+backend for accounts, audit, tenant data and durable maintenance jobs; PostgreSQL
+is the optional distributed metadata backend and Redis is an optional cache /
+coordination / broker service. PostgreSQL is not the authoritative memory store.
+Do not introduce another vector or graph database just for a benchmark. A future
+ontology layer should be a separate extension with stable entity and relationship
+identifiers. See `docs/PHASE4_DEPLOYMENT_PACKAGING.md` for the
+`embedded`/`standalone`/`distributed` profiles and `docs/GAP_REGISTER.md` for
+remaining production gaps.
 
 ## Target architecture
 

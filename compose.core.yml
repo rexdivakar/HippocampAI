@@ -10,6 +10,12 @@ services:
     ports:
       - "127.0.0.1:${CORE_API_PORT:-18000}:8000"
     environment:
+      DEPLOYMENT_PROFILE: distributed
+      DB_TYPE: postgres
+      CACHE_BACKEND: redis
+      JOBS_BACKEND: sqlite
+      JOBS_SQLITE_PATH: /app/data/hippocampai_jobs.db
+      SQLITE_PATH: /app/data/hippocampai_auth.db
       QDRANT_URL: http://qdrant:6333
       QDRANT_API_KEY: ${CORE_QDRANT_KEY:?set CORE_QDRANT_KEY}
       REDIS_URL: redis://redis:6379/0

@@ -64,6 +64,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # Startup
     config = get_config()
+    from hippocampai.deployment import validate_deployment_profile
+
+    profile_report = validate_deployment_profile(config, api_server=True)
+    if not profile_report.valid:
+        raise RuntimeError(
+            "Invalid deployment profile configuration: " + "; ".join(profile_report.errors)
+        )
+    for warning in profile_report.warnings:
+        logger.warning("Deployment profile warning: %s", warning)
+    app.state.deployment_profile = profile_report.resolved
+    logger.info(
+        "Deployment profile resolved: requested=%s resolved=%s",
+        profile_report.requested,
+        profile_report.resolved,
+    )
     logger.info("Initializing HippocampAI services...")
 
     # Initialize components

@@ -84,6 +84,13 @@ pip install "hippocampai[openai]"     # OpenAI support
 pip install "hippocampai[anthropic]"  # Anthropic Claude
 pip install "hippocampai[groq]"       # Groq support
 
+# Lightweight optional extras
+pip install "hippocampai[parquet]"    # Parquet export/import
+pip install "hippocampai[postgres]"   # PostgreSQL sync tooling
+pip install "hippocampai[rq]"         # RQ task backend
+pip install "hippocampai[prospective]" # Custom cron recurrence
+pip install "hippocampai[mcp]"        # Local MCP server
+
 # Everything (development, all features)
 pip install "hippocampai[all,dev]"
 ```
@@ -270,6 +277,7 @@ All variables are read from `.env` (or shell environment). Complete list is in `
 |----------|---------|-------------|
 | `QDRANT_URL` | `http://localhost:6333` | Qdrant endpoint. Use `http://qdrant:6333` inside Docker compose, or a Qdrant Cloud cluster URL. |
 | `QDRANT_API_KEY` | unset | Qdrant Cloud API key. Leave unset for unauthenticated local Qdrant. |
+| `DEPLOYMENT_PROFILE` | `auto` | `auto`, `embedded` (library only), `standalone` (SQLite/local cache/SQLite jobs), or `distributed` (PostgreSQL + Redis; single worker for SQLite jobs or Celery/RQ for scale) |
 | `REDIS_URL` | `redis://localhost:6379` | Redis for caching and Celery broker (optional in local mode) |
 | `CACHE_BACKEND` | `auto` | `auto` (Redis with process-local fallback), `redis` (require Redis), or `local` |
 | `DB_TYPE` | `sqlite` | Auth/tenant/audit metadata backend: `sqlite` (standalone) or `postgres` (hosted) |

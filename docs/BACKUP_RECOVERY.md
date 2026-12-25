@@ -17,6 +17,39 @@ Complete guide for backing up and recovering HippocampAI data in production envi
 
 ---
 
+## Metadata database backup and restore (SQLite)
+
+Use the supported metadata CLI for auth/session/audit/jobs SQLite files. Take a
+backup before schema migrations or destructive rollback; never run rollback
+without a verified backup.
+
+```bash
+# Validate deployment profile and inspect metadata schema version
+python -m hippocampai.deployment --json profile
+python -m hippocampai.deployment --json status
+python -m hippocampai.deployment --json migrate --dry-run
+python -m hippocampai.deployment --json migrate
+
+# Consistent online SQLite backup (auth.db + jobs.db + SHA-256 manifest)
+python -m hippocampai.deployment --json backup --output /backups/hippocampai-metadata-20261225
+
+# Restore only after verification; overwrite requires explicit --force
+python -m hippocampai.deployment --json restore /backups/hippocampai-metadata-20261225 --force
+
+# Destructive rollback is gated and should only target disposable/backed-up DBs
+python -m hippocampai.deployment --json rollback --allow-destructive
+```
+
+The backup writes `manifest.json` with file kinds, sizes, SHA-256 hashes and
+schema versions, verifies SQLite integrity, refuses non-empty output directories,
+and creates timestamped `.pre-restore-*` copies when `--force` overwrites an
+existing DB. Restore refuses stale/corrupt checksums, unsafe manifest filenames,
+and WAL/SHM stale state. PostgreSQL metadata backups use `pg_dump`/WAL archiving;
+Qdrant memory records still require Qdrant snapshots/backup tooling. Delete
+cached/local Redis data only as disposable cache state. See
+[`PHASE4_DEPLOYMENT_PACKAGING.md`](PHASE4_DEPLOYMENT_PACKAGING.md) for profile
+and migration details.
+
 ## Overview
 
 ### Backup Objectives
