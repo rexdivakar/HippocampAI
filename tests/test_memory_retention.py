@@ -24,7 +24,7 @@ def test_exact_duplicate_returns_existing_id():
         {"id": original.id, "score": 1.0, "payload": original.model_dump(mode="json")}
     ]
     embedder = MagicMock()
-    dedup = MemoryDeduplicator(qdrant, embedder, MagicMock(), threshold=0.88)
+    dedup = MemoryDeduplicator(qdrant, embedder, MagicMock(), similarity_threshold=0.88)
     assert dedup.check_duplicate(incoming, "owner") == ("skip", [original.id])
 
 
@@ -56,7 +56,7 @@ def test_high_similarity_is_not_identity(changes):
     qdrant.search.return_value = [
         {"id": original.id, "score": 0.999, "payload": original.model_dump(mode="json")}
     ]
-    dedup = MemoryDeduplicator(qdrant, MagicMock(), MagicMock(), threshold=0.88)
+    dedup = MemoryDeduplicator(qdrant, MagicMock(), MagicMock(), similarity_threshold=0.88)
     assert dedup.check_duplicate(incoming, incoming.user_id) == ("store", [])
 
 
@@ -78,7 +78,7 @@ def test_new_expiry_does_not_get_silently_discarded():
 
 def test_mismatched_owner_is_rejected_before_search():
     qdrant = MagicMock()
-    dedup = MemoryDeduplicator(qdrant, MagicMock(), MagicMock(), threshold=0.88)
+    dedup = MemoryDeduplicator(qdrant, MagicMock(), MagicMock(), similarity_threshold=0.88)
     with pytest.raises(ValueError, match="owner"):
         dedup.check_duplicate(memory(), "different-owner")
     qdrant.search.assert_not_called()
