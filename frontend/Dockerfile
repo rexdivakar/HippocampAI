@@ -1,20 +1,23 @@
 # Simple Dockerfile using Vite dev server with proxy support
 
-FROM node:20-alpine
+FROM node:22-alpine
 
 WORKDIR /app
 
 # Set environment variable for API URL (Docker backend service name)
 ENV VITE_API_URL=http://hippocampai:8000
 
-# Copy package files
+# Copy package files (including package-lock.json for reproducible installs)
 COPY package*.json ./
 
-# Install dependencies
-RUN npm install
+# Install dependencies from the lockfile
+RUN npm ci
 
 # Copy source code
 COPY . .
+
+# Validate the production bundle and TypeScript before packaging.
+RUN npm run build
 
 # Expose port 81
 EXPOSE 81

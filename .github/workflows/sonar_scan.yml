@@ -1,24 +1,80 @@
 name: SonarQube Scan
-
 on:
-  push:
-    branches: ['*']
-
-
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: sonar-main
+  cancel-in-progress: false
 jobs:
   build:
     name: Build and analyze
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_branch == 'main' &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ubuntu-latest
-
+    timeout-minutes: 20
     steps:
-      - name: Checkout
-        # actions/checkout@v6
+      - name: Select trusted CI run for exact main commit
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          sha="$GITHUB_SHA"
+          run_id=""
+          if [ "$EVENT_NAME" = workflow_run ]; then
+            sha="$RUN_SHA"
+            run_id="$RUN_ID"
+          else
+            run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&head_sha=$sha&status=success&per_page=50" \
+              --jq '.workflow_runs | map(select(.event == "push" or .event == "workflow_dispatch")) | .[0].id // empty')
+          fi
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$sha" != "$latest" ]; then
+            echo "::notice::Superseded main commit; skipping stale analysis."
+            echo "scan=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$run_id" ]; then
+            echo "::error::Run CI successfully on this main commit first."
+            exit 1
+          fi
+          {
+            echo "scan=true"
+            echo "sha=$sha"
+            echo "run_id=$run_id"
+          } >> "$GITHUB_OUTPUT"
+      - name: Checkout trusted main commit
+        if: steps.select.outputs.scan == 'true'
         uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
         with:
-          # Shallow clones should be disabled for better analysis
+          ref: ${{ steps.select.outputs.sha }}
           fetch-depth: 0
-
+          persist-credentials: false
+      - name: Download coverage from exact CI run
+        if: steps.select.outputs.scan == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: python-coverage
+          path: .
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.select.outputs.run_id }}
+      - name: Verify coverage report exists
+        if: steps.select.outputs.scan == 'true'
+        run: test -s coverage.xml
       - name: Connect to Tailscale
+        if: steps.select.outputs.scan == 'true'
         # tailscale/github-action@v4.1.0
         uses: tailscale/github-action@a392da0a182bba0e9613b6243ebd69529b1878aa
         with:
@@ -27,8 +83,14 @@ jobs:
           tags: tag:ci
 
       - name: SonarQube Scan
+        if: steps.select.outputs.scan == 'true'
         # SonarSource/sonarqube-scan-action@v6
         uses: SonarSource/sonarqube-scan-action@fd88b7d7ccbaefd23d8f36f73b59db7a3d246602
+        with:
+          args: >
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300
+            -Dsonar.python.coverage.reportPaths=coverage.xml
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}

@@ -1,33 +1,64 @@
 name: CI
-
 on:
   push:
-    branches: ["*"]
-
+    branches: [main]
   pull_request:
-    branches: ["main"]
-
-  schedule:
-    # Weekly safety sweep.
-    # GitHub cron uses UTC.
-    - cron: "0 5 * * 0"
-
+    branches: [main]
   workflow_dispatch:
-
-env:
-  PYTHONUNBUFFERED: "1"
-  FORCE_COLOR: "1"
-
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  frontend-build:
+    name: Frontend Docker build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Build production frontend image
+        run: docker build --file frontend/Dockerfile --tag hippocampai-frontend:ci frontend
+      - name: Audit installed frontend dependencies
+        run: docker run --rm hippocampai-frontend:ci npm audit --audit-level=high
+
+  lint:
+    name: Lint and type checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install lint tools
+        run: python -m pip install -e '.[dev,saas]' ruff mypy
+      - name: Ruff lint
+        run: ruff check . --output-format=github
+      - name: Ruff format (warn only)
+        run: |
+          ruff format . --check || echo "::warning::Some files need formatting"
+      - name: Mypy (initial baseline)
+        continue-on-error: true
+        run: python -m mypy src --ignore-missing-imports
   test:
     name: Test and Lint (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
-
     services:
       redis:
         image: redis:7.2-alpine
@@ -38,204 +69,157 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-
+      qdrant:
+        image: qdrant/qdrant:v1.20.4
+        env:
+          QDRANT__SERVICE__API_KEY: ci-local-only-not-a-secret
+        ports:
+          - 6333:6333
+          - 6334:6334
     env:
-      QDRANT_URL: ${{ secrets.QDRANT_URL }}
-      QDRANT_API_KEY: ${{ secrets.QDRANT_API_KEY }}
-
-      # Every collection created by this matrix job MUST start with this.
-      #
-      # Examples:
-      # ci-123456-3.10_test_facts_abc123
-      # ci-123456-3.11_test_prefs_def456
-      #
-      # This prevents concurrent matrix jobs from touching each other's data.
-      QDRANT_TEST_NAMESPACE: ci-${{ github.run_id }}-${{ matrix.python-version }}
-
+      QDRANT_URL: http://127.0.0.1:6333
+      QDRANT_API_KEY: ci-local-only-not-a-secret
+      QDRANT_TEST_NAMESPACE: ci-${{ github.run_id }}-${{ github.run_attempt }}
+      REDIS_URL: redis://127.0.0.1:6379
+      AUTH_ENABLED: "false"
+      USER_AUTH_ENABLED: "false"
+      PYTHONUNBUFFERED: "1"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
-
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 1
+          persist-credentials: false
       - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Verify Qdrant Cloud connectivity
+          python-version: "${{ matrix.python-version }}"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Wait for local Qdrant
         run: |
-          if [ -z "$QDRANT_URL" ] || [ -z "$QDRANT_API_KEY" ]; then
-            echo "::error ::QDRANT_URL or QDRANT_API_KEY secret is not set."
-            exit 1
-          fi
-
-          if ! curl -fsS --max-time 10 \
-              -H "api-key: $QDRANT_API_KEY" \
-              "$QDRANT_URL/collections" > /dev/null; then
-            echo "::error ::Could not reach Qdrant Cloud."
-            exit 1
-          fi
-
-          echo "Qdrant Cloud is reachable."
-
-      - name: Cache Python dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cache/pip
-            ${{ env.pythonLocation }}
-          key: ${{ runner.os }}-python-${{ matrix.python-version }}-${{ hashFiles('**/pyproject.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-python-${{ matrix.python-version }}-
-
-      - name: Install dependencies
+          for attempt in $(seq 1 60); do
+            echo "Qdrant readiness check: $attempt/60"
+            if curl -fsS --max-time 2 -H "api-key: $QDRANT_API_KEY" "$QDRANT_URL/collections" >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Local Qdrant did not become ready"
+          exit 1
+      - name: Install project and test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e '.[dev,saas]'
-
-      - name: Ruff lint
-        run: |
-          pip install ruff
-          ruff check . --output-format=github
-
-      - name: Ruff format (warn only)
-        run: |
-          if ! ruff format . --check; then
-            echo "::warning ::Some files would be reformatted by Ruff"
-          fi
-
-      - name: Bandit Security Scan
-        run: |
-          pip install bandit
-          if ! bandit -r src -lll; then
-            echo "::warning ::Bandit found potential security issues (review above)"
-          fi
-
+          python -m pip install -e '.[dev,saas]' pytest-cov "qdrant-client==1.20.1; python_version < '3.11'" "qdrant-client==1.21.0; python_version >= '3.11'"
       - name: Run unit tests
         run: |
-          pytest tests/ -m "not integration" -x --timeout=60 -q
-        env:
-          REDIS_URL: redis://localhost:6379
-          AUTH_ENABLED: "false"
-          USER_AUTH_ENABLED: "false"
-
-      # First layer of protection:
-      # Clean everything belonging to THIS matrix job.
-      - name: Clean up this job's Qdrant collections
-        if: always()
-        run: |
-          python scripts/cleanup_qdrant_test_collections.py
-
-      # Make leaked collections obvious in the Actions log.
-      - name: Verify this job's Qdrant collections were deleted
-        if: always()
-        run: |
-          python scripts/cleanup_qdrant_test_collections.py --verify
-
-
-  # ---------------------------------------------------------------------------
-  # SECOND CLEANUP LAYER
-  #
-  # Runs after every Python matrix job has finished.
-  #
-  # This catches collections that may have survived fixture teardown or the
-  # individual job cleanup.
-  # ---------------------------------------------------------------------------
-
-  qdrant-cleanup:
-    name: Final Qdrant Cleanup
+          if [ "${{ matrix.python-version }}" = "3.11" ]; then
+            pytest tests/ -m "not integration and not benchmark" -x --timeout=60 -q --cov=src --cov-report=xml:coverage.xml
+          else
+            pytest tests/ -m "not integration and not benchmark" -x --timeout=60 -q
+          fi
+      - name: Upload python-coverage
+        if: matrix.python-version == '3.11'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: python-coverage
+          path: coverage.xml
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: true
+  integration:
+    name: Integration tests
     runs-on: ubuntu-latest
-
-    needs: [test]
-
-    # Run even when tests fail.
-    if: always()
-
+    timeout-minutes: 35
+    services:
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      qdrant:
+        image: qdrant/qdrant:v1.20.4
+        env:
+          QDRANT__SERVICE__API_KEY: ci-local-only-not-a-secret
+        ports:
+          - 6333:6333
+          - 6334:6334
     env:
-      QDRANT_URL: ${{ secrets.QDRANT_URL }}
-      QDRANT_API_KEY: ${{ secrets.QDRANT_API_KEY }}
-
-      # Delete collections belonging to ANY Python version from this run.
-      QDRANT_RUN_PREFIX: ci-${{ github.run_id }}-
-
+      QDRANT_URL: http://127.0.0.1:6333
+      QDRANT_API_KEY: ci-local-only-not-a-secret
+      QDRANT_TEST_NAMESPACE: ci-${{ github.run_id }}-${{ github.run_attempt }}
+      REDIS_URL: redis://127.0.0.1:6379
+      AUTH_ENABLED: "false"
+      USER_AUTH_ENABLED: "false"
+      PYTHONUNBUFFERED: "1"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
-
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 1
+          persist-credentials: false
       - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.11"
-
-      - name: Install Qdrant client
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Wait for local Qdrant
+        run: |
+          for attempt in $(seq 1 60); do
+            echo "Qdrant readiness check: $attempt/60"
+            if curl -fsS --max-time 2 -H "api-key: $QDRANT_API_KEY" "$QDRANT_URL/collections" >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Local Qdrant did not become ready"
+          exit 1
+      - name: Install project and test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install qdrant-client
-
-      - name: Delete remaining collections from this workflow run
+          python -m pip install -e '.[dev,saas]' pytest-cov "qdrant-client==1.20.1; python_version < '3.11'" "qdrant-client==1.21.0; python_version >= '3.11'"
+      - name: Run integration-marked tests
         run: |
-          python scripts/cleanup_qdrant_test_collections.py --run
-
-      - name: Verify workflow collections were deleted
-        run: |
-          python scripts/cleanup_qdrant_test_collections.py --run --verify
-
-      # On the scheduled Sunday workflow perform an additional garbage
-      # collection pass for legacy test collections left behind by old,
-      # cancelled, or crashed workflow runs.
-      #
-      # This intentionally only runs on schedule, NOT on every PR/push.
-      - name: Remove stale legacy test collections
-        if: github.event_name == 'schedule'
-        run: |
-          python scripts/cleanup_qdrant_test_collections.py --all-stale
-
-      - name: Show remaining CI/test collections
-        if: always()
-        run: |
-          python scripts/cleanup_qdrant_test_collections.py --list
-
-
+          pytest tests/ -m integration --timeout=120 -q --tb=short
   build:
     name: Build Package
     runs-on: ubuntu-latest
-
-    needs:
-      - test
-      - qdrant-cleanup
-
-    # Build only when tests actually succeeded.
-    if: needs.test.result == 'success'
-
+    timeout-minutes: 20
+    needs: [lint, test, integration]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
-
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 1
+          persist-credentials: false
       - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.11"
-
-      - name: Cache Python dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-build-${{ hashFiles('**/pyproject.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-build-
-
-      - name: Install dependencies
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Build and validate distributions
         run: |
-          python -m pip install --upgrade pip
-          pip install -e '.[dev,api]'
-
-      - name: Install build tools
-        run: |
-          pip install build twine
-
-      - name: Build package
-        run: |
+          python -m pip install --upgrade pip build twine
           python -m build
-
-      - name: Validate build with Twine
+          python -m twine check dist/*
+      - name: Smoke-test installed wheel
         run: |
-          twine check dist/*
+          python -m venv "$RUNNER_TEMP/wheel-test"
+          "$RUNNER_TEMP/wheel-test/bin/python" -m pip install dist/*.whl
+          "$RUNNER_TEMP/wheel-test/bin/python" -m pip check
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/wheel-test/bin/python" -c 'from importlib.metadata import version; print(version("hippocampai")); import hippocampai'
+      - name: Upload python-package-distributions
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: python-package-distributions
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: true

@@ -8,12 +8,19 @@ from typing import Any, Optional
 import socketio
 import uvicorn
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel
 
 from hippocampai.api.deps import get_memory_client
+from hippocampai.api.tenant_scope import (
+    owned_memory_ids,
+    require_batch_create_users,
+    require_memory_owner,
+    require_read_user,
+    require_write_user,
+)
 from hippocampai.api.websocket import sio
 from hippocampai.client import MemoryClient
 from hippocampai.config import get_config
@@ -296,6 +303,30 @@ except Exception:
     pass
 
 
+async def _require_owned_read(
+    request: Request, client: MemoryClient = Depends(get_memory_client)
+) -> None:
+    from starlette.concurrency import run_in_threadpool
+
+    actor, ids = await owned_memory_ids(request, write=False)
+    if actor is not None:
+        for memory_id in ids:
+            memory = await run_in_threadpool(client.get_memory, memory_id, raise_on_error=True)
+            require_memory_owner(actor, memory)
+
+
+async def _require_owned_write(
+    request: Request, client: MemoryClient = Depends(get_memory_client)
+) -> None:
+    from starlette.concurrency import run_in_threadpool
+
+    actor, ids = await owned_memory_ids(request, write=True)
+    if actor is not None:
+        for memory_id in ids:
+            memory = await run_in_threadpool(client.get_memory, memory_id, raise_on_error=True)
+            require_memory_owner(actor, memory)
+
+
 # Routes
 @app.get("/healthz")
 @app.get("/health")
@@ -312,7 +343,11 @@ def prometheus_metrics() -> Response:
     return Response(content=_get_metrics(), media_type="text/plain")
 
 
-@app.post("/v1/memories:remember", response_model=Memory)
+@app.post(
+    "/v1/memories:remember",
+    response_model=Memory,
+    dependencies=[Depends(require_write_user)],
+)
 def remember(request: RememberRequest, client: MemoryClient = Depends(get_memory_client)) -> Memory:
     """
     Store a memory with automatic type detection.
@@ -354,7 +389,11 @@ def remember(request: RememberRequest, client: MemoryClient = Depends(get_memory
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/v1/memories:recall", response_model=list[RetrievalResult])
+@app.post(
+    "/v1/memories:recall",
+    response_model=list[RetrievalResult],
+    dependencies=[Depends(require_read_user)],
+)
 def recall(
     request: RecallRequest, client: MemoryClient = Depends(get_memory_client)
 ) -> list[RetrievalResult]:
@@ -373,7 +412,11 @@ def recall(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/v1/memories:extract", response_model=list[Memory])
+@app.post(
+    "/v1/memories:extract",
+    response_model=list[Memory],
+    dependencies=[Depends(require_write_user)],
+)
 def extract(
     request: ExtractRequest, client: MemoryClient = Depends(get_memory_client)
 ) -> list[Memory]:
@@ -390,7 +433,11 @@ def extract(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.patch("/v1/memories:update", response_model=Memory)
+@app.patch(
+    "/v1/memories:update",
+    response_model=Memory,
+    dependencies=[Depends(_require_owned_write)],
+)
 def update_memory(
     request: UpdateMemoryRequest, client: MemoryClient = Depends(get_memory_client)
 ) -> Memory:
@@ -414,7 +461,7 @@ def update_memory(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.delete("/v1/memories:delete")
+@app.delete("/v1/memories:delete", dependencies=[Depends(_require_owned_write)])
 def delete_memory(
     request: DeleteMemoryRequest, client: MemoryClient = Depends(get_memory_client)
 ) -> dict[str, Any]:
@@ -434,7 +481,11 @@ def delete_memory(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.get("/v1/memories/{memory_id}", response_model=Memory)
+@app.get(
+    "/v1/memories/{memory_id}",
+    response_model=Memory,
+    dependencies=[Depends(_require_owned_read)],
+)
 def get_memory_by_id(
     memory_id: str, client: MemoryClient = Depends(get_memory_client)
 ) -> Memory:
@@ -451,7 +502,11 @@ def get_memory_by_id(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/v1/memories:get", response_model=list[Memory])
+@app.post(
+    "/v1/memories:get",
+    response_model=list[Memory],
+    dependencies=[Depends(require_read_user)],
+)
 def get_memories(
     request: GetMemoriesRequest, client: MemoryClient = Depends(get_memory_client)
 ) -> list[Memory]:
@@ -468,7 +523,7 @@ def get_memories(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/v1/memories:expire")
+@app.post("/v1/memories:expire", dependencies=[Depends(require_write_user)])
 def expire_memories(
     request: ExpireMemoriesRequest, client: MemoryClient = Depends(get_memory_client)
 ) -> dict[str, Any]:
@@ -508,7 +563,11 @@ def classify_memory(request: ClassifyMemoryRequest) -> ClassifyMemoryResponse:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/v1/memories/batch", response_model=list[Memory])
+@app.post(
+    "/v1/memories/batch",
+    response_model=list[Memory],
+    dependencies=[Depends(require_batch_create_users)],
+)
 def batch_remember(
     request: BatchRememberRequest, client: MemoryClient = Depends(get_memory_client)
 ) -> list[Memory]:
@@ -536,7 +595,11 @@ def batch_remember(
     return results
 
 
-@app.post("/v1/memories/batch/get", response_model=list[Memory])
+@app.post(
+    "/v1/memories/batch/get",
+    response_model=list[Memory],
+    dependencies=[Depends(_require_owned_read)],
+)
 def batch_get_memories(
     request: BatchGetRequest, client: MemoryClient = Depends(get_memory_client)
 ) -> list[Memory]:
@@ -549,7 +612,7 @@ def batch_get_memories(
     return results
 
 
-@app.post("/v1/memories/batch/delete")
+@app.post("/v1/memories/batch/delete", dependencies=[Depends(_require_owned_write)])
 def batch_delete_memories(
     request: BatchDeleteRequest, client: MemoryClient = Depends(get_memory_client)
 ) -> dict[str, Any]:
@@ -566,7 +629,7 @@ def batch_delete_memories(
     return {"success": True, "deleted": len(deleted), "failed": len(failed)}
 
 
-@app.post("/v1/memories/deduplicate")
+@app.post("/v1/memories/deduplicate", dependencies=[Depends(require_write_user)])
 def deduplicate_memories(
     request: DeduplicateRequest, client: MemoryClient = Depends(get_memory_client)
 ) -> dict[str, Any]:

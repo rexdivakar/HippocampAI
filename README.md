@@ -112,6 +112,47 @@ print(f"Found: {results[0].memory.text}")
 
 ---
 
+
+<!-- BENCHMARK_RESULTS_START -->
+
+## Performance Benchmarks
+
+Automatically updated after successful benchmarks on the main branch.
+
+[![Latest HippocampAI performance benchmarks][benchmark-image]][benchmark-report]
+
+[View detailed results][benchmark-report] |
+[Download JSON metrics][benchmark-json] |
+[Benchmark source code](bench/ci_benchmarks.py)
+
+Measurements use isolated GitHub Actions containers with local Qdrant
+and Redis, without external LLM processing. These are synthetic
+performance measurements, not production capacity guarantees.
+
+[benchmark-image]: https://raw.githubusercontent.com/rexdivakar/HippocampAI/benchmark-results/benchmark.svg
+[benchmark-report]: https://github.com/rexdivakar/HippocampAI/tree/benchmark-results
+[benchmark-json]: https://raw.githubusercontent.com/rexdivakar/HippocampAI/benchmark-results/benchmark.json
+
+<!-- BENCHMARK_RESULTS_END -->
+
+<!-- MEMORY_COMPARISON_START -->
+## Memory framework comparison
+
+[![Measured retrieval quality and latency](https://raw.githubusercontent.com/rexdivakar/HippocampAI/comparison-results/comparison.svg)](https://github.com/rexdivakar/HippocampAI/tree/comparison-results)
+
+[Full metrics and methodology](https://github.com/rexdivakar/HippocampAI/tree/comparison-results) · [Raw JSON](https://github.com/rexdivakar/HippocampAI/blob/comparison-results/comparison.json) · [Comparison source](bench/compare_memory.py)
+
+Open-source, no-LLM **evidence retrieval** comparison against Mem0 OSS and LangGraph InMemoryStore, using a synthetic workload and a fixed LongMemEval-S subset. LoCoMo is available separately for non-commercial research (CC BY-NC 4.0) and is not automatically published. Recall@5 and latency are measured on isolated GitHub-hosted runners; this is not an official answer-accuracy leaderboard. LangGraph's baseline is volatile in-memory storage. Graphs appear after the first successful main-branch research run and refresh weekly.
+
+[Performance engineering and methodology](docs/PERFORMANCE.md)
+
+[![Measured category-level evidence recall](https://raw.githubusercontent.com/rexdivakar/HippocampAI/comparison-results/comparison-quality.svg)](https://github.com/rexdivakar/HippocampAI/tree/comparison-results)
+
+[Category-level raw data](https://github.com/rexdivakar/HippocampAI/blob/comparison-results/comparison-quality.json) are refreshed after successful main-branch research runs.
+<!-- MEMORY_COMPARISON_END -->
+
+
+
 ## Key Features
 
 | Feature | Description | Learn More |
@@ -142,6 +183,7 @@ print(f"Found: {results[0].memory.text}")
 | **Offline Mode** | Queue operations when backend unavailable | [New Features](docs/NEW_FEATURES.md#offline-mode) |
 | **Tiered Storage** | Hot/warm/cold storage tiers for efficiency | [New Features](docs/NEW_FEATURES.md#tiered-storage) |
 | **Framework Integrations** | LangChain & LlamaIndex adapters | [New Features](docs/NEW_FEATURES.md#framework-integrations) |
+| **MCP Server** | Memory tools for Claude Code, Cursor and other MCP hosts | [MCP Server](docs/MCP_SERVER.md) |
 | **Bi-Temporal Facts** | Track facts with validity periods and time-travel queries | [Bi-Temporal Guide](docs/bi_temporal.md) |
 | **Context Assembly** | Automated context pack generation with token budgeting | [Context Assembly](docs/context_assembly.md) |
 | **Custom Schemas** | Define entity/relationship types without code changes | [Schema Guide](docs/custom_schema.md) |
@@ -624,3 +666,7 @@ client.rate_recall(
 ```
 
 **[Full API Reference](docs/LIBRARY_COMPLETE_REFERENCE.md)** | **[REST API Reference](docs/SAAS_API_COMPLETE_REFERENCE.md)**
+
+### Production compatibility baseline
+
+[Compatibility contract, test requirements and benchmark policy](docs/PRODUCTION_BASELINE.md). Provider claims require dedicated verification; the measured retrieval comparison is published separately.
