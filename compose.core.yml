@@ -81,7 +81,7 @@ services:
         - >-
           bash -ec 'exec 3<>/dev/tcp/127.0.0.1/6333;
           printf "GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3;
-          read -r status <&3; [[ "$status" == *" 200 "* ]]'
+          read -r status <&3; [[ "$$status" == *" 200 "* ]]'
       interval: 5s
       timeout: 5s
       retries: 30
