@@ -15,28 +15,40 @@ interface EditMemoryModalProps {
   }) => Promise<void>;
 }
 
-const memoryTypes: MemoryType[] = ['fact', 'preference', 'goal', 'habit', 'event', 'context', 'summary', 'procedural', 'prospective'];
-
 export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemoryModalProps) {
   const [text, setText] = useState('');
-  const [type, setType] = useState<MemoryType>('fact');
   const [importance, setImportance] = useState(5);
   const [tags, setTags] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const formId = useId();
   const submitting = useRef(false);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
 
   // Initialize form with memory data when modal opens
   useEffect(() => {
     if (memory && isOpen) {
       setText(memory.text);
-      setType(memory.type);
       setImportance(memory.importance);
       setTags(memory.tags?.join(', ') || '');
       setError('');
     }
   }, [memory, isOpen]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!isOpen || !memory || !dialog) return;
+    const previousFocus = document.activeElement;
+    if (!dialog.open) dialog.showModal();
+    textRef.current?.focus();
+    return () => {
+      if (dialog.open) dialog.close();
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    };
+  }, [isOpen, memory]);
 
   if (!isOpen || !memory) return null;
 
@@ -56,7 +68,6 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
     try {
       await onSubmit(memory.id, {
         text: text.trim(),
-        type,
         importance,
         tags: tags.split(',').map(t => t.trim()).filter(Boolean),
       });
@@ -79,8 +90,16 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
   };
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-start justify-center p-4 pt-20 overflow-y-auto">
-      <div role="dialog" aria-modal="true" aria-labelledby={`${formId}-title`} className="bg-white rounded-xl shadow-2xl max-w-2xl w-full my-8 overflow-hidden border border-gray-100">
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={`${formId}-title`}
+      onCancel={(event) => {
+        event.preventDefault();
+        handleClose();
+      }}
+      className="fixed inset-0 m-0 max-h-none max-w-none h-full w-full bg-transparent backdrop:bg-black/60 backdrop:backdrop-blur-sm p-4 pt-20 overflow-y-auto"
+    >
+      <div className="bg-white rounded-xl shadow-2xl max-w-2xl w-full mx-auto my-8 overflow-hidden border border-gray-100">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-5 border-b border-gray-100">
           <div className="flex items-center space-x-3">
@@ -121,6 +140,7 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
               </label>
               <textarea
                 id="edit-text"
+                ref={textRef}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 rows={5}
@@ -134,29 +154,15 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
               </p>
             </div>
 
-            {/* Memory Type */}
+            {/* Type is read-only until the backend supports safe collection relocation. */}
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Memory Type
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {memoryTypes.map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setType(t)}
-                    aria-pressed={type === t}
-                    disabled={loading}
-                    className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${
-                      type === t
-                        ? 'bg-amber-600 text-white'
-                        : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                    }`}
-                  >
-                    {t}
-                  </button>
-                ))}
-              </div>
+              <p className="block text-sm font-medium text-gray-700 mb-2">Memory Type</p>
+              <span className="inline-flex rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700">
+                {memory.type}
+              </span>
+              <p className="mt-2 text-xs text-gray-500">
+                Type cannot be changed after creation.
+              </p>
             </div>
 
             {/* Importance */}
@@ -249,6 +255,6 @@ export function EditMemoryModal({ memory, isOpen, onClose, onSubmit }: EditMemor
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

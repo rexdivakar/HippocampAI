@@ -200,25 +200,13 @@ jobs:
             sleep 2
           done
           exit 1
-      - name: Install backend and common encoder dependencies
-        env:
-          BACKEND: ${{ matrix.backend }}
+      - name: Install exact HippocampAI lock for profiling
         run: |
-          python -m pip install --upgrade pip
-          common=(sentence-transformers==2.7.0 transformers==4.57.6 huggingface-hub==0.36.2 torch==2.16.0)
-          case "$BACKEND" in
-            hippocampai)
-              python -m pip install -e '.[dev,saas]' qdrant-client==1.21.0 "${common[@]}"
-              ;;
-            mem0)
-              python -m pip install mem0ai==2.2.1 qdrant-client==1.21.0 "${common[@]}"
-              ;;
-            langgraph)
-              python -m pip install langgraph-checkpoint==4.4.2 "${common[@]}"
-              ;;
-            *) exit 1 ;;
-          esac
-          python -m pip check
+          python -m pip install uv==0.14.0
+          uv sync --locked --extra dev --extra saas --python 3.11
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: Verify resolved environment
+        run: uv pip check --python .venv/bin/python
       - name: Download pinned model and dataset revisions
         run: |
           mkdir -p "$RUNNER_TEMP/comparison-data"
@@ -322,6 +310,12 @@ jobs:
       - name: Update comparison-results branch
         run: |
           set -euo pipefail
+          # A slow old research run must not replace newer main measurements.
+          current_main=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ "$current_main" != "$GITHUB_SHA" ]; then
+            echo "Main advanced; retain the current published report." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git ls-remote --exit-code --heads origin refs/heads/comparison-results; then
@@ -344,4 +338,9 @@ jobs:
             exit 0
           fi
           git commit -m "Update measured memory comparison"
+          current_main=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ "$current_main" != "$GITHUB_SHA" ]; then
+            echo "Main advanced before publish; report remains in artifacts." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           git push origin HEAD:refs/heads/comparison-results

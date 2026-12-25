@@ -20,7 +20,7 @@ This harness provides retrieval and optional LLM-judged QA metrics. Compare resu
 | Metric | Question it answers |
 |--------|---------------------|
 | **recall@k** | Of the memories that contain the answer, how many appear in the top-k? |
-| **precision@k** | Of the top-k retrieved, how many are actually relevant? |
+| **precision@k** | Hits divided by k; empty slots count as misses. |
 | **MRR** | How high up is the first relevant memory? (1/rank) |
 | **nDCG@k** | Ranking quality, discounting relevant hits that appear lower down. |
 | **QA accuracy** | After answering from the retrieved context, is the answer correct (LLM-judged)? |
@@ -49,7 +49,11 @@ Results are aggregated overall and per question category.
 
 ## Running it
 
-**Use a disposable, non-production vector store.** The harness writes memories using synthetic users and does not automatically remove them. Do not point it at your production Qdrant instance.
+Run these commands from a checkout of this repository with the project and its
+optional evaluation provider dependencies installed. This contributor harness is
+not bundled in the PyPI wheel.
+
+**Use a disposable, non-production vector store.** The harness writes memories using full UUID-based synthetic users and does not automatically remove them. Do not point it at your production Qdrant instance.
 
 ### Synthetic retrieval test (isolated Qdrant, no LLM judge)
 
@@ -87,7 +91,7 @@ python -m bench.eval.run_eval --dataset longmemeval --path ./longmemeval.json \
 | `--no-qa` | off | Skip LLM-judge QA; retrieval metrics only |
 | `--max-samples` | all | Limit number of conversations evaluated |
 | `--max-questions-per-sample` | all | Limit questions per conversation |
-| `--ingest-type` | `fact` | Memory type for ingested messages; an explicit type skips per-message LLM classification (faster, avoids rate limits) |
+| `--ingest-type` | `fact` | Memory type for ingested messages; the CLI disables the ingestion LLM independently of the optional judge |
 | `--output` | — | Path prefix; writes `<prefix>.json` and `<prefix>.md` reports |
 
 ## Datasets
@@ -98,7 +102,7 @@ yourself and pass its path with `--path` (there is no auto-download). The bundle
 
 - **`LocomoDataset`** — reads LOCOMO's `conversation.session_N` turns and `qa` array.
 - **`LongMemEvalDataset`** — reads `haystack_sessions` plus `answer_session_ids` /
-  per-turn `has_answer` flags for evidence.
+  per-turn `has_answer` flags for turn-level evidence. Session-only labels do not supply turn-level gold evidence. The loader preserves session dates and LOCOMO image captions.
 - **`SyntheticDataset`** — a small worked example; a plumbing test, not a benchmark score.
 
 ### Caveat: LOCOMO category encoding
@@ -121,7 +125,9 @@ Pass `category_map={}` to keep the raw integer as the label instead of guessing.
 The Markdown/JSON report contains an **Overall** block and a **By category** breakdown.
 `retrieval_scored_questions` tells you how many questions had usable evidence — if this
 is `0`, your loader isn't linking evidence and the retrieval metrics are meaningless, so
-check the dataset format before trusting scores.
+check the dataset format before trusting scores. Unscored QA or retrieval metrics
+are JSON null (not NaN or zero); QA provider failures are counted as unevaluated.
+Compare QA accuracy only together with the number of scored questions.
 
 ## Programmatic use
 
@@ -131,10 +137,10 @@ from bench.eval.datasets import load_dataset
 from bench.eval.harness import EvalHarness, EvalConfig
 from bench.eval.judge import build_default_judge
 from hippocampai.client import _initialize_llm
-from hippocampai.config import get_config
+from hippocampai.config import Config, get_config
 
 dataset = load_dataset("locomo", "./locomo.json")
-client = MemoryClient()
+client = MemoryClient(config=Config(), llm_provider="none", allow_cloud=False)
 judge = build_default_judge(_initialize_llm(get_config()))
 report = EvalHarness(client, judge=judge).run(dataset, EvalConfig(k=10))
 print(report.to_markdown())
