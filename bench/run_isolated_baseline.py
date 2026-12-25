@@ -5,7 +5,7 @@ without weakening the published CI comparison's localhost-only guard. It is for
 baseline/profiling runs against an explicitly provided Qdrant + Redis instance.
 
 Safety:
-- Requires QDRANT_URL, QDRANT_API_KEY, and REDIS_URL.
+- Reads QDRANT_URL, QDRANT_API_KEY, REDIS_URL (API key may be empty for a local unauthenticated server).
 - Non-loopback services require ``BASELINE_ALLOW_REMOTE=1``.
 - Uses a unique collection namespace and removes only collections created by
   this run (never pre-existing collections).
@@ -20,7 +20,6 @@ import json
 import os
 import platform
 import pstats
-import socket
 import subprocess
 import sys
 import uuid
@@ -126,8 +125,8 @@ def _render_markdown(report: dict[str, Any]) -> str:
         f"- **Profile:** {report['profile']} (seed {report['seed']}, K={report['k']})",
         f"- **Embedding:** {report['embedding']}",
         f"- **Python/platform:** {report['python']} / {report['platform']}",
-        f"- **Qdrant:** {report['qdrant_url']} (version {report['qdrant_version']})",
-        f"- **Redis host/db:** {report['redis_host']} / {report['redis_db']}",
+        f"- **Qdrant:** {report['qdrant_scope']} (version {report['qdrant_version']})",
+        f"- **Redis:** {report['redis_scope']} DB {report['redis_db']}",
         "",
         "## Overall",
         "",
@@ -250,12 +249,13 @@ def main(argv: list[str] | None = None) -> int:
             "embedding_revision": os.getenv("BENCH_MODEL_REV"),
             "python": platform.python_version(),
             "platform": platform.platform(),
-            "hostname": socket.gethostname(),
             "commit": _git("rev-parse", "HEAD"),
             "commit_dirty": bool(_git("status", "--porcelain")),
-            "qdrant_url": qdrant_url,
+            "qdrant_scope": "loopback" if _is_local_host(_host(qdrant_url)) else "non-loopback",
             "qdrant_version": qdrant_version,
-            "redis_host": redis_parsed.hostname,
+            "redis_scope": "loopback"
+            if _is_local_host(redis_parsed.hostname or "")
+            else "non-loopback",
             "redis_db": redis_db,
             "namespace": namespace,
             "isolation_passed": True,
