@@ -1,6 +1,7 @@
 """Tests for prospective memory (remembering to remember)."""
 
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -276,6 +277,121 @@ class TestRecurrence:
 
 
 # ---------- Lifecycle ----------
+
+
+class TestTriggerRecheck:
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    @pytest.mark.parametrize("by_time", [False, True])
+    def test_naive_deadline_and_offset_control(
+        self, manager: ProspectiveMemoryManager, by_time: bool
+    ) -> None:
+        past = self.now - timedelta(hours=1)
+        deadlines = [past.replace(tzinfo=None), past.astimezone(timezone(timedelta(hours=5)))]
+        stale = [
+            manager.create_intent(
+                "u",
+                "old",
+                ProspectiveTriggerType.HYBRID,
+                context_keywords=["report"],
+                trigger_at=self.now,
+                expires_at=deadline,
+            )
+            for deadline in deadlines
+        ]
+        active = manager.create_intent(
+            "u",
+            "new",
+            ProspectiveTriggerType.HYBRID,
+            context_keywords=["report"],
+            trigger_at=self.now.replace(tzinfo=None),
+            recurrence=RecurrencePattern.DAILY,
+            expires_at=datetime(2026, 1, 3),
+        )
+        with patch("hippocampai.prospective.prospective_memory.datetime") as clock:
+            clock.now.return_value = self.now
+            result = (
+                manager.evaluate_time_triggers()
+                if by_time
+                else manager.evaluate_context("u", "report")
+            )
+        assert result == [active]
+        assert all(i.status == ProspectiveStatus.EXPIRED and not i.trigger_count for i in stale)
+        assert active.trigger_at == self.now + timedelta(days=1)
+        assert active.status == ProspectiveStatus.PENDING
+
+    @pytest.mark.parametrize("by_time", [False, True])
+    def test_deadline_passes_before_fire(
+        self, manager: ProspectiveMemoryManager, by_time: bool
+    ) -> None:
+        intent = manager.create_intent(
+            "u",
+            "due",
+            ProspectiveTriggerType.HYBRID,
+            trigger_at=self.now,
+            context_keywords=["report"],
+            expires_at=self.now,
+        )
+        method = "_fire_intent" if by_time else "_matches_context"
+        original = getattr(manager, method)
+        with patch("hippocampai.prospective.prospective_memory.datetime") as clock:
+            clock.now.return_value = self.now
+
+            def advance(*args: Any, **kwargs: Any) -> Any:
+                clock.now.return_value = self.now + timedelta(seconds=1)
+                return original(*args, **kwargs)
+
+            with patch.object(manager, method, side_effect=advance):
+                result = (
+                    manager.evaluate_time_triggers()
+                    if by_time
+                    else manager.evaluate_context("u", "report")
+                )
+        assert result == []
+        assert intent.status == ProspectiveStatus.EXPIRED
+        assert intent.trigger_count == 0
+        assert intent.triggered_at is None
+
+    @pytest.mark.parametrize("action", ["fire", "repeat", "cancel", "expire", "complete"])
+    def test_state_changes_during_matching(
+        self, manager: ProspectiveMemoryManager, action: str
+    ) -> None:
+        intent = manager.create_intent(
+            "u",
+            "due",
+            ProspectiveTriggerType.HYBRID,
+            trigger_at=self.now,
+            recurrence=RecurrencePattern.DAILY if action == "repeat" else RecurrencePattern.NONE,
+            expires_at=self.now if action == "expire" else None,
+        )
+        with patch("hippocampai.prospective.prospective_memory.datetime") as clock:
+            clock.now.return_value = self.now
+
+            def interleave(*args: Any) -> bool:
+                if action == "cancel":
+                    manager.cancel_intent(intent.id, "u")
+                elif action == "complete":
+                    manager.complete_intent(intent.id, "u")
+                elif action == "expire":
+                    clock.now.return_value = self.now + timedelta(seconds=1)
+                    assert manager.expire_stale_intents("u") == 1
+                else:
+                    assert manager.evaluate_time_triggers() == [intent]
+                return True
+
+            with patch.object(manager, "_matches_context", side_effect=interleave):
+                assert manager.evaluate_context("u", "report") == []
+        assert intent.trigger_count == (1 if action in {"fire", "repeat"} else 0)
+        assert (
+            intent.status
+            == {
+                "fire": ProspectiveStatus.TRIGGERED,
+                "repeat": ProspectiveStatus.PENDING,
+                "cancel": ProspectiveStatus.CANCELLED,
+                "expire": ProspectiveStatus.EXPIRED,
+                "complete": ProspectiveStatus.COMPLETED,
+            }[action]
+        )
 
 
 class TestLifecycle:

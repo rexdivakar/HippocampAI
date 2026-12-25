@@ -9,10 +9,11 @@ import math
 import re
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+from threading import RLock
 from typing import Any, Optional
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,14 @@ class ProspectiveIntent(BaseModel):
     trigger_count: int = 0
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("expires_at", "trigger_at", "time_window_start", "time_window_end")
+    @classmethod
+    def _assume_utc(cls, value: Optional[datetime]) -> Optional[datetime]:
+        """Treat timezone-free scheduling inputs as UTC for both API and SDK callers."""
+        if value is not None and value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
+
 
 class ProspectiveMemoryManager:
     """Manages prospective memory intents creation, evaluation, lifecycle.
@@ -108,6 +117,7 @@ class ProspectiveMemoryManager:
         self.max_intents_per_user = max_intents_per_user
         self.eval_interval_seconds = eval_interval_seconds
         self.llm = llm
+        self._lock = RLock()
         # user_id -> list of intents
         self._intents: dict[str, list[ProspectiveIntent]] = {}
 
@@ -162,21 +172,24 @@ class ProspectiveMemoryManager:
             metadata=metadata or {},
         )
 
-        if user_id not in self._intents:
-            self._intents[user_id] = []
+        with self._lock:
+            if user_id not in self._intents:
+                self._intents[user_id] = []
 
-        # Enforce per-user limit
-        if len(self._intents[user_id]) >= self.max_intents_per_user:
-            logger.warning(
-                f"User {user_id} reached max intents ({self.max_intents_per_user}). "
-                "Dropping oldest pending intent."
-            )
-            # Remove oldest pending intent
-            pending = [i for i in self._intents[user_id] if i.status == ProspectiveStatus.PENDING]
-            if pending:
-                self._intents[user_id].remove(pending[0])
+            # Enforce per-user limit
+            if len(self._intents[user_id]) >= self.max_intents_per_user:
+                logger.warning(
+                    f"User {user_id} reached max intents ({self.max_intents_per_user}). "
+                    "Dropping oldest pending intent."
+                )
+                # Remove oldest pending intent
+                pending = [
+                    i for i in self._intents[user_id] if i.status == ProspectiveStatus.PENDING
+                ]
+                if pending:
+                    self._intents[user_id].remove(pending[0])
 
-        self._intents[user_id].append(intent)
+            self._intents[user_id].append(intent)
         logger.info(
             f"Created prospective intent {intent.id} for user {user_id}: "
             f"type={trigger_type.value}, priority={priority}"
@@ -215,28 +228,32 @@ class ProspectiveMemoryManager:
 
     def cancel_intent(self, intent_id: str, user_id: str) -> Optional[ProspectiveIntent]:
         """Cancel a pending intent."""
-        intent = self.get_intent(intent_id)
-        if intent is None or intent.user_id != user_id:
-            return None
-        if intent.status != ProspectiveStatus.PENDING:
-            logger.warning(f"Cannot cancel intent {intent_id} in status {intent.status.value}")
-            return None
-        intent.status = ProspectiveStatus.CANCELLED
-        intent.updated_at = datetime.now(timezone.utc)
+        with self._lock:
+            intent = self.get_intent(intent_id)
+            if intent is None or intent.user_id != user_id:
+                return None
+            if intent.status != ProspectiveStatus.PENDING:
+                logger.warning(f"Cannot cancel intent {intent_id} in status {intent.status.value}")
+                return None
+            intent.status = ProspectiveStatus.CANCELLED
+            intent.updated_at = datetime.now(timezone.utc)
         logger.info(f"Cancelled intent {intent_id}")
         return intent
 
     def complete_intent(self, intent_id: str, user_id: str) -> Optional[ProspectiveIntent]:
         """Mark an intent as completed (action was taken)."""
-        intent = self.get_intent(intent_id)
-        if intent is None or intent.user_id != user_id:
-            return None
-        if intent.status not in {ProspectiveStatus.PENDING, ProspectiveStatus.TRIGGERED}:
-            logger.warning(f"Cannot complete intent {intent_id} in status {intent.status.value}")
-            return None
-        intent.status = ProspectiveStatus.COMPLETED
-        intent.completed_at = datetime.now(timezone.utc)
-        intent.updated_at = datetime.now(timezone.utc)
+        with self._lock:
+            intent = self.get_intent(intent_id)
+            if intent is None or intent.user_id != user_id:
+                return None
+            if intent.status not in {ProspectiveStatus.PENDING, ProspectiveStatus.TRIGGERED}:
+                logger.warning(
+                    f"Cannot complete intent {intent_id} in status {intent.status.value}"
+                )
+                return None
+            intent.status = ProspectiveStatus.COMPLETED
+            intent.completed_at = datetime.now(timezone.utc)
+            intent.updated_at = datetime.now(timezone.utc)
         logger.info(f"Completed intent {intent_id}")
         return intent
 
@@ -254,22 +271,11 @@ class ProspectiveMemoryManager:
 
         Returns triggered intents sorted by priority (descending).
         """
-        pending = [
-            i
-            for i in self._intents.get(user_id, [])
-            if i.status == ProspectiveStatus.PENDING
-            and i.trigger_type
-            in {ProspectiveTriggerType.EVENT_BASED, ProspectiveTriggerType.HYBRID}
-        ]
-
         triggered: list[ProspectiveIntent] = []
-        now = datetime.now(timezone.utc)
-        for intent in pending:
-            if self._expire_if_stale(intent, now):
-                continue
+        for intent, occurrence in self._pending_for(ProspectiveTriggerType.EVENT_BASED, user_id):
             if self._matches_context(intent, context_text, context_embedding):
-                self._fire_intent(intent)
-                triggered.append(intent)
+                if self._fire_intent(intent, occurrence):
+                    triggered.append(intent)
 
         triggered.sort(key=lambda i: i.priority, reverse=True)
         return triggered
@@ -279,42 +285,56 @@ class ProspectiveMemoryManager:
 
         Called by the background evaluation loop.
         """
-        now = datetime.now(timezone.utc)
-        triggered: list[ProspectiveIntent] = []
+        return [
+            intent
+            for intent, occurrence in self._pending_for(ProspectiveTriggerType.TIME_BASED)
+            if self._fire_intent(intent, occurrence, scheduled=True)
+        ]
 
-        for intents in self._intents.values():
-            for intent in intents:
-                if intent.status != ProspectiveStatus.PENDING:
-                    continue
-                if intent.trigger_type not in {
-                    ProspectiveTriggerType.TIME_BASED,
-                    ProspectiveTriggerType.HYBRID,
-                }:
-                    continue
+    def _pending_for(
+        self, trigger_type: ProspectiveTriggerType, user_id: str = ""
+    ) -> list[tuple[ProspectiveIntent, int]]:
+        """Snapshot occurrences so context matching can run outside the lock."""
+        with self._lock:
+            now = datetime.now(timezone.utc)
+            scheduled = trigger_type == ProspectiveTriggerType.TIME_BASED
+            groups = self._intents.values() if scheduled else [self._intents.get(user_id, [])]
+            return [
+                (intent, intent.trigger_count)
+                for group in groups
+                for intent in group
+                if intent.status == ProspectiveStatus.PENDING
+                and intent.trigger_type in (trigger_type, ProspectiveTriggerType.HYBRID)
+                and not self._expire_if_stale(intent, now)
+                and (not scheduled or (intent.trigger_at is not None and intent.trigger_at <= now))
+            ]
 
-                if self._expire_if_stale(intent, now):
-                    continue
+    def _fire_intent(
+        self, intent: ProspectiveIntent, occurrence: int, *, scheduled: bool = False
+    ) -> bool:
+        """Commit only the still-pending occurrence that was evaluated."""
+        with self._lock:
+            if intent.status != ProspectiveStatus.PENDING or intent.trigger_count != occurrence:
+                return False
+            if not any(item is intent for item in self._intents.get(intent.user_id, [])):
+                return False
+            now = datetime.now(timezone.utc)
+            if self._expire_if_stale(intent, now):
+                return False
+            if scheduled:
+                if intent.trigger_at is None or now < intent.trigger_at:
+                    return False
+                if intent.time_window_end and now > intent.time_window_end:
+                    return False
+            self._record_trigger(intent, now)
+            return True
 
-                # Check trigger_at
-                if intent.trigger_at and now >= intent.trigger_at:
-                    # Check time window if specified
-                    if intent.time_window_end and now > intent.time_window_end:
-                        continue  # outside window
-                    self._fire_intent(intent)
-                    triggered.append(intent)
-
-        return triggered
-
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
-
-    def _fire_intent(self, intent: ProspectiveIntent) -> None:
+    def _record_trigger(self, intent: ProspectiveIntent, now: datetime) -> None:
         """Transition intent to TRIGGERED, handle recurrence."""
         intent.status = ProspectiveStatus.TRIGGERED
-        intent.triggered_at = datetime.now(timezone.utc)
+        intent.triggered_at = now
         intent.trigger_count += 1
-        intent.updated_at = datetime.now(timezone.utc)
+        intent.updated_at = now
 
         logger.info(f"Fired prospective intent {intent.id} (trigger_count={intent.trigger_count})")
 
@@ -444,12 +464,13 @@ class ProspectiveMemoryManager:
         """
         now = datetime.now(timezone.utc)
         count = 0
-        users = [user_id] if user_id else list(self._intents.keys())
+        with self._lock:
+            users = [user_id] if user_id else list(self._intents.keys())
 
-        for uid in users:
-            for intent in self._intents.get(uid, []):
-                if self._expire_if_stale(intent, now):
-                    count += 1
+            for uid in users:
+                for intent in self._intents.get(uid, []):
+                    if self._expire_if_stale(intent, now):
+                        count += 1
 
         if count:
             logger.info(f"Expired {count} stale prospective intents")
@@ -460,9 +481,9 @@ class ProspectiveMemoryManager:
 
         Returns the consolidated list.
         """
-        intents = [
-            i for i in self._intents.get(user_id, []) if i.status == ProspectiveStatus.PENDING
-        ]
+        with self._lock:
+            intents = self.list_intents(user_id, ProspectiveStatus.PENDING)
+            occurrences = [i.trigger_count for i in intents]
         if len(intents) <= 1:
             return intents
 
@@ -471,11 +492,14 @@ class ProspectiveMemoryManager:
         else:
             consolidated = self._consolidate_intents_simple(intents)
 
-        # Replace pending intents with consolidated, keep non-pending as-is
-        non_pending = [
-            i for i in self._intents.get(user_id, []) if i.status != ProspectiveStatus.PENDING
-        ]
-        self._intents[user_id] = non_pending + consolidated
+        # Do not overwrite lifecycle changes made during the optional LLM call.
+        with self._lock:
+            current = self._intents.get(user_id, [])
+            pending = [i for i in current if i.status == ProspectiveStatus.PENDING]
+            if pending != intents or [i.trigger_count for i in pending] != occurrences:
+                return pending
+            non_pending = [i for i in current if i.status != ProspectiveStatus.PENDING]
+            self._intents[user_id] = non_pending + consolidated
         logger.info(
             f"Consolidated intents for user {user_id}: {len(intents)} -> {len(consolidated)}"
         )
