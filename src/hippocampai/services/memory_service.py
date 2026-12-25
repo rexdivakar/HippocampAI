@@ -652,6 +652,7 @@ class MemoryManagementService:
                 self.qdrant.collection_facts, self.qdrant.collection_prefs
             )
             self.qdrant.delete(collection_name=collection, ids=[memory_id])
+            self.retriever.remove_from_corpus([memory_id], collection)
 
             # Delete from Redis cache
             await self.redis.delete_memory(memory_id)

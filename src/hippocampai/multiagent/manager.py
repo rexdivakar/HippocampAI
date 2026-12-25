@@ -374,6 +374,12 @@ class MultiAgentManager:
 
         return transfers
 
+    def forget_memory(self, memory_id: str) -> int:
+        """Remove transfer references to a deleted memory."""
+        before = len(self.transfers)
+        self.transfers = [t for t in self.transfers if t.memory_id != memory_id]
+        return before - len(self.transfers)
+
     # === STATISTICS ===
 
     def get_agent_stats(self, agent_id: str, memories: list[Memory]) -> AgentMemoryStats:

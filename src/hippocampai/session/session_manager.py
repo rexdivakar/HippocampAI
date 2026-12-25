@@ -285,6 +285,45 @@ Analysis:"""
         self._save_session(session)
         return session
 
+    def invalidate_derived_for_memory(
+        self, session_id: str, memory_id: str, user_id: Optional[str] = None
+    ) -> bool:
+        """Invalidate session-derived summaries/facts/entities after memory deletion.
+
+        Derived session artifacts must not retain content from a forgotten
+        memory. Remaining memory statistics are recomputed from Qdrant.
+        """
+        session = self.get_session(session_id)
+        if session is None:
+            return False
+        if user_id is not None and session.user_id != user_id:
+            return False
+
+        session.summary = None
+        session.facts = []
+        session.entities = {}
+
+        remaining = self._get_session_memories(session_id)
+        session.memory_count = len(remaining)
+        session.total_tokens = sum(memory.token_count for memory in remaining)
+        session.total_characters = sum(memory.text_length for memory in remaining)
+        session.avg_importance = (
+            sum(memory.importance for memory in remaining) / len(remaining) if remaining else 0.0
+        )
+        invalidated = session.metadata.setdefault("invalidated_memory_ids", [])
+        if memory_id not in invalidated:
+            invalidated.append(memory_id)
+            if len(invalidated) > 100:
+                del invalidated[:-100]
+        session.metadata["last_memory_invalidation_at"] = datetime.now(timezone.utc).isoformat()
+        self._save_session(session)
+        logger.info(
+            "Invalidated derived session content for %s after memory %s deletion",
+            session_id,
+            memory_id,
+        )
+        return True
+
     def summarize_session(self, session_id: str, force: bool = False) -> Optional[str]:
         """Generate summary for a session.
 

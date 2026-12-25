@@ -50,6 +50,7 @@ from hippocampai.pipeline.semantic_clustering import MemoryCluster, SemanticCate
 from hippocampai.pipeline.smart_updater import SmartMemoryUpdater
 from hippocampai.pipeline.summarization import SessionSummary, Summarizer, SummaryStyle
 from hippocampai.pipeline.temporal import ScheduledMemory, TemporalAnalyzer, Timeline, TimeRange
+from hippocampai.retention.policies import RetentionPolicyManager
 from hippocampai.retrieval.rerank import Reranker
 from hippocampai.retrieval.retriever import HybridRetriever
 from hippocampai.session import SessionManager
@@ -328,6 +329,10 @@ class MemoryClient:
 
         self.version_control = MemoryVersionControl()
         self.kv_store = MemoryKVStore(cache_ttl=300)  # 5 min cache
+        self.retention_manager = RetentionPolicyManager(
+            qdrant_store=self.qdrant,
+            delete_callback=self.delete_memory,
+        )
         self.context_injector = ContextInjector()
         self.multiagent = MultiAgentManager()  # Multi-agent support
 
@@ -647,9 +652,7 @@ class MemoryClient:
         self.retriever.add_to_corpus(memory.id, memory.text, collection, user_id=memory.user_id)
         return memory, collection
 
-    def _store_memory_in_qdrant(
-        self, memory: Memory, trace_id: str, vector: np.ndarray
-    ) -> str:
+    def _store_memory_in_qdrant(self, memory: Memory, trace_id: str, vector: np.ndarray) -> str:
         """Store memory in Qdrant and return collection name."""
         collection: str = memory.collection_name(
             self.config.collection_facts, self.config.collection_prefs
@@ -1108,17 +1111,39 @@ class MemoryClient:
                 if self.config.enable_graph_retrieval and self.graph_retriever is not None
                 else SearchMode.HYBRID
             )
+            candidate_k = k
+            if self.truth_maintenance:
+                inactive_ids = self.truth_maintenance.get_inactive_memory_ids(user_id)
+                if inactive_ids:
+                    candidate_k = min(k + len(inactive_ids), max(k, self.config.top_k_qdrant))
             results = cast(
                 list[Any],
                 self.retriever.retrieve(
                     query=query,
                     user_id=user_id,
                     session_id=session_id,
-                    k=k,
+                    k=candidate_k,
                     filters=filters,
                     search_mode=search_mode,
                 ),
             )
+            if self.truth_maintenance:
+                from hippocampai.pipeline.truth_maintenance import BeliefState
+
+                results = cast(
+                    list[Any],
+                    [
+                        result
+                        for result in results
+                        if (
+                            belief := self.truth_maintenance.get_belief_by_memory(
+                                str(result.memory.id)
+                            )
+                        )
+                        is None
+                        or belief.state == BeliefState.ACTIVE
+                    ][:k],
+                )
             self.telemetry.add_event(
                 trace_id, "hybrid_retrieval", status="success", results_count=len(results)
             )
@@ -1507,6 +1532,7 @@ class MemoryClient:
 
             # Parse and update memory
             memory = Memory(**memory_data["payload"])
+            previous_snapshot = memory.model_dump(mode="json")
             vector = self._apply_memory_updates(
                 memory, text, importance, tags, metadata, expires_at, trace_id, confidence
             )
@@ -1529,6 +1555,47 @@ class MemoryClient:
             if text is not None:
                 self.retriever.update_in_corpus(memory_id, memory.text, collection)
             self.telemetry.add_event(trace_id, "update_vector_store", status="success")
+            self.kv_store.set_memory(memory.id, memory.model_dump(mode="json"))
+            if self.truth_maintenance:
+                self.truth_maintenance.update_memory_belief(
+                    memory.id,
+                    text=memory.text,
+                    confidence=memory.confidence,
+                    user_id=memory.user_id,
+                    reason="memory_updated",
+                )
+            if self.version_control:
+                if not self.version_control.get_version_history(memory.id):
+                    self.version_control.create_version(
+                        memory.id,
+                        previous_snapshot,
+                        created_by=memory.user_id,
+                        change_summary="before first update",
+                    )
+                self.version_control.create_version(
+                    memory.id,
+                    memory.model_dump(mode="json"),
+                    created_by=memory.user_id,
+                    change_summary="memory updated",
+                )
+                updated_fields = [
+                    name
+                    for name, value in (
+                        ("text", text),
+                        ("importance", importance),
+                        ("tags", tags),
+                        ("metadata", metadata),
+                        ("expires_at", expires_at),
+                        ("confidence", confidence),
+                    )
+                    if value is not None
+                ]
+                self.version_control.add_audit_entry(
+                    memory.id,
+                    ChangeType.UPDATED,
+                    user_id=memory.user_id,
+                    metadata={"fields": updated_fields},
+                )
 
             logger.info(f"Updated memory: {memory_id}")
             updated_count = len(
@@ -1577,6 +1644,88 @@ class MemoryClient:
                 raise
             return None
 
+    def _forget_memory_artifacts(
+        self,
+        memory_id: str,
+        memory: Optional[Memory],
+        user_id: Optional[str],
+    ) -> None:
+        """Invalidate every derived store/cache that can retain a deleted memory."""
+        owner = memory.user_id if memory is not None else user_id
+        session_id = memory.session_id if memory is not None else None
+
+        try:
+            self.kv_store.delete_memory(memory_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Cache cleanup failed for deleted memory %s: %s", memory_id, exc)
+
+        try:
+            self.graph.remove_memory(memory_id)
+            from pathlib import Path
+
+            graph_path = getattr(self.config, "graph_persistence_path", None)
+            if graph_path and Path(graph_path).exists():
+                from hippocampai.graph.graph_persistence import save as save_graph
+
+                save_graph(self.graph, graph_path)
+                import time
+
+                self._last_graph_save = time.time()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Graph cleanup failed for deleted memory %s: %s", memory_id, exc)
+
+        if self.truth_maintenance is not None:
+            try:
+                self.truth_maintenance.forget_memory(memory_id, reason="memory_deleted")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("TMS cleanup failed for deleted memory %s: %s", memory_id, exc)
+
+        try:
+            self.feedback_manager.remove_memory(memory_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Feedback cleanup failed for deleted memory %s: %s", memory_id, exc)
+
+        try:
+            self.prospective.forget_memory(memory_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Prospective cleanup failed for deleted memory %s: %s", memory_id, exc)
+
+        if session_id and self.session_manager is not None:
+            try:
+                self.session_manager.invalidate_derived_for_memory(
+                    session_id, memory_id, user_id=memory.user_id if memory is not None else user_id
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Session derived-content cleanup failed for deleted memory %s: %s",
+                    memory_id,
+                    exc,
+                )
+
+        try:
+            self.multiagent.forget_memory(memory_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Multi-agent cleanup failed for deleted memory %s: %s", memory_id, exc)
+
+        purged_versions = 0
+        if self.version_control is not None:
+            try:
+                purged_versions = self.version_control.purge_memory(memory_id)
+                self.version_control.add_audit_entry(
+                    memory_id,
+                    ChangeType.DELETED,
+                    user_id=owner,
+                    metadata={
+                        "forgotten": True,
+                        "purged_versions": purged_versions,
+                        "session_derived_invalidated": bool(session_id),
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Version/audit cleanup failed for deleted memory %s: %s", memory_id, exc
+                )
+
     def delete_memory(
         self, memory_id: str, user_id: Optional[str] = None, raise_on_error: bool = False
     ) -> bool:
@@ -1595,6 +1744,7 @@ class MemoryClient:
         try:
             # Try both collections
             deleted = False
+            deleted_memory: Optional[Memory] = None
             for coll in [self.config.collection_facts, self.config.collection_prefs]:
                 self.telemetry.add_event(trace_id, f"delete_from_{coll}", status="in_progress")
                 # Check if exists first
@@ -1610,6 +1760,10 @@ class MemoryClient:
                         )
                         return False
 
+                    try:
+                        deleted_memory = Memory(**memory_data["payload"])
+                    except Exception:
+                        deleted_memory = None
                     self.qdrant.delete(collection_name=coll, ids=[memory_id])
                     self.retriever.remove_from_corpus([memory_id], coll)
                     deleted = True
@@ -1618,6 +1772,7 @@ class MemoryClient:
                 self.telemetry.add_event(trace_id, f"delete_from_{coll}", status="not_found")
 
             if deleted:
+                self._forget_memory_artifacts(memory_id, deleted_memory, user_id)
                 logger.info(f"Deleted memory: {memory_id}")
                 self.telemetry.end_trace(
                     trace_id, status="success", result={"memory_id": memory_id}
@@ -1678,6 +1833,57 @@ class MemoryClient:
             if raise_on_error:
                 raise
             return False
+
+    def forget_memory(
+        self, memory_id: str, user_id: Optional[str] = None, raise_on_error: bool = False
+    ) -> bool:
+        """Explicit forget alias for delete_memory with full derivation invalidation."""
+        return self.delete_memory(memory_id, user_id=user_id, raise_on_error=raise_on_error)
+
+    def create_retention_policy(
+        self,
+        name: str,
+        retention_days: int,
+        user_id: Optional[str] = None,
+        memory_type: Optional[str] = None,
+        min_importance: Optional[float] = None,
+        min_access_count: Optional[int] = None,
+        tags_to_preserve: Optional[list[str]] = None,
+        min_confidence: Optional[float] = None,
+        enabled: bool = True,
+    ) -> Any:
+        """Create a deterministic retention policy on this client."""
+        return self.retention_manager.create_policy(
+            name=name,
+            retention_days=retention_days,
+            user_id=user_id,
+            memory_type=memory_type,
+            min_importance=min_importance,
+            min_access_count=min_access_count,
+            tags_to_preserve=tags_to_preserve,
+            min_confidence=min_confidence,
+            enabled=enabled,
+        )
+
+    def list_retention_policies(
+        self, user_id: Optional[str] = None, enabled_only: bool = True
+    ) -> list[Any]:
+        """List retention policies configured on this client."""
+        return self.retention_manager.get_policies(user_id=user_id, enabled_only=enabled_only)
+
+    def delete_retention_policy(self, policy_id: str) -> bool:
+        """Delete a retention policy by ID."""
+        return self.retention_manager.delete_policy(policy_id)
+
+    def apply_retention_policies(
+        self, user_id: Optional[str] = None, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """Evaluate/apply retention policies with explainable decisions and full invalidation."""
+        return self.retention_manager.apply_policies(user_id=user_id, dry_run=dry_run)
+
+    def get_retention_statistics(self) -> dict[str, Any]:
+        """Get retention policy statistics."""
+        return self.retention_manager.get_statistics()
 
     def get_memory(self, memory_id: str, raise_on_error: bool = False) -> Optional[Memory]:
         """
@@ -1851,10 +2057,9 @@ class MemoryClient:
                     if memory.is_expired():
                         expired_ids.append(data["id"])
 
-                if expired_ids:
-                    self.qdrant.delete(collection_name=coll, ids=expired_ids)
-                    self.retriever.remove_from_corpus(expired_ids, coll)
-                    expired_count += len(expired_ids)
+                for memory_id in expired_ids:
+                    if self.delete_memory(memory_id, user_id=user_id):
+                        expired_count += 1
 
                 self.telemetry.add_event(
                     trace_id, f"scan_{coll}", status="success", expired=len(expired_ids)

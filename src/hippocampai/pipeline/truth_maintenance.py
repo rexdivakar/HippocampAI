@@ -427,6 +427,102 @@ class TruthMaintenanceSystem:
         link.resolution_strategy = strategy
         return link
 
+    def get_user_beliefs(
+        self, user_id: str, state: Optional[BeliefState] = None
+    ) -> list[BeliefRecord]:
+        """Return a user's belief records, optionally filtered by state."""
+        beliefs = [
+            self._beliefs[belief_id]
+            for belief_id in self._user_beliefs.get(user_id, [])
+            if belief_id in self._beliefs
+        ]
+        if state is not None:
+            beliefs = [belief for belief in beliefs if belief.state == state]
+        return beliefs
+
+    def get_inactive_memory_ids(self, user_id: str) -> set[str]:
+        """Return memory IDs whose beliefs are retracted/suspended/contradicted."""
+        return {
+            belief.memory_id
+            for belief in self.get_user_beliefs(user_id)
+            if belief.state != BeliefState.ACTIVE
+        }
+
+    def update_memory_belief(
+        self,
+        memory_id: str,
+        *,
+        text: Optional[str] = None,
+        confidence: Optional[float] = None,
+        user_id: Optional[str] = None,
+        reason: str = "memory_updated",
+    ) -> Optional[BeliefRecord]:
+        """Update the belief attached to a memory after an in-place edit."""
+        belief = self.get_belief_by_memory(memory_id)
+        if belief is None:
+            return None
+        if user_id is not None and belief.user_id != user_id:
+            return None
+        old_state = belief.state
+        old_confidence = belief.confidence
+        if text is not None:
+            belief.text = text
+        if confidence is not None:
+            belief.confidence = min(max(confidence, 0.0), 1.0)
+        belief.updated_at = datetime.now(timezone.utc)
+        if old_confidence != belief.confidence or text is not None:
+            belief.revisions.append(
+                BeliefRevision(
+                    belief_id=belief.belief_id,
+                    old_state=old_state,
+                    new_state=belief.state,
+                    old_confidence=old_confidence,
+                    new_confidence=belief.confidence,
+                    reason=reason,
+                )
+            )
+        return belief
+
+    def forget_memory(self, memory_id: str, reason: str = "memory_deleted") -> bool:
+        """Purge a memory's belief record and all links to it.
+
+        Called on deletion so belief text and evidence cannot outlive or
+        resurface a forgotten memory. Dependent beliefs lose the removed
+        support and have confidence reduced exactly as for retraction.
+        """
+        belief_id = self._beliefs_by_memory.pop(memory_id, None)
+        if belief_id is None:
+            return False
+        belief = self._beliefs.get(belief_id)
+        if belief is None:
+            return False
+
+        user_id = belief.user_id
+        self.propagate_confidence(belief_id)
+
+        for link_id, link in list(self._contradictions.items()):
+            if belief_id in (link.belief_a_id, link.belief_b_id):
+                self._contradictions.pop(link_id, None)
+        for other in self._beliefs.values():
+            if belief_id in other.supported_by:
+                other.supported_by.remove(belief_id)
+            if belief_id in other.contradicts:
+                other.contradicts.remove(belief_id)
+        self._beliefs.pop(belief_id, None)
+        # Drop references from the removed object as well so it cannot retain text.
+        belief.text = ""
+        belief.justifications = []
+        belief.supported_by = []
+        belief.contradicts = []
+
+        user_list = self._user_beliefs.get(user_id, [])
+        self._user_beliefs[user_id] = [bid for bid in user_list if bid != belief_id]
+        if not self._user_beliefs[user_id]:
+            self._user_beliefs.pop(user_id, None)
+
+        logger.info("Forgot belief %s for memory %s (reason=%s)", belief_id, memory_id, reason)
+        return True
+
     def get_contradictions(
         self,
         user_id: str,

@@ -73,55 +73,75 @@ class RetentionPolicy(BaseModel):
     retention_days: int = Field(ge=1)  # Days to keep
     min_importance: Optional[float] = None  # Keep if importance >= threshold
     min_access_count: Optional[int] = None  # Keep if accessed >= N times
+    min_confidence: Optional[float] = None  # Keep if confidence >= threshold
     tags_to_preserve: list[str] = Field(default_factory=list)  # Keep memories with these tags
+    preserve_pinned: bool = True  # Never auto-delete pinned/protected memories
     enabled: bool = True
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     last_run_at: Optional[datetime] = None
     deleted_count: int = 0
 
-    def should_delete(self, memory_data: dict[str, Any]) -> bool:
-        """
-        Check if a memory should be deleted based on this policy.
-
-        Args:
-            memory_data: Memory data dictionary with created_at, importance, access_count, tags
-
-        Returns:
-            True if memory should be deleted, False otherwise
-        """
+    def explain(self, memory_data: dict[str, Any]) -> dict[str, Any]:
+        """Return a deterministic, explainable retention decision for a memory."""
         if not self.enabled:
-            return False
+            return {"decision": "keep", "reason": "policy_disabled", "age_days": None}
 
-        # Check if memory is old enough
         created_at = memory_data.get("created_at")
         if not created_at:
-            return False
-
+            return {"decision": "keep", "reason": "missing_created_at", "age_days": None}
         if isinstance(created_at, str):
             from hippocampai.utils.time import parse_iso_datetime
 
             created_at = parse_iso_datetime(created_at)
-
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
         age_days = (datetime.now(timezone.utc) - created_at).days
-        if age_days < self.retention_days:
-            return False
 
-        # Preserve based on importance
+        if age_days < self.retention_days:
+            return {"decision": "keep", "reason": "within_retention_window", "age_days": age_days}
+
+        if self.preserve_pinned:
+            metadata = memory_data.get("metadata") or {}
+            if any(
+                bool(metadata.get(key))
+                for key in ("pinned", "protected", "is_protected", "do_not_delete")
+            ):
+                return {"decision": "keep", "reason": "pinned_or_protected", "age_days": age_days}
+            preserved_tags = {"pinned", "protected", "do_not_delete"}
+            memory_tags = {str(tag).lower() for tag in (memory_data.get("tags") or [])}
+            if memory_tags & preserved_tags:
+                return {"decision": "keep", "reason": "pinned_or_protected", "age_days": age_days}
+
         if self.min_importance is not None:
             importance = memory_data.get("importance", 5.0)
             if importance >= self.min_importance:
-                return False
+                return {"decision": "keep", "reason": "importance_preserved", "age_days": age_days}
 
-        # Preserve based on access count
         if self.min_access_count is not None:
             access_count = memory_data.get("access_count", 0)
             if access_count >= self.min_access_count:
-                return False
+                return {
+                    "decision": "keep",
+                    "reason": "access_count_preserved",
+                    "age_days": age_days,
+                }
 
-        # Preserve based on tags
+        if self.min_confidence is not None:
+            confidence = memory_data.get("confidence", 0.0)
+            if confidence >= self.min_confidence:
+                return {
+                    "decision": "keep",
+                    "reason": "confidence_preserved",
+                    "age_days": age_days,
+                }
+
         if self.tags_to_preserve:
             memory_tags = set(memory_data.get("tags", []))
             if any(tag in memory_tags for tag in self.tags_to_preserve):
-                return False
+                return {"decision": "keep", "reason": "tag_preserved", "age_days": age_days}
 
-        return True
+        return {"decision": "delete", "reason": "eligible", "age_days": age_days}
+
+    def should_delete(self, memory_data: dict[str, Any]) -> bool:
+        """Return True only when the formulaic policy permits deletion."""
+        return bool(self.explain(memory_data)["decision"] == "delete")

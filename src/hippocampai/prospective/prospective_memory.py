@@ -261,6 +261,30 @@ class ProspectiveMemoryManager:
     # Evaluation
     # ------------------------------------------------------------------
 
+    def forget_memory(self, memory_id: str) -> int:
+        """Detach and cancel prospective intents linked to a deleted memory."""
+        affected = 0
+        now = datetime.now(timezone.utc)
+        for intents in self._intents.values():
+            for intent in intents:
+                if intent.memory_id != memory_id:
+                    continue
+                intent.memory_id = None
+                intent.context_embedding = None
+                intent.source_conversation = None
+                if intent.status in {
+                    ProspectiveStatus.PENDING,
+                    ProspectiveStatus.TRIGGERED,
+                }:
+                    intent.status = ProspectiveStatus.CANCELLED
+                intent.updated_at = now
+                affected += 1
+        if affected:
+            logger.info(
+                "Detached %d prospective intent(s) from deleted memory %s", affected, memory_id
+            )
+        return affected
+
     def evaluate_context(
         self,
         user_id: str,

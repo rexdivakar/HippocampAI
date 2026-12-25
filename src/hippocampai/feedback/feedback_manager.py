@@ -147,6 +147,11 @@ class FeedbackManager:
         sorted_events = sorted(events, key=lambda e: e.timestamp, reverse=True)
         return sorted_events[:limit]
 
+    def remove_memory(self, memory_id: str) -> bool:
+        """Purge all feedback events for a deleted memory."""
+        events = self._feedback.pop(memory_id, None)
+        return bool(events)
+
     def get_user_feedback_stats(self, user_id: str) -> dict[str, int]:
         """Get feedback statistics for a user.
 
