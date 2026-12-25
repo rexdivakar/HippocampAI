@@ -30,7 +30,7 @@ def precision_at_k(retrieved: Sequence[str], relevant: Iterable[str], k: int) ->
     if not top:
         return 0.0
     hits = len(set(top) & rel)
-    return hits / len(top)
+    return hits / k
 
 
 def reciprocal_rank(retrieved: Sequence[str], relevant: Iterable[str]) -> float:

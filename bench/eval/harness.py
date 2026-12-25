@@ -56,8 +56,8 @@ class EvalReport:
     k: int
     num_samples: int
     num_questions: int
-    overall: dict[str, float]
-    by_category: dict[str, dict[str, float]]
+    overall: dict[str, float | None]
+    by_category: dict[str, dict[str, float | None]]
     qa_evaluated: int
     duration_sec: float
     results: list[QuestionResult] = field(default_factory=list)
@@ -82,7 +82,7 @@ class EvalReport:
             "| --- | --- |",
         ]
         for key, val in self.overall.items():
-            lines.append(f"| {key} | {val:.4f} |")
+            lines.append(f"| {key} | {_format_metric(val, 4)} |")
         lines += [
             "",
             "## By category",
@@ -91,17 +91,20 @@ class EvalReport:
             "| --- | --- | --- | --- | --- | --- |",
         ]
         for cat, vals in sorted(self.by_category.items()):
-            qa = vals.get("qa_accuracy")
-            qa_str = f"{qa:.3f}" if qa is not None and not _is_nan(qa) else "-"
             lines.append(
-                f"| {cat} | {vals.get('recall_at_k', 0):.3f} | {vals.get('mrr', 0):.3f} | "
-                f"{vals.get('ndcg_at_k', 0):.3f} | {qa_str} | {int(vals.get('count', 0))} |"
+                f"| {cat} | {_format_metric(vals.get('recall_at_k'))} | "
+                f"{_format_metric(vals.get('mrr'))} | {_format_metric(vals.get('ndcg_at_k'))} | "
+                f"{_format_metric(vals.get('qa_accuracy'))} | {int(vals.get('count') or 0)} |"
             )
         return "\n".join(lines)
 
 
-def _is_nan(x: float) -> bool:
-    return x != x
+def _format_metric(value: float | None, decimals: int = 3) -> str:
+    return "-" if value is None else f"{value:.{decimals}f}"
+
+
+def _metric(values: list[float]) -> float | None:
+    return aggregate(values) if values else None
 
 
 class EvalHarness:
@@ -117,6 +120,8 @@ class EvalHarness:
         for session in sample.sessions:
             for msg in session.messages:
                 text = f"{msg.speaker}: {msg.text}" if msg.speaker else msg.text
+                if msg.timestamp:
+                    text = f"[{msg.timestamp}] {text}"
                 memory = self.client.remember(
                     text=text,
                     user_id=user_id,
@@ -124,8 +129,9 @@ class EvalHarness:
                     type=ingest_type,
                 )
                 mem_id = getattr(memory, "id", None)
-                if mem_id is not None:
-                    msg_to_mem[msg.msg_id] = str(mem_id)
+                if mem_id is None:
+                    raise RuntimeError("Evaluation ingestion did not return a memory ID")
+                msg_to_mem[msg.msg_id] = str(mem_id)
         return msg_to_mem
 
     def run(self, dataset: EvalDataset, config: EvalConfig) -> EvalReport:
@@ -137,7 +143,7 @@ class EvalHarness:
             if config.max_samples is not None and num_samples >= config.max_samples:
                 break
             num_samples += 1
-            user_id = f"eval_{dataset.name}_{uuid.uuid4().hex[:8]}"
+            user_id = f"eval_{dataset.name}_{uuid.uuid4().hex}"
             msg_to_mem = self._ingest(sample, user_id, config.ingest_type)
 
             questions = sample.questions
@@ -148,7 +154,8 @@ class EvalHarness:
                 retrieved = self.client.recall(query=q.question, user_id=user_id, k=config.k)
                 retrieved_ids = [str(r.memory.id) for r in retrieved]
                 expected_ids = [msg_to_mem[e] for e in q.evidence if e in msg_to_mem]
-                has_evidence = bool(expected_ids)
+                # Do not silently score against a smaller gold set.
+                has_evidence = bool(expected_ids) and all(e in msg_to_mem for e in q.evidence)
 
                 qr = QuestionResult(
                     question_id=q.question_id,
@@ -182,12 +189,13 @@ class EvalHarness:
         with_ev = [r for r in results if r.has_evidence]
         qa_results = [r for r in results if r.qa_correct is not None]
 
-        overall = {
-            "recall_at_k": aggregate([r.recall_at_k for r in with_ev]),
-            "precision_at_k": aggregate([r.precision_at_k for r in with_ev]),
-            "mrr": aggregate([r.mrr for r in with_ev]),
-            "ndcg_at_k": aggregate([r.ndcg_at_k for r in with_ev]),
-            "qa_accuracy": aggregate([1.0 if r.qa_correct else 0.0 for r in qa_results]),
+        overall: dict[str, float | None] = {
+            "recall_at_k": _metric([r.recall_at_k for r in with_ev]),
+            "precision_at_k": _metric([r.precision_at_k for r in with_ev]),
+            "mrr": _metric([r.mrr for r in with_ev]),
+            "ndcg_at_k": _metric([r.ndcg_at_k for r in with_ev]),
+            "qa_accuracy": _metric([1.0 if r.qa_correct else 0.0 for r in qa_results]),
+            "qa_unevaluated_questions": float(len(results) - len(qa_results)) if config.do_qa else 0.0,
             "retrieval_scored_questions": float(len(with_ev)),
         }
 
@@ -195,19 +203,17 @@ class EvalHarness:
         for r in results:
             buckets[r.category].append(r)
 
-        by_category: dict[str, dict[str, float]] = {}
+        by_category: dict[str, dict[str, float | None]] = {}
         for cat, items in buckets.items():
             ev_items = [r for r in items if r.has_evidence]
             qa_items = [r for r in items if r.qa_correct is not None]
             by_category[cat] = {
-                "recall_at_k": aggregate([r.recall_at_k for r in ev_items]),
-                "mrr": aggregate([r.mrr for r in ev_items]),
-                "ndcg_at_k": aggregate([r.ndcg_at_k for r in ev_items]),
-                "qa_accuracy": (
-                    aggregate([1.0 if r.qa_correct else 0.0 for r in qa_items])
-                    if qa_items
-                    else float("nan")
-                ),
+                "recall_at_k": _metric([r.recall_at_k for r in ev_items]),
+                "mrr": _metric([r.mrr for r in ev_items]),
+                "ndcg_at_k": _metric([r.ndcg_at_k for r in ev_items]),
+                "qa_accuracy": _metric([1.0 if r.qa_correct else 0.0 for r in qa_items]),
+                "retrieval_scored_questions": float(len(ev_items)),
+                "qa_scored_questions": float(len(qa_items)),
                 "count": float(len(items)),
             }
 
