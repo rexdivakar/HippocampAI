@@ -11,7 +11,7 @@ from bench import compare_memory
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(add_help=False)
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--profile-dir", required=True, type=Path)
     options, remaining = parser.parse_known_args()
     options.profile_dir.mkdir(parents=True, exist_ok=True)
@@ -38,6 +38,9 @@ def main() -> None:
         compare_memory.Hippocamp.add = original_add
         compare_memory.Hippocamp.search = original_search
         for label, profile in (("ingest", ingestion), ("recall", recall)):
+            # Preserve the original failure if the benchmark never reached this phase.
+            if not profile.getstats():
+                continue
             profile.dump_stats(str(options.profile_dir / f"{label}.prof"))
             report = io.StringIO()
             stats = pstats.Stats(profile, stream=report).strip_dirs()
