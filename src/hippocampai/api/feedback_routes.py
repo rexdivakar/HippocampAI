@@ -3,10 +3,11 @@
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from hippocampai.api.deps import get_memory_client
+from hippocampai.api.tenant_scope import authenticated_owner, require_memory_owner
 from hippocampai.client import MemoryClient
 from hippocampai.feedback.feedback_manager import FeedbackType
 
@@ -71,9 +72,14 @@ def submit_feedback(
 @router.get("/memories/{memory_id}/feedback")
 def get_memory_feedback(
     memory_id: str,
+    request: Request,
     client: MemoryClient = Depends(get_memory_client),
 ) -> dict[str, Any]:
-    """Get aggregated feedback score for a memory."""
+    """Get aggregated feedback score for a memory owned by the authenticated user."""
+    actor = authenticated_owner(request, write=False)
+    if actor is not None:
+        memory = client.get_memory(memory_id, raise_on_error=False)
+        require_memory_owner(actor, memory)
     result = client.feedback_manager.get_aggregated_score(memory_id)
     if result is None:
         return {"memory_id": memory_id, "score": 0.5, "event_count": 0}

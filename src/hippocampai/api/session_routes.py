@@ -5,9 +5,11 @@ import os
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
+from hippocampai.api.middleware import is_admin_request, require_admin
+from hippocampai.api.tenant_scope import authenticated_owner, require_owner
 from hippocampai.storage import get_user_store
 
 logger = logging.getLogger(__name__)
@@ -75,12 +77,24 @@ class SoftDeleteResponse(BaseModel):
 # ============================================
 
 
+def _acting_admin_id(request: Request, supplied: str) -> str:
+    """Use the authenticated admin principal for audit fields when present."""
+    actor = getattr(request.state, "user_id", None)
+    return str(actor) if actor is not None else supplied
+
+
 @router.get("/list")
 async def list_sessions(
+    request: Request,
     user_id: str = Query(..., description="User ID to list sessions for"),
     include_deleted: bool = Query(False, description="Include soft-deleted sessions (admin only)"),
 ) -> list[SessionResponse]:
     """List all sessions for a user."""
+    actor = authenticated_owner(request, write=False)
+    if actor is not None:
+        require_owner(actor, user_id)
+    if include_deleted and not await is_admin_request(request):
+        raise HTTPException(status_code=403, detail="Admin access required")
     store = get_user_store()
     sessions = store.get_user_sessions(user_id, include_deleted=include_deleted)
 
@@ -98,7 +112,7 @@ async def list_sessions(
     ]
 
 
-@router.get("/stats")
+@router.get("/stats", dependencies=[Depends(require_admin)])
 async def get_session_stats() -> dict:
     """Get session storage statistics."""
     try:
@@ -111,6 +125,7 @@ async def get_session_stats() -> dict:
 
 @router.get("/{session_id}")
 async def get_session(
+    request: Request,
     session_id: str,
     include_deleted: bool = Query(False, description="Include if soft-deleted (admin only)"),
 ) -> SessionResponse:
@@ -120,6 +135,14 @@ async def get_session(
 
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
+
+    actor = authenticated_owner(request, write=False)
+    if actor is not None:
+        is_admin = await is_admin_request(request)
+        if include_deleted and not is_admin:
+            raise HTTPException(status_code=403, detail="Admin access required")
+        if session.user_id != actor and not is_admin:
+            raise HTTPException(status_code=404, detail="Session not found")
 
     return SessionResponse(
         session_id=session.session_id,
@@ -132,8 +155,8 @@ async def get_session(
     )
 
 
-@router.post("/soft-delete")
-async def soft_delete_session(request: SoftDeleteRequest) -> SoftDeleteResponse:
+@router.post("/soft-delete", dependencies=[Depends(require_admin)])
+async def soft_delete_session(request: Request, payload: SoftDeleteRequest) -> SoftDeleteResponse:
     """
     Soft delete a session.
 
@@ -142,16 +165,17 @@ async def soft_delete_session(request: SoftDeleteRequest) -> SoftDeleteResponse:
     Admins can still view and restore the data.
     """
     store = get_user_store()
+    deleted_by = _acting_admin_id(request, payload.admin_user_id)
 
     try:
         # Also soft-delete memories in Qdrant
-        await _soft_delete_qdrant_memories(request.session_id)
+        await _soft_delete_qdrant_memories(payload.session_id)
 
         record = store.soft_delete_session(
-            session_id=request.session_id, deleted_by=request.admin_user_id, reason=request.reason
+            session_id=payload.session_id, deleted_by=deleted_by, reason=payload.reason
         )
 
-        logger.info(f"Soft deleted session {request.session_id} by {request.admin_user_id}")
+        logger.info(f"Soft deleted session {payload.session_id} by {deleted_by}")
 
         return SoftDeleteResponse(
             id=record.id,
@@ -171,25 +195,26 @@ async def soft_delete_session(request: SoftDeleteRequest) -> SoftDeleteResponse:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/wipe-user-data")
-async def wipe_user_data(request: WipeUserDataRequest) -> dict:
+@router.post("/wipe-user-data", dependencies=[Depends(require_admin)])
+async def wipe_user_data(request: Request, payload: WipeUserDataRequest) -> dict:
     """
     Soft delete ALL data for a user.
 
     This is a destructive operation that marks all sessions and memories as deleted.
     Requires confirmation flag to be True.
     """
-    if not request.confirm:
+    if not payload.confirm:
         raise HTTPException(
             status_code=400,
             detail="Must set confirm=true to wipe user data. This action cannot be easily undone.",
         )
 
     store = get_user_store()
+    deleted_by = _acting_admin_id(request, payload.admin_user_id)
 
     try:
         # Get all sessions first
-        sessions = store.get_user_sessions(request.user_id, include_deleted=False)
+        sessions = store.get_user_sessions(payload.user_id, include_deleted=False)
 
         # Soft delete memories in Qdrant for each session
         for session in sessions:
@@ -197,17 +222,17 @@ async def wipe_user_data(request: WipeUserDataRequest) -> dict:
 
         # Soft delete all sessions in DuckDB
         records = store.soft_delete_user_data(
-            user_id=request.user_id, deleted_by=request.admin_user_id, reason=request.reason
+            user_id=payload.user_id, deleted_by=deleted_by, reason=payload.reason
         )
 
-        logger.warning(f"Wiped all data for user {request.user_id} by {request.admin_user_id}")
+        logger.warning(f"Wiped all data for user {payload.user_id} by {deleted_by}")
 
         return {
             "success": True,
-            "user_id": request.user_id,
+            "user_id": payload.user_id,
             "sessions_deleted": len(records),
-            "deleted_by": request.admin_user_id,
-            "reason": request.reason,
+            "deleted_by": deleted_by,
+            "reason": payload.reason,
             "message": f"Successfully soft-deleted {len(records)} sessions. Data can be restored by admin.",
         }
     except Exception as e:
@@ -215,7 +240,7 @@ async def wipe_user_data(request: WipeUserDataRequest) -> dict:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/deleted/list")
+@router.get("/deleted/list", dependencies=[Depends(require_admin)])
 async def list_soft_deletes(
     user_id: Optional[str] = Query(None, description="Filter by user ID"),
     include_restored: bool = Query(False, description="Include restored records"),
@@ -243,19 +268,20 @@ async def list_soft_deletes(
     ]
 
 
-@router.post("/restore")
-async def restore_session(request: RestoreSessionRequest) -> SessionResponse:
+@router.post("/restore", dependencies=[Depends(require_admin)])
+async def restore_session(request: Request, payload: RestoreSessionRequest) -> SessionResponse:
     """
     Restore a soft-deleted session (admin only).
 
     This will make the session and its memories visible again.
     """
     store = get_user_store()
+    restored_by = _acting_admin_id(request, payload.admin_user_id)
 
     try:
         # Get the soft delete record first
         records = store.get_soft_deletes(include_restored=False)
-        record = next((r for r in records if r.id == request.record_id), None)
+        record = next((r for r in records if r.id == payload.record_id), None)
 
         if not record:
             raise HTTPException(status_code=404, detail="Soft delete record not found")
@@ -267,9 +293,9 @@ async def restore_session(request: RestoreSessionRequest) -> SessionResponse:
         await _restore_qdrant_memories(record.session_id)
 
         # Restore session in DuckDB
-        session = store.restore_session(request.record_id, request.admin_user_id)
+        session = store.restore_session(payload.record_id, restored_by)
 
-        logger.info(f"Restored session {session.session_id} by {request.admin_user_id}")
+        logger.info(f"Restored session {session.session_id} by {restored_by}")
 
         return SessionResponse(
             session_id=session.session_id,
@@ -287,7 +313,7 @@ async def restore_session(request: RestoreSessionRequest) -> SessionResponse:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/sync-from-qdrant")
+@router.post("/sync-from-qdrant", dependencies=[Depends(require_admin)])
 async def sync_from_qdrant() -> dict:
     """Sync sessions from Qdrant to DuckDB (admin only)."""
     from qdrant_client import QdrantClient

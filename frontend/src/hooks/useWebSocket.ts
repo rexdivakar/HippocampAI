@@ -29,9 +29,14 @@ export function useWebSocket(options: UseWebSocketOptions = {}): UseWebSocketRet
     if (!autoConnect) return;
 
     // Connect to Socket.IO server
+    const authToken = localStorage.getItem('auth_token');
+    const auth = {
+      ...(userId ? { user_id: userId } : {}),
+      ...(authToken ? { api_key: authToken } : {}),
+    };
     const socket = io('/', {
       transports: ['websocket', 'polling'],
-      auth: userId ? { user_id: userId } : undefined,
+      auth: Object.keys(auth).length > 0 ? auth : undefined,
       reconnection: true,
       reconnectionDelay: 1000,
       reconnectionDelayMax: 5000,

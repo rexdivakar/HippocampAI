@@ -5,7 +5,7 @@ import time
 from collections import defaultdict
 from typing import Optional
 
-from fastapi import Header, HTTPException, Query
+from fastapi import Header, HTTPException, Query, Request
 
 from hippocampai.client import MemoryClient
 from hippocampai.config import get_config
@@ -61,33 +61,44 @@ _rate_limiter = RateLimiter()
 
 
 def get_current_user(
+    request: Request,
     user_id: Optional[str] = Header(None, alias="X-User-Id"),
     api_key: Optional[str] = Header(None, alias="X-API-Key"),
     user_id_query: Optional[str] = Query(None, alias="user_id"),
 ) -> str:
     """
-    Validate and get current user ID with optional API key verification.
+    Resolve the current user from the server-validated request context.
 
-    Security features:
-    - Validates user_id against whitelist (if configured)
-    - Optional API key validation
-    - Rate limiting per user_id to prevent brute force
-    - Configurable via environment variables
-
-    Headers:
-        X-User-Id: User identifier (required)
-        X-API-Key: API key (optional, based on AUTH_API_KEY_REQUIRED)
-
-    Query params:
-        user_id: Alternative to X-User-Id header
+    When USER_AUTH_ENABLED is active, the authenticated principal injected by
+    AuthMiddleware is authoritative; client-supplied identity headers or query
+    parameters are never trusted. The legacy header/API-key checks remain only
+    for trusted local development and direct invocation outside the middleware.
 
     Raises:
-        HTTPException: 401 if authentication fails, 429 if rate limited
+        HTTPException: 401 if authentication is required but no principal exists,
+            429 if the local fallback rate limit is exceeded.
     """
-    # Get user_id from header or query param
+    local = getattr(request.state, "is_local_mode", None)
+    state_actor = getattr(request.state, "user_id", None)
+    if local is False and state_actor is not None:
+        return str(state_actor)
+
+    auth_required = (
+        os.getenv("USER_AUTH_ENABLED", "false").lower() == "true"
+        or os.getenv("AUTH_ENABLED", "false").lower() == "true"
+        or bool(getattr(request.app.state, "user_auth_enabled", False))
+    )
+    if auth_required and local is not True:
+        raise HTTPException(
+            status_code=401,
+            detail="Authenticated user required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # Get user_id from header or query param (trusted local/legacy behavior)
     effective_user_id = user_id or user_id_query
 
-    # Check if auth is enabled
+    # Check if legacy auth is enabled
     auth_enabled = os.getenv("AUTH_ENABLED", "false").lower() == "true"
 
     if not auth_enabled:

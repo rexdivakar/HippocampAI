@@ -1,7 +1,9 @@
 """FastAPI middleware for authentication and rate limiting."""
 
+import json
 import os
 import time
+from collections.abc import Iterator
 from typing import Any, Callable, Optional, cast
 from uuid import UUID
 
@@ -32,18 +34,32 @@ class AuthMiddleware(BaseHTTPMiddleware):
         "/openapi.json",
     }
 
-    # Admin endpoints that require admin role
+    # Endpoints that require administrator privileges. Admin routes intentionally
+    # manage other users, so tenant binding is skipped for these prefixes.
     ADMIN_PATHS_PREFIX = [
         "/admin",
         "/api/admin",
+        "/v1/admin",
     ]
+
+    # Routes that either manage other users or validate credentials themselves.
+    TENANT_SCOPE_EXEMPT_PREFIXES = (
+        "/admin",
+        "/api/admin",
+        "/v1/admin",
+        "/api/sessions",
+        "/auth",
+    )
+
+    # Do not treat arbitrary memory metadata as an authorization identity.
+    _TENANT_SCAN_EXCLUDED_KEYS = {"metadata", "payload", "config", "settings"}
 
     def __init__(
         self,
         app: Any,
         auth_service: Optional[AuthService] = None,
         rate_limiter: Optional[RateLimiter] = None,
-        user_auth_enabled: bool = True,
+        user_auth_enabled: Optional[bool] = None,
     ) -> None:
         """Initialize middleware.
 
@@ -71,10 +87,87 @@ class AuthMiddleware(BaseHTTPMiddleware):
         return getattr(request.app.state, "rate_limiter", None)
 
     def _get_user_auth_enabled(self, request: Request) -> bool:
-        """Get user auth setting from instance or app state."""
+        """Get user auth setting from app state, middleware, or environment."""
         if hasattr(request.app.state, "user_auth_enabled"):
             return cast(bool, request.app.state.user_auth_enabled)
-        return self._user_auth_enabled
+        if self._user_auth_enabled is not None:
+            return self._user_auth_enabled
+        return os.getenv("USER_AUTH_ENABLED", "false").lower() == "true"
+
+    @staticmethod
+    def _set_local_state(request: Request) -> None:
+        """Mark an explicitly auth-disabled request as trusted local mode."""
+        request.state.user_id = None
+        request.state.api_key_id = None
+        request.state.tier = "local"
+        request.state.is_local_mode = True
+        request.state.is_admin = True
+        request.state.scopes = ["*"]
+
+    @classmethod
+    def _declared_user_ids(cls, value: Any) -> Iterator[Any]:
+        """Yield user-scoping identifiers from a JSON payload."""
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key == "user_id":
+                    if item is not None:
+                        yield item
+                elif key not in cls._TENANT_SCAN_EXCLUDED_KEYS and isinstance(item, (dict, list)):
+                    yield from cls._declared_user_ids(item)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, (dict, list)):
+                    yield from cls._declared_user_ids(item)
+
+    async def _enforce_tenant_scope(
+        self, request: Request, key_data: dict[str, Any]
+    ) -> Optional[JSONResponse]:
+        """Bind client-supplied user IDs to the authenticated API-key principal."""
+        path = request.url.path
+        if any(path.startswith(prefix) for prefix in self.TENANT_SCOPE_EXEMPT_PREFIXES):
+            return None
+
+        actor = str(key_data["user_id"])
+        write = request.method.upper() not in {"GET", "HEAD", "OPTIONS"}
+        required_scope = "memories:write" if write else "memories:read"
+        if required_scope not in (key_data.get("scopes") or []):
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={
+                    "detail": "Insufficient API key scope",
+                    "error": "Forbidden",
+                    "message": "Insufficient API key scope",
+                },
+            )
+
+        declared: list[Any] = []
+        if "user_id" in request.query_params:
+            declared.extend(request.query_params.getlist("user_id"))
+        if "user_id" in request.path_params:
+            declared.append(request.path_params["user_id"])
+
+        content_type = request.headers.get("content-type", "").lower()
+        if write and content_type.startswith("application/json"):
+            body = await request.body()
+            if body:
+                try:
+                    payload = json.loads(body)
+                except (ValueError, UnicodeError):
+                    payload = None
+                if payload is not None:
+                    declared.extend(self._declared_user_ids(payload))
+
+        for supplied in declared:
+            if str(supplied) != actor:
+                return JSONResponse(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    content={
+                        "detail": "User scope mismatch",
+                        "error": "Forbidden",
+                        "message": "Request user_id must match the authenticated principal",
+                    },
+                )
+        return None
 
     def _extract_api_key(self, request: Request) -> tuple[Optional[str], Optional[JSONResponse]]:
         """Extract API key from Authorization header. Returns (api_key, error_response)."""
@@ -107,7 +200,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
         )
         if not is_admin_endpoint:
             return None
-        user = await auth_service.get_user(UUID(user_id))
+        try:
+            user = await auth_service.get_user(UUID(str(user_id)))
+        except Exception:
+            user = None
+        request.state.is_admin = bool(user and user.is_admin)
         if not user or not user.is_admin:
             return JSONResponse(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -186,26 +283,21 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         auth_required = (
             os.getenv("USER_AUTH_ENABLED", "false").lower() == "true"
+            or user_auth_enabled
             or getattr(request.app.state, "user_auth_enabled", False)
         )
-        if not auth_service and auth_required:
+        # Local mode: auth disabled at startup via USER_AUTH_ENABLED=false.
+        # This is the only supported bypass; request headers cannot override it.
+        if not auth_required:
+            self._set_local_state(request)
+            return cast(Response, await call_next(request))
+        if not auth_service:
             return JSONResponse(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 content={"error": "Authentication service unavailable"},
             )
-        if not auth_service:
-            return cast(Response, await call_next(request))
 
         start_time = time.time()
-
-        # Local mode: auth disabled at startup via USER_AUTH_ENABLED=false.
-        # This is the only supported bypass request headers cannot override it.
-        if not user_auth_enabled and not auth_required:
-            request.state.user_id = None
-            request.state.api_key_id = None
-            request.state.tier = "local"
-            request.state.is_local_mode = True
-            return cast(Response, await call_next(request))
 
         # Extract and validate API key
         api_key, error_response = self._extract_api_key(request)
@@ -231,11 +323,17 @@ class AuthMiddleware(BaseHTTPMiddleware):
         request.state.tier = key_data["tier"]
         request.state.scopes = key_data["scopes"]
         request.state.is_local_mode = False
+        request.state.is_admin = None
 
-        # Check admin access
+        # Check admin access on admin-prefixed endpoints
         admin_error = await self._check_admin_access(request, auth_service, key_data["user_id"])
         if admin_error:
             return admin_error
+
+        # Bind any user-scoped query/body identifiers to the authenticated principal
+        scope_error = await self._enforce_tenant_scope(request, key_data)
+        if scope_error:
+            return scope_error
 
         # Check rate limits
         rate_error = await self._check_rate_limit(request, rate_limiter, key_data)
@@ -263,29 +361,44 @@ class AuthMiddleware(BaseHTTPMiddleware):
             raise
 
 
+async def is_admin_request(request: Request) -> bool:
+    """Return True only for explicitly trusted local mode or authenticated admins."""
+    if getattr(request.state, "is_local_mode", False):
+        return True
+    user_id = getattr(request.state, "user_id", None)
+    if user_id is None:
+        return False
+    cached = getattr(request.state, "is_admin", None)
+    if isinstance(cached, bool):
+        return cached
+    auth_service = getattr(request.app.state, "auth_service", None)
+    if auth_service is None:
+        request.state.is_admin = False
+        return False
+    try:
+        user = await auth_service.get_user(UUID(str(user_id)))
+    except Exception:
+        request.state.is_admin = False
+        return False
+    is_admin = bool(user and getattr(user, "is_admin", False))
+    request.state.is_admin = is_admin
+    return is_admin
+
+
 async def require_admin(request: Request) -> None:
-    """Dependency to require admin access.
-
-    Args:
-        request: FastAPI request with state
-
-    Raises:
-        HTTPException: If user is not admin
-    """
-    # Local mode (USER_AUTH_ENABLED=false at startup) has admin access
-    if hasattr(request.state, "is_local_mode") and request.state.is_local_mode:
+    """Dependency to require a verified administrator principal."""
+    if getattr(request.state, "is_local_mode", False):
         return
-
-    # Check if user_id is present (authenticated)
-    if not hasattr(request.state, "user_id") or request.state.user_id is None:
+    if getattr(request.state, "user_id", None) is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required",
         )
-
-    # This should be verified by middleware, but double-check
-    # The middleware already checks admin status, but we can add extra validation here if needed
-    pass
+    if not await is_admin_request(request):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required",
+        )
 
 
 async def require_scope(request: Request, required_scope: str) -> None:

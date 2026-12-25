@@ -4,10 +4,11 @@ import logging
 from datetime import datetime
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from hippocampai.api.deps import get_memory_client
+from hippocampai.api.tenant_scope import authenticated_owner
 from hippocampai.client import MemoryClient
 
 logger = logging.getLogger(__name__)
@@ -179,12 +180,16 @@ def list_intents(
 @router.get("/intents/{intent_id}", response_model=IntentResponse)
 def get_intent(
     intent_id: str,
+    request: Request,
     client: MemoryClient = Depends(get_memory_client),
 ) -> IntentResponse:
-    """Get a single prospective intent."""
+    """Get a single prospective intent owned by the authenticated user."""
     _check_enabled(client)
     intent = client.prospective.get_intent(intent_id)
     if intent is None:
+        raise HTTPException(status_code=404, detail="Intent not found")
+    actor = authenticated_owner(request, write=False)
+    if actor is not None and str(intent.user_id) != actor:
         raise HTTPException(status_code=404, detail="Intent not found")
     return _intent_to_response(intent)
 

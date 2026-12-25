@@ -3,10 +3,11 @@
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from hippocampai.api.deps import get_memory_client
+from hippocampai.api.tenant_scope import authenticated_owner
 from hippocampai.client import MemoryClient
 from hippocampai.triggers.trigger_manager import (
     Trigger,
@@ -131,11 +132,15 @@ def remove_trigger(
 @router.get("/triggers/{trigger_id}/history")
 def get_trigger_history(
     trigger_id: str,
+    request: Request,
     client: MemoryClient = Depends(get_memory_client),
 ) -> list[dict[str, Any]]:
-    """Get fire history for a trigger."""
+    """Get fire history for a trigger owned by the authenticated user."""
     trigger = client.trigger_manager.get_trigger(trigger_id)
     if trigger is None:
+        raise HTTPException(status_code=404, detail="Trigger not found")
+    actor = authenticated_owner(request, write=False)
+    if actor is not None and str(trigger.user_id) != actor:
         raise HTTPException(status_code=404, detail="Trigger not found")
 
     fires = client.trigger_manager.get_fire_history(trigger_id)

@@ -7,11 +7,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from hippocampai.api.deps import get_memory_client
+from hippocampai.api.middleware import require_admin
 from hippocampai.client import MemoryClient
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/v1/admin/embeddings", tags=["migration"])
+router = APIRouter(
+    prefix="/v1/admin/embeddings", tags=["migration"], dependencies=[Depends(require_admin)]
+)
 
 
 class MigrationStartRequest(BaseModel):
