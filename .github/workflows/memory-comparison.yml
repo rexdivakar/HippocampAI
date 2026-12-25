@@ -7,6 +7,9 @@ on:
     paths:
       - '.github/workflows/memory-comparison.yml'
       - 'bench/compare_memory.py'
+      - 'src/hippocampai/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
       - 'bench/profile_memory.py'
       - 'bench/bench_native_rrf.py'
       - 'bench/native_rrf.rs'
