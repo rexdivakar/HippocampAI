@@ -40,6 +40,29 @@ current measured baseline and safety/cleanup details. This runner is for
 baseline/profiling only; the published framework comparison still runs in its
 isolated GitHub Actions workflow.
 
+
+## Phase 20 scalable retrieval benchmark
+
+`bench/scalable_retrieval.py` complements the isolated CI benchmark with a
+synthetic keyword-retrieval workload that exercises the bounded per-tenant BM25
+cache across tenant counts and corpus sizes. The scheduled/manual GitHub Actions
+benchmark workflow (`qdrant-cloud.yml` -> `benchmark` + `publish-benchmark`)
+runs `bench/ci_scalable_benchmark.py`, renders graphs with
+`scripts/render_phase20_scalable_report.py`, and publishes the SVG graphs plus
+JSON data to the `benchmark-results` branch referenced by README.
+
+Local preview:
+
+```bash
+python -m bench.scalable_retrieval --tenants 8 --memories 500 --queries 5
+python -m bench.ci_scalable_benchmark
+python scripts/render_phase20_scalable_report.py phase20-scalable-retrieval.json \
+  /tmp/benchmark-public --commit "$(git rev-parse HEAD)" --run-id 123456789
+```
+
+These are synthetic BM25-cache microbenchmarks, not end-to-end Qdrant/vector/
+reranker measurements or production-capacity claims.
+
 ## What's Measured
 
 ### Ingestion Throughput
