@@ -25,6 +25,12 @@ class Config(BaseSettings):
     redis_cache_ttl: int = Field(default=300, validation_alias="REDIS_CACHE_TTL")  # 5 minutes
     redis_max_connections: int = Field(default=100, validation_alias="REDIS_MAX_CONNECTIONS")
     redis_min_idle: int = Field(default=10, validation_alias="REDIS_MIN_IDLE")
+    local_cache_max_entries: int = Field(
+        default=10000, gt=0, validation_alias="LOCAL_CACHE_MAX_ENTRIES"
+    )
+    local_cache_max_bytes: int = Field(
+        default=33554432, gt=0, validation_alias="LOCAL_CACHE_MAX_BYTES"
+    )
 
     # Deployment profile: auto, embedded (library-only), standalone, or distributed.
     deployment_profile: Literal["auto", "embedded", "standalone", "distributed"] = Field(

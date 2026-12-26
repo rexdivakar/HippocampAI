@@ -11,6 +11,7 @@ import fnmatch
 import json
 import logging
 import time
+from collections import OrderedDict
 from typing import Any, Optional, Set
 
 from hippocampai.storage.redis_store import (
@@ -59,37 +60,86 @@ class LocalRedisKVStore:
 
     _client = None  # parity with AsyncRedisKVStore for health-check code paths
 
-    def __init__(self) -> None:
-        self._values: dict[str, Any] = {}
+    def __init__(self, max_entries: int = 10000, max_bytes: int = 32 * 1024 * 1024) -> None:
+        if max_entries <= 0:
+            raise ValueError("max_entries must be > 0")
+        if max_bytes <= 0:
+            raise ValueError("max_bytes must be > 0")
+        self.max_entries = max_entries
+        self.max_bytes = max_bytes
+        self._values: OrderedDict[str, Any] = OrderedDict()
         self._expires: dict[str, float] = {}
+        self._sizes: dict[str, int] = {}
+        self._total_bytes = 0
+
+    @staticmethod
+    def _value_size(value: Any) -> int:
+        if isinstance(value, str):
+            return len(value.encode("utf-8"))
+        if isinstance(value, set):
+            return sum(len(str(item).encode("utf-8")) + 8 for item in value)
+        try:
+            return len(json.dumps(value, default=_json_serializer).encode("utf-8"))
+        except Exception:
+            return len(str(value).encode("utf-8"))
+
+    def _remove_raw(self, key: str) -> bool:
+        existed = key in self._values
+        self._values.pop(key, None)
+        self._expires.pop(key, None)
+        removed_size = self._sizes.pop(key, 0)
+        self._total_bytes = max(0, self._total_bytes - removed_size)
+        return existed
 
     def _purge(self, key: str) -> None:
         expiry = self._expires.get(key)
         if expiry is not None and time.monotonic() >= expiry:
-            self._values.pop(key, None)
-            self._expires.pop(key, None)
+            self._remove_raw(key)
 
     def _purge_all(self) -> None:
         for key in list(self._expires):
             self._purge(key)
 
+    def _evict_if_needed(self, protected_key: Optional[str] = None) -> None:
+        while self._values and (
+            len(self._values) > self.max_entries or self._total_bytes > self.max_bytes
+        ):
+            oldest = next(iter(self._values))
+            if oldest == protected_key and len(self._values) == 1:
+                if self._total_bytes > self.max_bytes:
+                    self._remove_raw(oldest)
+                break
+            if oldest == protected_key:
+                # Find the next oldest key to preserve the newly written key.
+                candidates = [k for k in self._values if k != protected_key]
+                if not candidates:
+                    break
+                oldest = candidates[0]
+            self._remove_raw(oldest)
+
     def _set_raw(self, key: str, value: Any, ttl_seconds: Optional[int] = None) -> None:
+        self._remove_raw(key)
+        size = self._value_size(value)
+        if size > self.max_bytes:
+            logger.warning("Skipping local cache entry %s exceeding max_bytes", key)
+            return
         self._values[key] = value
+        self._sizes[key] = size
+        self._total_bytes += size
         if ttl_seconds:
             self._expires[key] = time.monotonic() + ttl_seconds
-        else:
-            self._expires.pop(key, None)
+        self._evict_if_needed(protected_key=key)
 
     def _get_raw(self, key: str) -> Optional[Any]:
         self._purge(key)
-        return self._values.get(key)
+        value = self._values.get(key)
+        if value is not None:
+            self._values.move_to_end(key)
+        return value
 
     def _delete(self, key: str) -> bool:
         self._purge(key)
-        existed = key in self._values
-        self._values.pop(key, None)
-        self._expires.pop(key, None)
-        return existed
+        return self._remove_raw(key)
 
     def _sadd(self, key: str, *values: str) -> int:
         self._purge(key)
@@ -97,10 +147,16 @@ class LocalRedisKVStore:
         if current is None:
             current = set()
             self._values[key] = current
+            self._sizes[key] = 0
+            self._values.move_to_end(key)
         if not isinstance(current, set):
             raise TypeError(f"Key {key!r} does not hold a set")
         before = len(current)
         current.update(str(value) for value in values)
+        new_size = self._value_size(current)
+        self._total_bytes += new_size - self._sizes.get(key, 0)
+        self._sizes[key] = new_size
+        self._evict_if_needed(protected_key=key)
         return len(current) - before
 
     def _srem(self, key: str, *values: str) -> int:
@@ -112,8 +168,11 @@ class LocalRedisKVStore:
         for value in values:
             current.discard(str(value))
         if not current:
-            self._values.pop(key, None)
-            self._expires.pop(key, None)
+            self._remove_raw(key)
+        else:
+            new_size = self._value_size(current)
+            self._total_bytes += new_size - self._sizes.get(key, 0)
+            self._sizes[key] = new_size
         return before - len(current)
 
     async def connect(self) -> None:
@@ -152,10 +211,21 @@ class LocalRedisKVStore:
     async def clear(self) -> None:
         self._values.clear()
         self._expires.clear()
+        self._sizes.clear()
+        self._total_bytes = 0
 
     async def size(self) -> int:
         self._purge_all()
         return len(self._values)
+
+    def stats(self) -> dict[str, int]:
+        self._purge_all()
+        return {
+            "entries": len(self._values),
+            "bytes": self._total_bytes,
+            "max_entries": self.max_entries,
+            "max_bytes": self.max_bytes,
+        }
 
     async def sadd(self, key: str, *values: str) -> int:
         return self._sadd(key, *values)
@@ -184,9 +254,11 @@ class LocalMemoryKVStore(AsyncMemoryKVStore):
         cache_ttl: int = 300,
         max_connections: int = 100,
         min_idle: int = 10,
+        max_entries: int = 10000,
+        max_bytes: int = 32 * 1024 * 1024,
     ) -> None:
         del redis_url, max_connections, min_idle
-        self.store = LocalRedisKVStore()
+        self.store = LocalRedisKVStore(max_entries=max_entries, max_bytes=max_bytes)
         self.cache_ttl = cache_ttl
 
     @property
@@ -204,6 +276,8 @@ async def create_memory_kv_store(
     max_connections: int = 100,
     min_idle: int = 10,
     backend: str = "auto",
+    max_entries: int = 10000,
+    max_bytes: int = 32 * 1024 * 1024,
 ) -> AsyncMemoryKVStore:
     """Create a cache store according to ``CACHE_BACKEND``.
 
@@ -216,7 +290,7 @@ async def create_memory_kv_store(
 
     if choice == "local":
         logger.info("Using process-local memory cache (no Redis)")
-        return LocalMemoryKVStore(cache_ttl=cache_ttl)
+        return LocalMemoryKVStore(cache_ttl=cache_ttl, max_entries=max_entries, max_bytes=max_bytes)
 
     store = AsyncMemoryKVStore(
         redis_url=redis_url,
@@ -238,4 +312,4 @@ async def create_memory_kv_store(
             "Redis cache unavailable (%s); falling back to process-local cache",
             type(exc).__name__,
         )
-        return LocalMemoryKVStore(cache_ttl=cache_ttl)
+        return LocalMemoryKVStore(cache_ttl=cache_ttl, max_entries=max_entries, max_bytes=max_bytes)

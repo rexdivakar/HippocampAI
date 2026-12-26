@@ -26,6 +26,7 @@ class JobStatus(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    DEAD_LETTER = "dead_letter"
 
 
 def _utcnow() -> datetime:
@@ -73,6 +74,9 @@ class JobRecord:
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    lease_owner: Optional[str] = None
+    lease_expires_at: Optional[datetime] = None
+    fencing_token: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -93,6 +97,9 @@ class JobRecord:
             "updated_at": _iso(self.updated_at) if self.updated_at else None,
             "started_at": _iso(self.started_at) if self.started_at else None,
             "completed_at": _iso(self.completed_at) if self.completed_at else None,
+            "lease_owner": self.lease_owner,
+            "lease_expires_at": _iso(self.lease_expires_at) if self.lease_expires_at else None,
+            "fencing_token": self.fencing_token,
         }
 
 
@@ -146,7 +153,10 @@ class SQLiteJobQueue:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     started_at TEXT,
-                    completed_at TEXT
+                    completed_at TEXT,
+                    lease_owner TEXT,
+                    lease_expires_at TEXT,
+                    fencing_token INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_background_jobs_due
                     ON background_jobs(status, enabled, run_at);
@@ -154,6 +164,18 @@ class SQLiteJobQueue:
                     ON background_jobs(job_key);
                 """
             )
+            # Add lease/fencing columns to databases created by older versions.
+            cursor = await conn.execute("PRAGMA table_info(background_jobs)")
+            columns = {row[1] for row in await cursor.fetchall()}
+            for name, definition in (
+                ("lease_owner", "TEXT"),
+                ("lease_expires_at", "TEXT"),
+                ("fencing_token", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if name not in columns:
+                    await conn.execute(
+                        f"ALTER TABLE background_jobs ADD COLUMN {name} {definition}"
+                    )
             await conn.commit()
             if self.db_path != ":memory:":
                 try:
@@ -191,6 +213,11 @@ class SQLiteJobQueue:
             updated_at=_parse_dt(row["updated_at"]),
             started_at=_parse_dt(row["started_at"]),
             completed_at=_parse_dt(row["completed_at"]),
+            lease_owner=row["lease_owner"] if "lease_owner" in row.keys() else None,
+            lease_expires_at=_parse_dt(
+                row["lease_expires_at"] if "lease_expires_at" in row.keys() else None
+            ),
+            fencing_token=int(row["fencing_token"] or 0) if "fencing_token" in row.keys() else 0,
         )
 
     async def _fetch_one(self, query: str, params: tuple[Any, ...]) -> Any:
@@ -371,12 +398,19 @@ class SQLiteJobQueue:
             )
             await self._conn.commit()
 
-    async def claim_next(self, now: Optional[datetime] = None) -> Optional[JobRecord]:
-        """Atomically move the next due pending job to running and return it."""
+    async def claim_next(
+        self,
+        now: Optional[datetime] = None,
+        *,
+        worker_id: Optional[str] = None,
+        lease_seconds: float = 300.0,
+    ) -> Optional[JobRecord]:
+        """Atomically claim the next due job with a lease and fencing token."""
         async with self._lock:
             await self._ensure_connected()
             current = now or _utcnow()
             now_iso = _iso(current)
+            lease_until = current + timedelta(seconds=max(1.0, float(lease_seconds)))
             row = await self._fetch_one(
                 """
                 SELECT * FROM background_jobs
@@ -392,10 +426,18 @@ class SQLiteJobQueue:
                 """
                 UPDATE background_jobs
                 SET status = 'running', attempts = attempts + 1,
-                    started_at = ?, completed_at = NULL, updated_at = ?
+                    started_at = ?, completed_at = NULL, updated_at = ?,
+                    lease_owner = ?, lease_expires_at = ?,
+                    fencing_token = COALESCE(fencing_token, 0) + 1
                 WHERE id = ? AND status = 'pending'
                 """,
-                (now_iso, now_iso, row["id"]),
+                (
+                    now_iso,
+                    now_iso,
+                    worker_id or "worker",
+                    _iso(lease_until),
+                    row["id"],
+                ),
             )
             await self._conn.commit()
             updated = await self._fetch_one(
@@ -403,16 +445,140 @@ class SQLiteJobQueue:
             )
             return self._row_to_job(updated)
 
+    async def heartbeat(
+        self,
+        job_id: str,
+        *,
+        worker_id: Optional[str] = None,
+        fencing_token: Optional[int] = None,
+        lease_seconds: float = 300.0,
+        now: Optional[datetime] = None,
+    ) -> Optional[JobRecord]:
+        """Extend a running job's lease; reject stale workers via fencing token."""
+        async with self._lock:
+            await self._ensure_connected()
+            current = now or _utcnow()
+            row = await self._fetch_one("SELECT * FROM background_jobs WHERE id = ?", (job_id,))
+            if row is None or row["status"] != "running":
+                return None
+            if worker_id is not None and row["lease_owner"] not in (None, worker_id):
+                return None
+            if fencing_token is not None and int(row["fencing_token"] or 0) != int(fencing_token):
+                return None
+            lease_until = current + timedelta(seconds=max(1.0, float(lease_seconds)))
+            await self._conn.execute(
+                """
+                UPDATE background_jobs
+                SET lease_expires_at = ?, updated_at = ?
+                WHERE id = ? AND status = 'running' AND fencing_token = ?
+                """,
+                (_iso(lease_until), _iso(current), job_id, int(row["fencing_token"] or 0)),
+            )
+            await self._conn.commit()
+            updated = await self._fetch_one("SELECT * FROM background_jobs WHERE id = ?", (job_id,))
+            return self._row_to_job(updated)
+
+    async def recover_expired_leases(
+        self, now: Optional[datetime] = None, max_lease_seconds: Optional[float] = None
+    ) -> int:
+        """Requeue only running jobs whose lease has expired (lease-aware recovery)."""
+        async with self._lock:
+            await self._ensure_connected()
+            current = now or _utcnow()
+            now_iso = _iso(current)
+            threshold = current
+            if max_lease_seconds is not None:
+                threshold = current - timedelta(seconds=max_lease_seconds)
+            cursor = await self._conn.execute(
+                """
+                UPDATE background_jobs
+                SET status = 'pending', run_at = ?, started_at = NULL,
+                    lease_owner = NULL, lease_expires_at = NULL,
+                    attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
+                    updated_at = ?
+                WHERE status = 'running' AND (
+                    lease_expires_at IS NULL OR lease_expires_at <= ?
+                )
+                """,
+                (now_iso, now_iso, _iso(threshold)),
+            )
+            await self._conn.commit()
+            return int(cursor.rowcount or 0)
+
+    async def move_to_dead_letter(
+        self, job_id: str, reason: str = "manual", now: Optional[datetime] = None
+    ) -> Optional[JobRecord]:
+        """Move a failed/exhausted job to dead-letter for explicit operator triage."""
+        async with self._lock:
+            await self._ensure_connected()
+            now_iso = _iso(now or _utcnow())
+            await self._conn.execute(
+                """
+                UPDATE background_jobs
+                SET status = 'dead_letter', last_error = ?, completed_at = ?,
+                    lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+                WHERE id = ? AND status IN ('failed', 'pending', 'running')
+                """,
+                (reason[:1000], now_iso, now_iso, job_id),
+            )
+            await self._conn.commit()
+            row = await self._fetch_one("SELECT * FROM background_jobs WHERE id = ?", (job_id,))
+            return self._row_to_job(row) if row is not None else None
+
+    async def requeue_dead_letter(
+        self, job_id: str, now: Optional[datetime] = None
+    ) -> Optional[JobRecord]:
+        """Requeue a dead-letter job with reset attempts and cleared lease."""
+        async with self._lock:
+            await self._ensure_connected()
+            now_iso = _iso(now or _utcnow())
+            cursor = await self._conn.execute(
+                """
+                UPDATE background_jobs
+                SET status = 'pending', attempts = 0, run_at = ?, started_at = NULL,
+                    completed_at = NULL, last_error = NULL, lease_owner = NULL,
+                    lease_expires_at = NULL, updated_at = ?
+                WHERE id = ? AND status = 'dead_letter'
+                """,
+                (now_iso, now_iso, job_id),
+            )
+            await self._conn.commit()
+            if not cursor.rowcount:
+                return None
+            row = await self._fetch_one("SELECT * FROM background_jobs WHERE id = ?", (job_id,))
+            return self._row_to_job(row) if row is not None else None
+
+    async def list_dead_letters(self, limit: int = 100) -> list[JobRecord]:
+        """List failed and dead-letter jobs for diagnostics/triage."""
+        async with self._lock:
+            await self._ensure_connected()
+            cursor = await self._conn.execute(
+                """
+                SELECT * FROM background_jobs
+                WHERE status IN ('failed', 'dead_letter')
+                ORDER BY updated_at DESC LIMIT ?
+                """,
+                (max(1, min(limit, 1000)),),
+            )
+            return [self._row_to_job(row) for row in await cursor.fetchall()]
+
     async def complete(
         self,
         job_id: str,
         result: Any = None,
         now: Optional[datetime] = None,
+        *,
+        worker_id: Optional[str] = None,
+        fencing_token: Optional[int] = None,
     ) -> Optional[JobRecord]:
         async with self._lock:
             await self._ensure_connected()
             row = await self._fetch_one("SELECT * FROM background_jobs WHERE id = ?", (job_id,))
             if row is None:
+                return None
+            if worker_id is not None and row["lease_owner"] not in (None, worker_id):
+                return None
+            if fencing_token is not None and int(row["fencing_token"] or 0) != int(fencing_token):
                 return None
             current = now or _utcnow()
             now_iso = _iso(current)
@@ -423,7 +589,8 @@ class SQLiteJobQueue:
                     """
                     UPDATE background_jobs
                     SET status = 'pending', attempts = 0, run_at = ?, started_at = NULL,
-                        completed_at = ?, result = ?, last_error = NULL, updated_at = ?
+                        completed_at = ?, result = ?, last_error = NULL, updated_at = ?,
+                        lease_owner = NULL, lease_expires_at = NULL
                     WHERE id = ?
                     """,
                     (_iso(next_run), now_iso, result_json, now_iso, job_id),
@@ -433,7 +600,8 @@ class SQLiteJobQueue:
                     """
                     UPDATE background_jobs
                     SET status = 'completed', completed_at = ?, result = ?,
-                        last_error = NULL, updated_at = ?
+                        last_error = NULL, updated_at = ?,
+                        lease_owner = NULL, lease_expires_at = NULL
                     WHERE id = ?
                     """,
                     (now_iso, result_json, now_iso, job_id),
@@ -447,11 +615,18 @@ class SQLiteJobQueue:
         job_id: str,
         error: str,
         now: Optional[datetime] = None,
+        *,
+        worker_id: Optional[str] = None,
+        fencing_token: Optional[int] = None,
     ) -> Optional[JobRecord]:
         async with self._lock:
             await self._ensure_connected()
             row = await self._fetch_one("SELECT * FROM background_jobs WHERE id = ?", (job_id,))
             if row is None:
+                return None
+            if worker_id is not None and row["lease_owner"] not in (None, worker_id):
+                return None
+            if fencing_token is not None and int(row["fencing_token"] or 0) != int(fencing_token):
                 return None
             current = now or _utcnow()
             now_iso = _iso(current)
@@ -468,7 +643,8 @@ class SQLiteJobQueue:
                     """
                     UPDATE background_jobs
                     SET status = 'pending', run_at = ?, started_at = NULL,
-                        completed_at = NULL, last_error = ?, updated_at = ?
+                        completed_at = NULL, last_error = ?, updated_at = ?,
+                        lease_owner = NULL, lease_expires_at = NULL
                     WHERE id = ?
                     """,
                     (_iso(retry_at), error, now_iso, job_id),
@@ -479,7 +655,8 @@ class SQLiteJobQueue:
                     """
                     UPDATE background_jobs
                     SET status = 'pending', attempts = 0, run_at = ?, started_at = NULL,
-                        completed_at = ?, last_error = ?, updated_at = ?
+                        completed_at = ?, last_error = ?, updated_at = ?,
+                        lease_owner = NULL, lease_expires_at = NULL
                     WHERE id = ?
                     """,
                     (_iso(next_run), now_iso, error, now_iso, job_id),
@@ -488,7 +665,8 @@ class SQLiteJobQueue:
                 await self._conn.execute(
                     """
                     UPDATE background_jobs
-                    SET status = 'failed', completed_at = ?, last_error = ?, updated_at = ?
+                    SET status = 'failed', completed_at = ?, last_error = ?, updated_at = ?,
+                        lease_owner = NULL, lease_expires_at = NULL
                     WHERE id = ?
                     """,
                     (now_iso, error, now_iso, job_id),
