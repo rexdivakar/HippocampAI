@@ -11,6 +11,7 @@ from hippocampai.adapters.factory import create_llm
 from hippocampai.adapters.llm_base import BaseLLM
 from hippocampai.config import Config, get_config
 from hippocampai.consistency import (
+    LifecycleStateStore,
     MemoryMutationCoordinator,
     MutationStore,
     request_hash,
@@ -219,14 +220,16 @@ class MemoryClient:
 
         # Initialize components
         self.mutation_coordinator: Optional[MemoryMutationCoordinator] = None
+        self.lifecycle_store: Optional[LifecycleStateStore] = None
         if getattr(self.config, "enable_mutation_coordination", True):
             try:
                 self.mutation_coordinator = MemoryMutationCoordinator(
                     MutationStore(self.config.sqlite_path)
                 )
+                self.lifecycle_store = LifecycleStateStore(self.config.sqlite_path)
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
-                    "Mutation coordination unavailable for SQLite path %s: %s",
+                    "Durable lifecycle state unavailable for SQLite path %s: %s",
                     self.config.sqlite_path,
                     type(exc).__name__,
                 )
@@ -309,6 +312,7 @@ class MemoryClient:
 
         self.feedback_manager = FeedbackManager(
             feedback_window_days=self.config.feedback_window_days,
+            state_store=getattr(self, "lifecycle_store", None),
         )
         self.retriever.feedback_manager = self.feedback_manager
 
@@ -350,6 +354,7 @@ class MemoryClient:
         self.retention_manager = RetentionPolicyManager(
             qdrant_store=self.qdrant,
             delete_callback=self.delete_memory,
+            state_store=getattr(self, "lifecycle_store", None),
         )
         self.context_injector = ContextInjector()
         self.multiagent = MultiAgentManager()  # Multi-agent support
@@ -378,6 +383,7 @@ class MemoryClient:
             self.truth_maintenance = TruthMaintenanceSystem(
                 conflict_resolver=self.conflict_resolver,
                 config=self.config,
+                state_store=getattr(self, "lifecycle_store", None),
             )
 
         # NEW: Memory Lifecycle Management
