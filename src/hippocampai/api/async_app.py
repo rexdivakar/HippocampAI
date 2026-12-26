@@ -150,16 +150,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     mutation_store = None
     lifecycle_store = None
     if config.enable_mutation_coordination:
-        from hippocampai.consistency import MutationStore
-        from hippocampai.consistency.lifecycle_store import LifecycleStateStore
+        from hippocampai.consistency import (
+            create_lifecycle_state_store,
+            create_mutation_store,
+        )
 
-        mutation_store = MutationStore(config.sqlite_path)
-        lifecycle_store = LifecycleStateStore(config.sqlite_path)
+        mutation_store = create_mutation_store(config)
+        lifecycle_store = create_lifecycle_state_store(config)
         app.state.mutation_store = mutation_store
         app.state.lifecycle_store = lifecycle_store
         logger.info(
-            "Mutation coordination initialized (sqlite=%s)",
-            config.sqlite_path,
+            "Mutation coordination initialized (backend=%s, db_type=%s)",
+            getattr(mutation_store, "db_path", config.sqlite_path),
+            config.db_type,
         )
     else:
         app.state.mutation_store = None
@@ -226,6 +229,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             retention_policy_interval_seconds=config.retention_policy_interval_seconds,
             job_retention_days=config.jobs_retention_days,
             job_prune_interval_seconds=config.jobs_prune_interval_seconds,
+            mutation_retention_days=config.mutation_retention_days,
+            tombstone_retention_days=config.tombstone_retention_days,
+            mutation_prune_interval_seconds=config.mutation_prune_interval_seconds,
         )
         await _background_tasks.start()
         app.state.background_tasks = _background_tasks
@@ -253,6 +259,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await _job_queue.close()
     if _redis_store:
         await _redis_store.close()
+    for attr in ("mutation_store", "lifecycle_store"):
+        store = getattr(app.state, attr, None)
+        close = getattr(store, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # noqa: BLE001
+                logger.warning("Failed to close %s", attr, exc_info=True)
     if hasattr(app.state, "db_pool") and app.state.db_pool:
         await app.state.db_pool.close()
         logger.info("Database connection pool closed")

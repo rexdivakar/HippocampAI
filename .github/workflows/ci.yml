@@ -168,6 +168,19 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: hippocampai_test
+          POSTGRES_USER: hippocampai
+          POSTGRES_PASSWORD: ci-local-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hippocampai -d hippocampai_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
       qdrant:
         image: qdrant/qdrant:v1.20.4
         env:
@@ -180,6 +193,11 @@ jobs:
       QDRANT_API_KEY: ci-local-only-not-a-secret
       QDRANT_TEST_NAMESPACE: ci-${{ github.run_id }}-${{ github.run_attempt }}
       REDIS_URL: redis://127.0.0.1:6379
+      POSTGRES_TEST_HOST: 127.0.0.1
+      POSTGRES_TEST_PORT: "5432"
+      POSTGRES_TEST_DB: hippocampai_test
+      POSTGRES_TEST_USER: hippocampai
+      POSTGRES_TEST_PASSWORD: ci-local-password
       AUTH_ENABLED: "false"
       USER_AUTH_ENABLED: "false"
       PYTHONUNBUFFERED: "1"

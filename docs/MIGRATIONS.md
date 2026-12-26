@@ -1,0 +1,79 @@
+# Metadata migrations, PostgreSQL backup, and standalone migration
+
+`hippocampai-metadata` is the supported migration runner for auth/audit/outbox/
+lifecycle metadata on both SQLite and PostgreSQL. Legacy `alembic.ini`/`alembic/`
+are deprecated compatibility history only.
+
+## Apply and verify migrations
+
+```bash
+hippocampai-metadata --json profile
+hippocampai-metadata --json status
+hippocampai-metadata --json migrate --dry-run
+hippocampai-metadata --json migrate
+```
+
+Current shipped revisions:
+
+- `0001` baseline users/API keys/sessions/audit/organization schema
+- `0002` durable memory mutation outbox, tombstones, and entity versions
+- `0003` persistent lifecycle state (feedback, TMS, retention policies)
+
+`DEPLOYMENT_PROFILE=distributed` requires `DB_TYPE=postgres`; the Compose API
+entrypoint runs `python -m hippocampai.deployment migrate` before serving.
+
+## Adding an incremental migration
+
+1. Add dialect-specific up/down SQL under `src/hippocampai/auth/migrations/`.
+2. Register a new `Migration("0004", ...)` entry in
+   `src/hippocampai/deployment/metadata.py` with SQLite and PostgreSQL paths and
+   rollback SQL.
+3. Add a test in `tests/test_deployment_metadata.py` for SQLite and a live
+   PostgreSQL assertion in `tests/test_postgres_integration.py` (CI supplies a
+   disposable `postgres:17-alpine` service).
+4. Run `migrate --dry-run`, `migrate`, idempotent re-apply, and a rollback/re-apply
+   drill against disposable data.
+
+## PostgreSQL metadata backup and restore
+
+```bash
+export DB_TYPE=postgres POSTGRES_HOST=... POSTGRES_PORT=5432 \
+  POSTGRES_DB=hippocampai POSTGRES_USER=hippocampai POSTGRES_PASSWORD=...
+
+hippocampai-metadata --json backup --output /backups/pg-metadata
+hippocampai-metadata --json restore /backups/pg-metadata --force
+hippocampai-metadata --json cleanup-backups /backups --max-backups 7 --older-than-days 30
+```
+
+PostgreSQL backups use `pg_dump --format=custom`, store a SHA-256 manifest, and
+validate checksums. Restore requires `--force`, writes a pre-restore safety
+backup, resets the `public` schema, and restores with `pg_restore`. Requires
+`pg_dump`/`pg_restore` on PATH (or `PG_DUMP_BIN`/`PG_RESTORE_BIN` overrides) and
+PostgreSQL credentials in the environment.
+
+## Move metadata from PostgreSQL to standalone SQLite
+
+```bash
+export DB_TYPE=postgres POSTGRES_HOST=... POSTGRES_PASSWORD=...
+hippocampai-metadata --json migrate-to-sqlite \
+  --sqlite-path /var/lib/hippocampai/hippocampai_auth.db --dry-run
+hippocampai-metadata --json migrate-to-sqlite \
+  --sqlite-path /var/lib/hippocampai/hippocampai_auth.db
+```
+
+The migrator copies supported metadata tables into a temporary SQLite database,
+runs schema head + integrity checks, and atomically replaces the destination.
+Existing destinations require `--overwrite` and leave a
+`.pre-migration-<timestamp>` safety copy. Redis cache state is disposable and is
+not migrated; Qdrant memory vectors remain in Qdrant and should be coordinated
+through Qdrant snapshots/backup tooling.
+
+## Retention
+
+Background maintenance includes `maintenance:prune_consistency` (durable task
+`prune_consistency`) for terminal mutation outbox rows and optional expired
+tombstones. Configuration:
+
+- `MUTATION_RETENTION_DAYS` (default 30; 0 disables pruning)
+- `TOMBSTONE_RETENTION_DAYS` (default 0 = retain tombstones indefinitely)
+- `MUTATION_PRUNE_INTERVAL_SECONDS` (default 86400)

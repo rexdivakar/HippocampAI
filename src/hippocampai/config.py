@@ -40,9 +40,18 @@ class Config(BaseSettings):
     # Auth/admin metadata database: SQLite standalone default, PostgreSQL optional.
     db_type: Literal["sqlite", "postgres"] = Field(default="sqlite", validation_alias="DB_TYPE")
     sqlite_path: str = Field(default="data/hippocampai_auth.db", validation_alias="SQLITE_PATH")
-    # Durable mutation coordination (SQLite outbox/tombstones/versions in SQLITE_PATH).
+    # Durable mutation coordination (SQLite/PostgreSQL outbox/tombstones/versions).
     enable_mutation_coordination: bool = Field(
         default=True, validation_alias="ENABLE_MUTATION_COORDINATION"
+    )
+    mutation_retention_days: int = Field(
+        default=30, ge=0, validation_alias="MUTATION_RETENTION_DAYS"
+    )
+    tombstone_retention_days: int = Field(
+        default=0, ge=0, validation_alias="TOMBSTONE_RETENTION_DAYS"
+    )
+    mutation_prune_interval_seconds: int = Field(
+        default=86400, ge=1, validation_alias="MUTATION_PRUNE_INTERVAL_SECONDS"
     )
 
     # Durable background jobs: SQLite default, in-memory legacy mode optional.
@@ -139,9 +148,7 @@ class Config(BaseSettings):
         default=0, ge=0, validation_alias="RETRIEVAL_MAX_PER_SESSION"
     )
     retrieval_max_per_type: int = Field(default=0, ge=0, validation_alias="RETRIEVAL_MAX_PER_TYPE")
-    rerank_max_candidates: int = Field(
-        default=100, ge=0, validation_alias="RERANK_MAX_CANDIDATES"
-    )
+    rerank_max_candidates: int = Field(default=100, ge=0, validation_alias="RERANK_MAX_CANDIDATES")
     bm25_max_tenants: int = Field(default=32, ge=1, validation_alias="BM25_MAX_TENANTS")
     bm25_rebuild_page_size: int = Field(
         default=1000, ge=1, validation_alias="BM25_REBUILD_PAGE_SIZE"

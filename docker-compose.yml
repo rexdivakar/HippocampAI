@@ -122,9 +122,12 @@ services:
       EMBED_MODEL_VERSION: ${EMBED_MODEL_VERSION:-1}
 
     depends_on:
-      - postgres
-      - qdrant
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
     networks:
       - hippocampai-network
     healthcheck:
@@ -136,7 +139,8 @@ services:
     volumes:
       - ./logs:/app/logs
       - hippocampai_data:/app/data
-    command: uvicorn hippocampai.api.async_app:socket_app --host 0.0.0.0 --port 8000 --workers 1
+    command: >
+      sh -ec "python -m hippocampai.deployment migrate && exec uvicorn hippocampai.api.async_app:socket_app --host 0.0.0.0 --port 8000 --workers 1"
 
   # ==================== Task Queue Services ====================
 
@@ -278,8 +282,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      # Schema auto-runs on first container start (docker-entrypoint-initdb.d)
-      - ./src/hippocampai/auth/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      # Baseline schema loads on first boot; the API entrypoint runs the
+      # versioned hippocampai-metadata migrations (0001-0003) before serving.
     networks:
       - hippocampai-network
     healthcheck:

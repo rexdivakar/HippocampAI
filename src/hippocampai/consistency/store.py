@@ -17,7 +17,7 @@ import sqlite3
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -81,6 +81,8 @@ def _iso(value: datetime) -> str:
 def _json(value: Any, default: Any) -> Any:
     if value is None:
         return default
+    if isinstance(value, (dict, list)):
+        return value
     try:
         return json.loads(value)
     except (TypeError, ValueError):
@@ -673,6 +675,33 @@ class MutationStore:
         if expected_version is not None and expected_version != actual:
             raise VersionConflictError(memory_id, expected_version, actual)
         return actual
+
+    def prune_terminal_operations(
+        self, older_than_days: int = 30, *, now: Optional[datetime] = None
+    ) -> int:
+        """Delete completed/compensated/failed outbox rows older than the cutoff."""
+        if older_than_days <= 0:
+            return 0
+        cutoff = (now or _utcnow()) - timedelta(days=older_than_days)
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM memory_mutations WHERE status IN "
+                "('completed', 'compensated', 'failed') AND updated_at < ?",
+                (_iso(cutoff),),
+            )
+            return int(cursor.rowcount or 0)
+
+    def prune_tombstones(self, older_than_days: int, *, now: Optional[datetime] = None) -> int:
+        """Optionally expire old tombstones (requires explicit positive retention)."""
+        if older_than_days <= 0:
+            return 0
+        cutoff = (now or _utcnow()) - timedelta(days=older_than_days)
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM memory_tombstones WHERE deleted_at < ?",
+                (_iso(cutoff),),
+            )
+            return int(cursor.rowcount or 0)
 
     def stats(self) -> dict[str, Any]:
         with self._connect(write=False) as conn:

@@ -20,11 +20,17 @@ from hippocampai.config import Config
 from hippocampai.deployment.metadata import (
     MetadataError,
     backup_metadata,
+    backup_postgres_metadata,
     cleanup_metadata_backups,
     migrate_metadata,
     migration_status,
     restore_metadata,
+    restore_postgres_metadata,
     rollback_metadata,
+)
+from hippocampai.deployment.portable_migration import (
+    PortableMigrationError,
+    migrate_postgres_to_sqlite,
 )
 from hippocampai.deployment.profiles import validate_deployment_profile
 
@@ -84,6 +90,14 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("backup_dir")
     restore.add_argument("--force", action="store_true")
 
+    migrate_sqlite = sub.add_parser(
+        "migrate-to-sqlite",
+        help="Export supported PostgreSQL metadata tables to standalone SQLite",
+    )
+    migrate_sqlite.add_argument("--sqlite-path", default=None, help="Destination SQLite path")
+    migrate_sqlite.add_argument("--dry-run", action="store_true")
+    migrate_sqlite.add_argument("--overwrite", action="store_true")
+
     cleanup = sub.add_parser("cleanup-backups", help="Prune expired/excess metadata backups")
     cleanup.add_argument("backup_root", help="Directory containing backup subdirectories")
     cleanup.add_argument("--max-backups", type=int, default=5)
@@ -123,17 +137,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
             return 0
         if args.command == "backup":
-            if config.db_type != "sqlite":
+            if config.db_type == "sqlite":
+                result = backup_metadata(
+                    config.sqlite_path,
+                    config.jobs_sqlite_path,
+                    args.output,
+                )
+            else:
+                result = backup_postgres_metadata(config, args.output)
+            _print(result, as_json=args.as_json)
+            return 0
+        if args.command == "migrate-to-sqlite":
+            if config.db_type != "postgres":
                 print(
-                    "ERROR: SQLite metadata backup requires DB_TYPE=sqlite. "
-                    "For PostgreSQL use pg_dump or WAL archiving.",
+                    "ERROR: migrate-to-sqlite requires DB_TYPE=postgres as the source.",
                     file=sys.stderr,
                 )
                 return 2
-            result = backup_metadata(
-                config.sqlite_path,
-                config.jobs_sqlite_path,
-                args.output,
+            result = migrate_postgres_to_sqlite(
+                config,
+                target_path=args.sqlite_path or config.sqlite_path,
+                dry_run=args.dry_run,
+                overwrite=args.overwrite,
             )
             _print(result, as_json=args.as_json)
             return 0
@@ -147,23 +172,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             _print(result, as_json=args.as_json)
             return 0
         if args.command == "restore":
-            if config.db_type != "sqlite":
-                print(
-                    "ERROR: SQLite metadata restore requires DB_TYPE=sqlite.",
-                    file=sys.stderr,
+            if config.db_type == "sqlite":
+                result = restore_metadata(
+                    args.backup_dir,
+                    config.sqlite_path,
+                    config.jobs_sqlite_path,
+                    force=args.force,
                 )
-                return 2
-            result = restore_metadata(
-                args.backup_dir,
-                config.sqlite_path,
-                config.jobs_sqlite_path,
-                force=args.force,
-            )
+            else:
+                result = restore_postgres_metadata(
+                    args.backup_dir,
+                    config,
+                    force=args.force,
+                )
             _print(result, as_json=args.as_json)
             return 0
         parser.error(f"Unknown command: {args.command}")
         return 2
-    except MetadataError as exc:
+    except (MetadataError, PortableMigrationError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # noqa: BLE001

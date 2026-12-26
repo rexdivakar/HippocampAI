@@ -69,6 +69,29 @@ only when snapshot lifecycle is managed by a separate retention system.
 atomically redact forgotten records from existing JSON/JSONL/CSV/Parquet export
 files.
 
+## PostgreSQL metadata backup, restore and standalone migration
+
+For `DB_TYPE=postgres`, the same CLI provides checksummed custom-format
+`pg_dump` backups and guarded `pg_restore` restores:
+
+```bash
+hippocampai-metadata --json backup --output /backups/pg-metadata-20261226
+hippocampai-metadata --json restore /backups/pg-metadata-20261226 --force
+```
+
+Restore validates the manifest/checksum, requires `--force`, writes a
+pre-restore safety backup, resets the public schema, and restores the dump.
+To move supported metadata to standalone SQLite:
+
+```bash
+hippocampai-metadata --json migrate-to-sqlite --sqlite-path /var/lib/hippocampai/hippocampai_auth.db --dry-run
+hippocampai-metadata --json migrate-to-sqlite --sqlite-path /var/lib/hippocampai/hippocampai_auth.db
+```
+
+Overwrites require `--overwrite` and leave a `.pre-migration-*` safety copy.
+Redis cache state is disposable and not migrated; see
+[`MIGRATIONS.md`](MIGRATIONS.md) for full details.
+
 ## Overview
 
 ### Backup Objectives
