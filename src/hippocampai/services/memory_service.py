@@ -179,6 +179,8 @@ class MemoryManagementService:
         mutation_store: Optional[MutationStore] = None,
         lifecycle_store: Optional[LifecycleStateStore] = None,
         enable_truth_maintenance: bool = True,
+        retrieval_max_per_session: int = 0,
+        retrieval_max_per_type: int = 0,
     ):
         """
         Initialize memory management service.
@@ -216,6 +218,8 @@ class MemoryManagementService:
             reranker=reranker,
             weights=weights,
             half_lives=half_lives,
+            max_per_session=retrieval_max_per_session,
+            max_per_type=retrieval_max_per_type,
         )
 
         # Initialize deduplicator
@@ -1101,6 +1105,7 @@ class MemoryManagementService:
 
         # Build filter
         query_filter = dict(filters or {})
+        include_quarantined = bool(query_filter.pop("include_quarantined", False))
         query_filter["user_id"] = user_id
         if memory_type:
             query_filter["type"] = memory_type
@@ -1119,6 +1124,8 @@ class MemoryManagementService:
                     if memory.user_id != user_id:
                         continue
                     if memory.id in hidden_ids:
+                        continue
+                    if not include_quarantined and memory.is_quarantined:
                         continue
 
                     # Apply advanced filters
@@ -1998,6 +2005,8 @@ JSON:"""
         min_access_count: Optional[int] = None,
         tags_to_preserve: Optional[list[str]] = None,
         min_confidence: Optional[float] = None,
+        min_utility_score: Optional[float] = None,
+        min_novelty_score: Optional[float] = None,
         enabled: bool = True,
     ) -> Any:
         return self.retention_manager.create_policy(
@@ -2009,6 +2018,8 @@ JSON:"""
             min_access_count=min_access_count,
             tags_to_preserve=tags_to_preserve,
             min_confidence=min_confidence,
+            min_utility_score=min_utility_score,
+            min_novelty_score=min_novelty_score,
             enabled=enabled,
         )
 
@@ -2030,6 +2041,68 @@ JSON:"""
         self, user_id: Optional[str] = None, dry_run: bool = False
     ) -> dict[str, Any]:
         return await self.retention_manager.apply_policies_async(user_id=user_id, dry_run=dry_run)
+
+    async def quarantine_memory(
+        self,
+        memory_id: str,
+        *,
+        user_id: Optional[str] = None,
+        reason: str = "policy_violation",
+    ) -> Optional[Memory]:
+        """Hide a memory from retrieval/listings without deleting it."""
+        memory = await self.get_memory(memory_id, track_access=False)
+        if memory is None or (user_id and memory.user_id != user_id):
+            return None
+        trust = (
+            dict(memory.metadata.get("trust") or {})
+            if isinstance(memory.metadata.get("trust"), dict)
+            else {}
+        )
+        now = datetime.now(timezone.utc).isoformat()
+        trust.update({"quarantined": True, "reason": reason, "quarantined_at": now})
+        return await self.update_memory(
+            memory_id,
+            metadata={
+                "quarantined": True,
+                "quarantine_reason": reason,
+                "quarantined_at": now,
+                "trust": trust,
+            },
+        )
+
+    async def release_memory(
+        self,
+        memory_id: str,
+        *,
+        user_id: Optional[str] = None,
+        reason: str = "manual_release",
+    ) -> Optional[Memory]:
+        """Release a quarantined memory back into normal retrieval/listings."""
+        memory = await self.get_memory(memory_id, track_access=False)
+        if memory is None or (user_id and memory.user_id != user_id):
+            return None
+        trust = (
+            dict(memory.metadata.get("trust") or {})
+            if isinstance(memory.metadata.get("trust"), dict)
+            else {}
+        )
+        now = datetime.now(timezone.utc).isoformat()
+        trust.update(
+            {
+                "quarantined": False,
+                "reason": reason,
+                "released_at": now,
+            }
+        )
+        return await self.update_memory(
+            memory_id,
+            metadata={
+                "quarantined": False,
+                "quarantine_reason": None,
+                "released_at": now,
+                "trust": trust,
+            },
+        )
 
     def get_retention_statistics(self) -> dict[str, Any]:
         return self.retention_manager.get_statistics()

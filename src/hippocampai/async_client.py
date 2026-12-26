@@ -251,6 +251,8 @@ class AsyncMemoryClient(MemoryClient):
         min_access_count: Optional[int] = None,
         tags_to_preserve: Optional[list[str]] = None,
         min_confidence: Optional[float] = None,
+        min_utility_score: Optional[float] = None,
+        min_novelty_score: Optional[float] = None,
         enabled: bool = True,
     ) -> Any:
         """Create a retention policy asynchronously."""
@@ -264,6 +266,8 @@ class AsyncMemoryClient(MemoryClient):
             min_access_count=min_access_count,
             tags_to_preserve=tags_to_preserve,
             min_confidence=min_confidence,
+            min_utility_score=min_utility_score,
+            min_novelty_score=min_novelty_score,
             enabled=enabled,
         )
 
@@ -290,6 +294,40 @@ class AsyncMemoryClient(MemoryClient):
     async def get_retention_statistics_async(self) -> dict[str, Any]:
         """Get retention policy statistics asynchronously."""
         return await asyncio.to_thread(self.get_retention_statistics)
+
+    async def quarantine_memory_async(
+        self,
+        memory_id: str,
+        *,
+        user_id: Optional[str] = None,
+        reason: str = "policy_violation",
+        raise_on_error: bool = False,
+    ) -> Optional[Memory]:
+        """Quarantine a memory (hide from retrieval/listings) asynchronously."""
+        return await asyncio.to_thread(
+            self.quarantine_memory,
+            memory_id,
+            user_id=user_id,
+            reason=reason,
+            raise_on_error=raise_on_error,
+        )
+
+    async def release_memory_async(
+        self,
+        memory_id: str,
+        *,
+        user_id: Optional[str] = None,
+        reason: str = "manual_release",
+        raise_on_error: bool = False,
+    ) -> Optional[Memory]:
+        """Release a quarantined memory asynchronously."""
+        return await asyncio.to_thread(
+            self.release_memory,
+            memory_id,
+            user_id=user_id,
+            reason=reason,
+            raise_on_error=raise_on_error,
+        )
 
     async def evaluate_belief_async(
         self,

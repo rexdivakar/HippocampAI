@@ -3,8 +3,9 @@
 HippocampAI ships a [Model Context Protocol](https://modelcontextprotocol.io) server, so
 MCP hosts such as Claude Code and Cursor can use it as long-term memory.
 
-The server runs locally over stdio: the host starts it as a subprocess. There is no
-network transport.
+The default transport is local stdio: the host starts it as a subprocess. Operators can
+opt into `streamable-http` or `sse` for remote hosts with explicit bearer-token auth and
+tool allowlists; non-loopback binds refuse to start without `MCP_AUTH_TOKEN`.
 
 ## Install
 
@@ -45,6 +46,22 @@ If the host cannot find `hippocampai-mcp`, use its absolute path (`which hippoca
 |---|---|---|
 | `--user-id` or `HIPPOCAMPAI_USER_ID` | Yes | The user whose memories are served |
 | `QDRANT_URL`, `QDRANT_API_KEY`, `LLM_PROVIDER`, ... | No | The usual [configuration](CONFIGURATION.md) |
+| `--transport` / `MCP_TRANSPORT` | No | `stdio` (default), `streamable-http`, or `sse` |
+| `--host` / `MCP_HOST`, `--port` / `MCP_PORT` | No | Bind address for remote transports (default `127.0.0.1:8000`) |
+| `MCP_AUTH_TOKEN` | Required for non-loopback remote binds | Static bearer token required on every HTTP request; pass via environment, never CLI args |
+| `--read-only` / `MCP_READ_ONLY` | No | Expose only `recall` and `get_memories` |
+| `--allowed-tools` / `MCP_ALLOWED_TOOLS` | No | Comma-separated tool allowlist, intersected with read-only restrictions when both are set |
+
+Remote example:
+
+```bash
+MCP_AUTH_TOKEN="$(openssl rand -hex 32)" \
+  hippocampai-mcp --user-id alice --transport streamable-http --host 127.0.0.1 --port 8000
+```
+
+Clients must send `Authorization: Bearer <MCP_AUTH_TOKEN>`. Remote mode is an explicit
+operator choice; stdio remains the default and its local single-user trust model is
+unchanged.
 
 The engine loads on the first tool call, not at startup, so that call is slower. The very
 first run also downloads the embedding and reranker models.
@@ -74,9 +91,11 @@ The engine may also reclassify a memory's `type` and add tags of its own.
 Only those of the user set at startup. `user_id` is not a tool argument, and
 `update_memory` and `delete_memory` refuse ids that belong to anyone else.
 
-This keeps the model within one user's memories. It is not authentication: whoever can
-start the server can choose its user, and Qdrant has its own access control. Serving
-several users over a network would need authentication first.
+This keeps the model within one user's memories. It is not authentication for stdio: whoever can
+start the server can choose its user, and Qdrant has its own access control. For remote
+transports, require `MCP_AUTH_TOKEN`, bind behind TLS/reverse-proxy controls, and restrict
+exposed tools with `--read-only` / `--allowed-tools`. Tool allowlists are authorization
+conveniences, not a replacement for per-user identity federation.
 
 ## Several hosts at once
 

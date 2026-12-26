@@ -121,6 +121,8 @@ class HybridRetriever:
         half_lives: Optional[dict[str, int]] = None,
         graph_retriever: Optional[GraphRetriever] = None,
         feedback_manager: Optional[FeedbackManager] = None,
+        max_per_session: int = 0,
+        max_per_type: int = 0,
     ):
         self.qdrant = qdrant_store
         self.embedder = embedder
@@ -131,6 +133,8 @@ class HybridRetriever:
         self.rrf_k = rrf_k
         self.graph_retriever = graph_retriever
         self.feedback_manager = feedback_manager
+        self.max_per_session = max(0, int(max_per_session))
+        self.max_per_type = max(0, int(max_per_type))
         self._intent_detector = QueryIntentDetector()
 
         self.weights = weights or {
@@ -508,6 +512,8 @@ class HybridRetriever:
         enable_reranking: bool = True,
         enable_score_breakdown: bool = True,
         weight_overrides: Optional[dict[str, float]] = None,
+        max_per_session: Optional[int] = None,
+        max_per_type: Optional[int] = None,
     ) -> list[RetrievalResult]:
         """
         Hybrid retrieval with two-stage ranking.
@@ -657,6 +663,27 @@ class HybridRetriever:
 
         _observe_retrieval_stage("scoring", stage_start)
 
-        # Sort and return top k
+        # Sort and apply optional deterministic diversity caps before top k.
         results.sort(key=lambda r: r.score, reverse=True)
+        session_cap = self.max_per_session if max_per_session is None else int(max_per_session)
+        type_cap = self.max_per_type if max_per_type is None else int(max_per_type)
+        if session_cap > 0 or type_cap > 0:
+            diversified: list[RetrievalResult] = []
+            session_counts: dict[str, int] = {}
+            type_counts: dict[str, int] = {}
+            for result in results:
+                session_key = result.memory.session_id or "__none__"
+                type_key = (
+                    result.memory.type.value
+                    if hasattr(result.memory.type, "value")
+                    else str(result.memory.type)
+                )
+                if session_cap > 0 and session_counts.get(session_key, 0) >= session_cap:
+                    continue
+                if type_cap > 0 and type_counts.get(type_key, 0) >= type_cap:
+                    continue
+                diversified.append(result)
+                session_counts[session_key] = session_counts.get(session_key, 0) + 1
+                type_counts[type_key] = type_counts.get(type_key, 0) + 1
+            results = diversified
         return results[:k]

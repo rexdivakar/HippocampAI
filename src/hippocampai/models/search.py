@@ -74,6 +74,8 @@ class RetentionPolicy(BaseModel):
     min_importance: Optional[float] = None  # Keep if importance >= threshold
     min_access_count: Optional[int] = None  # Keep if accessed >= N times
     min_confidence: Optional[float] = None  # Keep if confidence >= threshold
+    min_utility_score: Optional[float] = None  # Keep if metadata.utility_score >= threshold
+    min_novelty_score: Optional[float] = None  # Keep if metadata.novelty_score >= threshold
     tags_to_preserve: list[str] = Field(default_factory=list)  # Keep memories with these tags
     preserve_pinned: bool = True  # Never auto-delete pinned/protected memories
     enabled: bool = True
@@ -100,8 +102,8 @@ class RetentionPolicy(BaseModel):
         if age_days < self.retention_days:
             return {"decision": "keep", "reason": "within_retention_window", "age_days": age_days}
 
+        metadata = memory_data.get("metadata") or {}
         if self.preserve_pinned:
-            metadata = memory_data.get("metadata") or {}
             if any(
                 bool(metadata.get(key))
                 for key in ("pinned", "protected", "is_protected", "do_not_delete")
@@ -132,6 +134,36 @@ class RetentionPolicy(BaseModel):
                 return {
                     "decision": "keep",
                     "reason": "confidence_preserved",
+                    "age_days": age_days,
+                }
+
+        if self.min_utility_score is not None:
+            utility = metadata.get("utility_score")
+            if utility is None:
+                return {
+                    "decision": "keep",
+                    "reason": "utility_score_unknown",
+                    "age_days": age_days,
+                }
+            if float(utility) >= self.min_utility_score:
+                return {
+                    "decision": "keep",
+                    "reason": "utility_score_preserved",
+                    "age_days": age_days,
+                }
+
+        if self.min_novelty_score is not None:
+            novelty = metadata.get("novelty_score")
+            if novelty is None:
+                return {
+                    "decision": "keep",
+                    "reason": "novelty_score_unknown",
+                    "age_days": age_days,
+                }
+            if float(novelty) >= self.min_novelty_score:
+                return {
+                    "decision": "keep",
+                    "reason": "novelty_score_preserved",
                     "age_days": age_days,
                 }
 

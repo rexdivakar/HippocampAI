@@ -16,6 +16,7 @@ Example:
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import logging
 import os
 import threading
@@ -43,6 +44,35 @@ from hippocampai.vector.write_lock import WriteLockError
 logger = logging.getLogger(__name__)
 
 ENV_USER_ID = "HIPPOCAMPAI_USER_ID"
+ENV_AUTH_TOKEN = "MCP_AUTH_TOKEN"
+ENV_ALLOWED_TOOLS = "MCP_ALLOWED_TOOLS"
+ENV_READ_ONLY = "MCP_READ_ONLY"
+ENV_TRANSPORT = "MCP_TRANSPORT"
+ENV_HOST = "MCP_HOST"
+ENV_PORT = "MCP_PORT"
+TOOL_NAMES = frozenset({"remember", "recall", "get_memories", "update_memory", "delete_memory"})
+READ_ONLY_TOOLS = frozenset({"recall", "get_memories"})
+
+
+def _is_loopback_host(host: str) -> bool:
+    normalized = (host or "").strip().lower()
+    if normalized in {"localhost", "localhost.localdomain"}:
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
+
+
+def _parse_allowed_tools(raw: Optional[str]) -> Optional[set[str]]:
+    if raw is None or not raw.strip():
+        return None
+    names = {item.strip() for item in raw.split(",") if item.strip()}
+    unknown = names - TOOL_NAMES
+    if unknown:
+        raise ValueError(f"Unknown MCP tool(s): {sorted(unknown)}")
+    return names
+
 
 INSTRUCTIONS = (
     "Long-term memory for the current user. Call `recall` before answering when past "
@@ -112,6 +142,9 @@ def _default_client_factory() -> Any:
 def build_server(
     user_id: str,
     client_factory: Callable[[], Any] = _default_client_factory,
+    *,
+    allowed_tools: Optional[set[str]] = None,
+    read_only: bool = False,
 ) -> MCPServer[Any]:
     """Build an MCP server whose tools act on ``user_id``'s memories only.
 
@@ -120,9 +153,15 @@ def build_server(
         client_factory: Creates the ``MemoryClient``. Called once, on the first tool
             call, because loading the embedding models can take longer than a host is
             willing to wait for the MCP handshake.
+        allowed_tools: Optional explicit allowlist restricting exposed tools.
+        read_only: Expose only read tools (``recall``, ``get_memories``).
     """
     if not user_id.strip():
         raise ValueError("user_id must not be empty")
+    if allowed_tools is not None:
+        unknown = set(allowed_tools) - TOOL_NAMES
+        if unknown:
+            raise ValueError(f"Unknown MCP tool(s): {sorted(unknown)}")
 
     # The SDK runs these synchronous tools in worker threads. MemoryClient is not
     # documented as thread-safe, so the lock lets one call through at a time.
@@ -303,11 +342,55 @@ def build_server(
             raise ToolError(f"Memory {memory_id!r} was already deleted.")
         return DeleteResult(deleted_id=memory_id)
 
+    if allowed_tools is not None:
+        effective_allowed = set(allowed_tools)
+        if read_only:
+            effective_allowed &= READ_ONLY_TOOLS
+        for name in TOOL_NAMES - effective_allowed:
+            server.remove_tool(name)
+    elif read_only:
+        for name in TOOL_NAMES - READ_ONLY_TOOLS:
+            server.remove_tool(name)
+
     return server
 
 
+def build_remote_app(
+    server: MCPServer[Any],
+    *,
+    transport: str = "streamable-http",
+    host: str = "127.0.0.1",
+    streamable_http_path: str = "/mcp",
+    auth_token: Optional[str] = None,
+) -> Any:
+    """Build a remote MCP ASGI app with explicit bearer-token auth policy.
+
+    Non-loopback binds require ``MCP_AUTH_TOKEN``. When a token is provided
+    (even on loopback), every HTTP request must present
+    ``Authorization: Bearer <token>``.
+    """
+    if transport not in {"sse", "streamable-http"}:
+        raise ValueError("Remote MCP transport must be 'sse' or 'streamable-http'")
+    if not auth_token and not _is_loopback_host(host):
+        raise ValueError(
+            "MCP_AUTH_TOKEN is required when binding the MCP server to a non-loopback host"
+        )
+    if transport == "streamable-http":
+        app = server.streamable_http_app(
+            streamable_http_path=streamable_http_path,
+            host=host,
+        )
+    else:
+        app = server.sse_app(host=host)
+    if auth_token:
+        from hippocampai.mcp_auth import BearerTokenMiddleware
+
+        app.add_middleware(BearerTokenMiddleware, token=auth_token)
+    return app
+
+
 def main(argv: Optional[list[str]] = None) -> None:
-    """Run the MCP server over stdio."""
+    """Run the MCP server over stdio (default) or an authenticated remote transport."""
     parser = argparse.ArgumentParser(
         prog="hippocampai-mcp",
         description="Serve HippocampAI memory to a local MCP host over stdio.",
@@ -317,10 +400,71 @@ def main(argv: Optional[list[str]] = None) -> None:
         default=os.getenv(ENV_USER_ID),
         help=f"User whose memories are served (default: ${ENV_USER_ID}).",
     )
+    parser.add_argument(
+        "--transport",
+        choices=["stdio", "sse", "streamable-http"],
+        default=os.getenv(ENV_TRANSPORT, "stdio"),
+        help=f"MCP transport (default: stdio or ${ENV_TRANSPORT}).",
+    )
+    parser.add_argument(
+        "--host",
+        default=os.getenv(ENV_HOST, "127.0.0.1"),
+        help=f"Host for remote transports (default: 127.0.0.1 or ${ENV_HOST}).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.getenv(ENV_PORT, "8000")),
+        help=f"Port for remote transports (default: 8000 or ${ENV_PORT}).",
+    )
+    parser.add_argument(
+        "--path",
+        default="/mcp",
+        help="Streamable HTTP path for the remote MCP transport.",
+    )
+    parser.add_argument(
+        "--read-only",
+        action="store_true",
+        default=os.getenv(ENV_READ_ONLY, "false").lower() == "true",
+        help="Expose only recall and get_memories tools.",
+    )
+    parser.add_argument(
+        "--allowed-tools",
+        default=os.getenv(ENV_ALLOWED_TOOLS),
+        help="Comma-separated allowlist of MCP tool names (or MCP_ALLOWED_TOOLS).",
+    )
     args = parser.parse_args(argv)
     if not args.user_id or not args.user_id.strip():
         parser.error(f"a user is required: pass --user-id or set {ENV_USER_ID}")
-    build_server(user_id=args.user_id).run(transport="stdio")
+    try:
+        allowed_tools = _parse_allowed_tools(args.allowed_tools)
+    except ValueError as exc:
+        parser.error(str(exc))
+    server = build_server(
+        user_id=args.user_id,
+        allowed_tools=allowed_tools,
+        read_only=args.read_only,
+    )
+    if args.transport == "stdio":
+        server.run(transport="stdio")
+        return
+    app = build_remote_app(
+        server,
+        transport=args.transport,
+        host=args.host,
+        streamable_http_path=args.path,
+        auth_token=os.getenv(ENV_AUTH_TOKEN),
+    )
+    import uvicorn
+
+    logger.warning(
+        "Starting remote MCP transport=%s host=%s port=%s auth=%s",
+        args.transport,
+        args.host,
+        args.port,
+        "bearer" if os.getenv(ENV_AUTH_TOKEN) else "none(loopback)",
+    )
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

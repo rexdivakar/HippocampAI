@@ -265,6 +265,8 @@ class MemoryClient:
             rrf_k=self.config.rrf_k,
             weights=self.config.get_weights(),
             half_lives=self.config.get_half_lives(),
+            max_per_session=self.config.retrieval_max_per_session,
+            max_per_type=self.config.retrieval_max_per_type,
             # graph_retriever and feedback_manager are wired after their initialization below
         )
 
@@ -2160,6 +2162,8 @@ class MemoryClient:
         min_access_count: Optional[int] = None,
         tags_to_preserve: Optional[list[str]] = None,
         min_confidence: Optional[float] = None,
+        min_utility_score: Optional[float] = None,
+        min_novelty_score: Optional[float] = None,
         enabled: bool = True,
     ) -> Any:
         """Create a deterministic retention policy on this client."""
@@ -2172,6 +2176,8 @@ class MemoryClient:
             min_access_count=min_access_count,
             tags_to_preserve=tags_to_preserve,
             min_confidence=min_confidence,
+            min_utility_score=min_utility_score,
+            min_novelty_score=min_novelty_score,
             enabled=enabled,
         )
 
@@ -2194,6 +2200,66 @@ class MemoryClient:
     def get_retention_statistics(self) -> dict[str, Any]:
         """Get retention policy statistics."""
         return self.retention_manager.get_statistics()
+
+    def quarantine_memory(
+        self,
+        memory_id: str,
+        *,
+        user_id: Optional[str] = None,
+        reason: str = "policy_violation",
+        raise_on_error: bool = False,
+    ) -> Optional[Memory]:
+        """Hide a memory from retrieval/listings behind trust/quarantine metadata."""
+        memory = self.get_memory(memory_id, raise_on_error=raise_on_error)
+        if memory is None or (user_id and memory.user_id != user_id):
+            return None
+        trust = (
+            dict(memory.metadata.get("trust") or {})
+            if isinstance(memory.metadata.get("trust"), dict)
+            else {}
+        )
+        now = datetime.now(timezone.utc).isoformat()
+        trust.update({"quarantined": True, "reason": reason, "quarantined_at": now})
+        return self.update_memory(
+            memory_id,
+            metadata={
+                "quarantined": True,
+                "quarantine_reason": reason,
+                "quarantined_at": now,
+                "trust": trust,
+            },
+            raise_on_error=raise_on_error,
+        )
+
+    def release_memory(
+        self,
+        memory_id: str,
+        *,
+        user_id: Optional[str] = None,
+        reason: str = "manual_release",
+        raise_on_error: bool = False,
+    ) -> Optional[Memory]:
+        """Release a quarantined memory back into normal retrieval/listings."""
+        memory = self.get_memory(memory_id, raise_on_error=raise_on_error)
+        if memory is None or (user_id and memory.user_id != user_id):
+            return None
+        trust = (
+            dict(memory.metadata.get("trust") or {})
+            if isinstance(memory.metadata.get("trust"), dict)
+            else {}
+        )
+        now = datetime.now(timezone.utc).isoformat()
+        trust.update({"quarantined": False, "reason": reason, "released_at": now})
+        return self.update_memory(
+            memory_id,
+            metadata={
+                "quarantined": False,
+                "quarantine_reason": None,
+                "released_at": now,
+                "trust": trust,
+            },
+            raise_on_error=raise_on_error,
+        )
 
     def get_memory(self, memory_id: str, raise_on_error: bool = False) -> Optional[Memory]:
         """
@@ -2276,6 +2342,7 @@ class MemoryClient:
         try:
             filters = dict(filters or {})
             include_expired = filters.pop("include_expired", False)
+            include_quarantined = filters.pop("include_quarantined", False)
             min_importance = filters.pop("min_importance", None)
             max_importance = filters.pop("max_importance", None)
             session_id_filter = filters.pop("session_id", None)
@@ -2301,6 +2368,8 @@ class MemoryClient:
                 if memory.id in tombstoned_ids:
                     return False
                 if not include_expired and memory.is_expired():
+                    return False
+                if not include_quarantined and memory.is_quarantined:
                     return False
                 if min_importance is not None and memory.importance < min_importance:
                     return False

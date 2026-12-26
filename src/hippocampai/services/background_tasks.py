@@ -45,6 +45,8 @@ class BackgroundTaskManager:
         max_concurrent_jobs: int = 1,
         reconciliation_interval_seconds: int = 300,
         retention_policy_interval_seconds: int = 3600,
+        job_retention_days: int = 30,
+        job_prune_interval_seconds: int = 86400,
     ):
         """
         Initialize background task manager.
@@ -82,6 +84,8 @@ class BackgroundTaskManager:
         self.max_concurrent_jobs = max(1, int(max_concurrent_jobs))
         self.reconciliation_interval_seconds = max(1, int(reconciliation_interval_seconds))
         self.retention_policy_interval_seconds = max(1, int(retention_policy_interval_seconds))
+        self.job_retention_days = max(1, int(job_retention_days))
+        self.job_prune_interval_seconds = max(1, int(job_prune_interval_seconds))
 
         self._tasks: list[asyncio.Task] = []
         self._worker_task: Optional[asyncio.Task] = None
@@ -169,6 +173,12 @@ class BackgroundTaskManager:
                 self.retention_policy_interval_seconds,
                 callable(getattr(self.service, "apply_retention_policies", None)),
             ),
+            (
+                "maintenance:prune_jobs",
+                "prune_jobs",
+                self.job_prune_interval_seconds,
+                callable(getattr(self.job_queue, "prune_terminal_jobs", None)),
+            ),
         ]
         for job_key, job_type, interval, enabled in registration:
             if enabled:
@@ -250,6 +260,13 @@ class BackgroundTaskManager:
                 user_id=payload.get("user_id"),
                 dry_run=bool(payload.get("dry_run", False)),
             )
+        if job_type == "prune_jobs":
+            prune_fn = getattr(self.job_queue, "prune_terminal_jobs", None)
+            if not callable(prune_fn):
+                raise ValueError("Durable job pruning is not available on this queue")
+            days = max(1, int(payload.get("retention_days", self.job_retention_days)))
+            pruned = await prune_fn(older_than_seconds=days * 86400)
+            return {"pruned": pruned, "retention_days": days}
         raise ValueError(f"Unknown durable job type: {job_type}")
 
     def _lease_kwargs(self, job: Any) -> dict[str, Any]:
@@ -626,6 +643,8 @@ class BackgroundTaskManager:
                 "max_concurrent_jobs": self.max_concurrent_jobs,
                 "reconciliation_interval_seconds": self.reconciliation_interval_seconds,
                 "retention_policy_interval_seconds": self.retention_policy_interval_seconds,
+                "job_retention_days": self.job_retention_days,
+                "job_prune_interval_seconds": self.job_prune_interval_seconds,
                 "active_jobs": len(self._active_jobs),
             },
         }

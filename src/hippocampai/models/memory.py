@@ -79,6 +79,14 @@ class Memory(BaseModel):
             return False
         return datetime.now(timezone.utc) > self.expires_at
 
+    @property
+    def is_quarantined(self) -> bool:
+        """Whether this memory is hidden from retrieval by trust/quarantine controls."""
+        if self.metadata.get("quarantined"):
+            return True
+        trust = self.metadata.get("trust")
+        return bool(isinstance(trust, dict) and trust.get("quarantined"))
+
     @staticmethod
     def estimate_tokens(text: str) -> int:
         """Estimate token count (rough approximation: 4 chars ≈ 1 token)."""
@@ -91,9 +99,16 @@ class Memory(BaseModel):
 
 
 def is_active_payload(payload: dict[str, Any]) -> bool:
-    """Check that a stored memory payload is neither archived nor expired."""
+    """Check that a stored memory payload is neither archived, expired nor quarantined."""
     if payload.get("is_deleted") or payload.get("is_archived"):
         return False
+    metadata = payload.get("metadata") or {}
+    if isinstance(metadata, dict):
+        if metadata.get("quarantined"):
+            return False
+        trust = metadata.get("trust")
+        if isinstance(trust, dict) and trust.get("quarantined"):
+            return False
     expires_at = payload.get("expires_at")
     if expires_at is None:
         return True

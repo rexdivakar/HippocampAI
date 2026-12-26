@@ -781,6 +781,41 @@ class SQLiteJobQueue:
             await self._conn.commit()
             return bool(cursor.rowcount)
 
+    async def prune_terminal_jobs(
+        self,
+        *,
+        older_than_seconds: float = 30 * 86400,
+        now: Optional[datetime] = None,
+        statuses: Optional[set[JobStatus | str]] = None,
+    ) -> int:
+        """Delete completed/failed/cancelled/dead-letter rows older than retention window."""
+        if older_than_seconds < 0:
+            raise ValueError("older_than_seconds must be >= 0")
+        terminal = statuses or {
+            JobStatus.COMPLETED,
+            JobStatus.FAILED,
+            JobStatus.CANCELLED,
+            JobStatus.DEAD_LETTER,
+        }
+        status_values = [
+            item.value if isinstance(item, JobStatus) else str(item) for item in terminal
+        ]
+        current = now or _utcnow()
+        cutoff_iso = _iso(current - timedelta(seconds=float(older_than_seconds)))
+        placeholders = ",".join("?" for _ in status_values)
+        async with self._lock:
+            await self._ensure_connected()
+            cursor = await self._conn.execute(
+                f"""
+                DELETE FROM background_jobs
+                WHERE status IN ({placeholders})
+                  AND COALESCE(completed_at, updated_at, created_at) <= ?
+                """,
+                (*status_values, cutoff_iso),
+            )
+            await self._conn.commit()
+            return int(cursor.rowcount or 0)
+
     async def stats(self) -> dict[str, Any]:
         async with self._lock:
             await self._ensure_connected()
