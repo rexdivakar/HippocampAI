@@ -340,11 +340,17 @@ if PROMETHEUS_AVAILABLE:
 
 # Add authentication middleware (will lazy-load from app.state)
 try:
-    from hippocampai.api.middleware import AuthMiddleware, BodySizeLimitMiddleware
+    from hippocampai.api.middleware import (
+        AuthMiddleware,
+        BodySizeLimitMiddleware,
+        RequestCorrelationMiddleware,
+    )
 
     app.add_middleware(AuthMiddleware)
     # Added last so it is outermost and caps bodies before auth/tenant parsing.
     app.add_middleware(BodySizeLimitMiddleware, max_body_bytes=_config.max_request_body_bytes)
+    # Outermost: assign/propagate X-Request-ID for responses, logs and errors.
+    app.add_middleware(RequestCorrelationMiddleware)
     logger.info(
         "AuthMiddleware registered (will lazy-load services from app.state); "
         "request body limit=%s bytes",
