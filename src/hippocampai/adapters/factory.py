@@ -1,16 +1,20 @@
 """Single model-provider selection policy for SDK, API and classifiers."""
 
 import ipaddress
+import logging
 import os
 from typing import Optional
 from urllib.parse import urlsplit
 
+from hippocampai.adapters.fallback import FallbackLLM
 from hippocampai.adapters.llm_base import BaseLLM
 from hippocampai.adapters.provider_anthropic import AnthropicLLM
 from hippocampai.adapters.provider_groq import GroqLLM
 from hippocampai.adapters.provider_ollama import OllamaLLM
 from hippocampai.adapters.provider_openai import OpenAILLM
 from hippocampai.config import Config
+
+logger = logging.getLogger(__name__)
 
 # Explicit OpenAI-compatible providers/presets. All still require explicit
 # operator opt-in via ALLOW_CLOUD=true; private endpoints are supported when
@@ -96,13 +100,11 @@ def _resolve_compatible_api_key(provider: str, url: str) -> str:
     )
 
 
-def create_llm(config: Config) -> Optional[BaseLLM]:
-    """Create the selected adapter. Never silently substitute another provider."""
-    provider = config.llm_provider.strip().lower()
+def _create_adapter(config: Config, provider: str, model: str) -> Optional[BaseLLM]:
     if provider == "none":
         return None
     if provider == "ollama":
-        return OllamaLLM(model=config.llm_model, base_url=config.llm_base_url)
+        return OllamaLLM(model=model, base_url=config.llm_base_url)
     if not config.allow_cloud:
         return None
 
@@ -111,7 +113,7 @@ def create_llm(config: Config) -> Optional[BaseLLM]:
         # endpoints; do not reuse another provider's key or accept request URLs.
         url = _resolve_compatible_base_url(provider, config)
         api_key = _resolve_compatible_api_key(provider, url)
-        return OpenAILLM(api_key=api_key, model=config.llm_model, base_url=url)
+        return OpenAILLM(api_key=api_key, model=model, base_url=url)
 
     providers = {"openai": OpenAILLM, "groq": GroqLLM, "anthropic": AnthropicLLM}
     adapter = providers.get(provider)
@@ -120,4 +122,42 @@ def create_llm(config: Config) -> Optional[BaseLLM]:
     api_key = os.getenv(f"{provider.upper()}_API_KEY")
     if not api_key:
         return None
-    return adapter(api_key=api_key, model=config.llm_model)
+    return adapter(api_key=api_key, model=model)
+
+
+def create_llm(config: Config) -> Optional[BaseLLM]:
+    """Create the selected adapter plus an explicitly configured fallback chain."""
+    provider = config.llm_provider.strip().lower()
+    primary_model = config.llm_model
+    primary = _create_adapter(config, provider, primary_model)
+    fallback_provider = (getattr(config, "llm_fallback_provider", None) or "").strip().lower()
+    if primary is None or not fallback_provider or fallback_provider == "none":
+        return primary
+
+    fallback_model = getattr(config, "llm_fallback_model", None) or primary_model
+    if fallback_provider == provider and fallback_model == primary_model:
+        return primary
+    try:
+        fallback = _create_adapter(config, fallback_provider, fallback_model)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Explicit LLM fallback provider %s is unavailable (%s); using primary only",
+            fallback_provider,
+            type(exc).__name__,
+        )
+        return primary
+    if fallback is None:
+        logger.warning(
+            "Explicit LLM fallback provider %s could not be constructed "
+            "(missing cloud consent/key or unknown provider); using primary only",
+            fallback_provider,
+        )
+        return primary
+    return FallbackLLM(
+        primary=primary,
+        fallback=fallback,
+        primary_name=provider,
+        fallback_name=fallback_provider,
+        primary_model=primary_model,
+        fallback_model=fallback_model,
+    )

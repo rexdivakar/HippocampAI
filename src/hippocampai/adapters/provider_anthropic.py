@@ -1,6 +1,8 @@
 """Anthropic (Claude) LLM adapter."""
 
 import logging
+import time
+from collections.abc import Iterator
 from typing import Any, Optional, cast
 
 from hippocampai.adapters.llm_base import BaseLLM
@@ -88,6 +90,79 @@ class AnthropicLLM(BaseLLM):
                     error_message=sanitize_error_message(str(e)),
                 )
                 return ""
+
+    def stream_chat(
+        self,
+        messages: list[dict[str, Any]],
+        max_tokens: int = 512,
+        temperature: float = 0.0,
+        system: Optional[str] = None,
+    ) -> Iterator[str]:
+        """Stream chat completion text using Anthropic's streaming helper."""
+        with llm_invocation(
+            provider="anthropic",
+            requested_model=self.model,
+            operation="chat",
+            streaming=True,
+        ) as invocation_id:
+            breaker = ensure_circuit_breaker(self, "anthropic", self.model)
+            try:
+                breaker.before_call()
+            except CircuitOpenError as e:
+                logger.error(f"Anthropic streaming chat rejected: {e}")
+                error_type, _ = classify_llm_error(e)
+                get_telemetry().end_llm_invocation(
+                    invocation_id,
+                    status="error",
+                    error_type=error_type,
+                    error_message=sanitize_error_message(str(e)),
+                )
+                return
+            stream_started = time.perf_counter()
+            yielded = False
+            try:
+                with llm_attempt(provider="anthropic", requested_model=self.model) as attempt:
+                    stream_kwargs: dict[str, Any] = {
+                        "model": self.model,
+                        "max_tokens": max_tokens,
+                        "temperature": temperature,
+                        "messages": cast("Any", messages),
+                    }
+                    if system:
+                        stream_kwargs["system"] = system
+                    with self.client.messages.stream(**stream_kwargs) as stream:
+                        for text in stream.text_stream:
+                            if text:
+                                if not yielded:
+                                    yielded = True
+                                    invocation = get_telemetry().get_llm_invocation(invocation_id)
+                                    if invocation is not None:
+                                        invocation.time_to_first_token_ms = (
+                                            time.perf_counter() - stream_started
+                                        ) * 1000
+                                yield text
+                        final_message = (
+                            stream.get_final_message()
+                            if hasattr(stream, "get_final_message")
+                            else None
+                        )
+                        if final_message is not None:
+                            attempt.apply_metadata(
+                                UpstreamMetadata.from_anthropic_response(final_message)
+                            )
+                            attempt.finish_reason = getattr(final_message, "stop_reason", None)
+                breaker.record_success()
+            except Exception as e:
+                breaker.record_failure()
+                logger.error(f"Anthropic streaming chat failed: {e}")
+                error_type, _ = classify_llm_error(e)
+                get_telemetry().end_llm_invocation(
+                    invocation_id,
+                    status="error",
+                    error_type=error_type,
+                    error_message=sanitize_error_message(str(e)),
+                )
+                return
 
     @get_llm_retry_decorator(max_attempts=3, min_wait=2, max_wait=10)
     def _chat_with_retry(

@@ -1,6 +1,8 @@
 """OpenAI LLM adapter."""
 
 import logging
+import time
+from collections.abc import Iterator
 from typing import Any, Optional, cast
 
 from hippocampai.adapters.llm_base import BaseLLM
@@ -78,6 +80,78 @@ class OpenAILLM(BaseLLM):
                     error_message=sanitize_error_message(str(e)),
                 )
                 return ""
+
+    def stream_chat(
+        self,
+        messages: list[dict[str, Any]],
+        max_tokens: int = 512,
+        temperature: float = 0.0,
+    ) -> Iterator[str]:
+        """Stream chat completion chunks (OpenAI streaming API)."""
+        with llm_invocation(
+            provider="openai",
+            requested_model=self.model,
+            operation="chat",
+            streaming=True,
+        ) as invocation_id:
+            breaker = ensure_circuit_breaker(self, "openai", self.model)
+            try:
+                breaker.before_call()
+            except CircuitOpenError as e:
+                logger.error("OpenAI streaming chat rejected: %s", type(e).__name__)
+                error_type, _ = classify_llm_error(e)
+                get_telemetry().end_llm_invocation(
+                    invocation_id,
+                    status="error",
+                    error_type=error_type,
+                    error_message=sanitize_error_message(str(e)),
+                )
+                return
+            stream_started = time.perf_counter()
+            yielded = False
+            try:
+                with llm_attempt(provider="openai", requested_model=self.model) as attempt:
+                    stream = self.client.chat.completions.create(
+                        model=self.model,
+                        messages=cast("Any", messages),
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        stream=True,
+                    )
+                    for chunk in stream:
+                        usage = getattr(chunk, "usage", None)
+                        if usage is not None and getattr(chunk, "id", None):
+                            attempt.apply_metadata(UpstreamMetadata.from_openai_response(chunk))
+                        choices = getattr(chunk, "choices", None) or []
+                        if not choices:
+                            continue
+                        choice = choices[0]
+                        finish_reason = getattr(choice, "finish_reason", None)
+                        if finish_reason:
+                            attempt.finish_reason = finish_reason
+                        delta = getattr(choice, "delta", None)
+                        content = getattr(delta, "content", None) if delta else None
+                        if content:
+                            if not yielded:
+                                yielded = True
+                                invocation = get_telemetry().get_llm_invocation(invocation_id)
+                                if invocation is not None:
+                                    invocation.time_to_first_token_ms = (
+                                        time.perf_counter() - stream_started
+                                    ) * 1000
+                            yield content
+                breaker.record_success()
+            except Exception as e:
+                breaker.record_failure()
+                logger.error("OpenAI streaming chat failed: %s", type(e).__name__)
+                error_type, _ = classify_llm_error(e)
+                get_telemetry().end_llm_invocation(
+                    invocation_id,
+                    status="error",
+                    error_type=error_type,
+                    error_message=sanitize_error_message(str(e)),
+                )
+                return
 
     @get_llm_retry_decorator(max_attempts=3, min_wait=2, max_wait=10)
     def _chat_with_retry(

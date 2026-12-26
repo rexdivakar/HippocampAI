@@ -1,11 +1,18 @@
 """Groq LLM adapter (OpenAI-compatible API)."""
 
 import logging
+import time
+from collections.abc import Iterator
 from typing import Any, Optional, cast
 
 from hippocampai.adapters.llm_base import BaseLLM
 from hippocampai.adapters.resilience import CircuitOpenError, ensure_circuit_breaker
-from hippocampai.telemetry import UpstreamMetadata, llm_attempt, llm_invocation
+from hippocampai.telemetry import (
+    UpstreamMetadata,
+    get_telemetry,
+    llm_attempt,
+    llm_invocation,
+)
 from hippocampai.utils.retry import get_llm_retry_decorator
 
 logger = logging.getLogger(__name__)
@@ -71,6 +78,59 @@ class GroqLLM(BaseLLM):
                 raise
             breaker.record_success()
             return result
+
+    def stream_chat(
+        self,
+        messages: list[dict[str, Any]],
+        max_tokens: int = 512,
+        temperature: float = 0.0,
+    ) -> Iterator[str]:
+        """Stream chat completion chunks; failures propagate like chat()."""
+        with llm_invocation(
+            provider="groq",
+            requested_model=self.model,
+            operation="chat",
+            streaming=True,
+        ) as invocation_id:
+            breaker = ensure_circuit_breaker(self, "groq", self.model)
+            breaker.before_call()
+            stream_started = time.perf_counter()
+            yielded = False
+            try:
+                with llm_attempt(provider="groq", requested_model=self.model) as attempt:
+                    stream = self.client.chat.completions.create(
+                        model=self.model,
+                        messages=cast("Any", messages),
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        stream=True,
+                    )
+                    for chunk in stream:
+                        usage = getattr(chunk, "usage", None)
+                        if usage is not None and getattr(chunk, "id", None):
+                            attempt.apply_metadata(UpstreamMetadata.from_openai_response(chunk))
+                        choices = getattr(chunk, "choices", None) or []
+                        if not choices:
+                            continue
+                        choice = choices[0]
+                        finish_reason = getattr(choice, "finish_reason", None)
+                        if finish_reason:
+                            attempt.finish_reason = finish_reason
+                        delta = getattr(choice, "delta", None)
+                        content = getattr(delta, "content", None) if delta else None
+                        if content:
+                            if not yielded:
+                                yielded = True
+                                invocation = get_telemetry().get_llm_invocation(invocation_id)
+                                if invocation is not None:
+                                    invocation.time_to_first_token_ms = (
+                                        time.perf_counter() - stream_started
+                                    ) * 1000
+                            yield content
+            except Exception:
+                breaker.record_failure()
+                raise
+            breaker.record_success()
 
     @get_llm_retry_decorator(max_attempts=3, min_wait=2, max_wait=20)
     def _chat_with_retry(
