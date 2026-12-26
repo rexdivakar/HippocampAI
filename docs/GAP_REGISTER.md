@@ -1,6 +1,6 @@
 # Gap register against ChatGPT production-hardening review
 
-Baseline verified on `main` at `220fd55` (Phases 1–18 merged through PRs #64–#85; Phase 19 implementation pending PR).
+Baseline verified on `main` at `e82c2bd` (Phases 1–19 merged through PRs #64–#86; no open PRs; remaining items are external/blocked or future roadmap).
 Status values: **FIXED/VERIFIED** (implemented and locally tested), **PARTIAL**
 (existing/implemented path with material gaps), **OPEN** (not implemented or
 not validated). Evidence points to tests/docs/PRs; no claim is made for
