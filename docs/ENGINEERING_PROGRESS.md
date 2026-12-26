@@ -5,7 +5,7 @@ Update it after each completed phase, PR, or blocker. Never mark work verified
 without running the referenced tests/checks.
 
 - **Baseline:** `main` at `7fc1c71` (Phase 1–10 PRs #64–#76 merged).
-- **Current phase:** Phase 14 — lease-fenced scheduled reconciliation/retention maintenance jobs (stacked PR [#80](https://github.com/rexdivakar/HippocampAI/pull/80) open).
+- **Current phase:** Phase 15 — provider circuit breaker resilience and telemetry error classification (stacked PR pending).
 - **Last updated:** 2026-12-26
 
 ## Phase status
@@ -27,9 +27,10 @@ without running the referenced tests/checks.
 | 12 | Security limits, login throttling, redaction and secret enforcement | PR OPEN | PR [#78](https://github.com/rexdivakar/HippocampAI/pull/78): Request body limit ASGI middleware (413, declared+chunked), login/session-validation attempt limiter (Redis/local, 429 Retry-After, audit events), audit/structured-log secret redaction, distributed default PostgreSQL password rejection; 14 new tests + 10 local checks, full local suite 1021 passed / 20 skipped / 58 deselected. |
 | 13 | API-service lifecycle wiring + TMS/feedback/retention REST routes | PR OPEN | PR [#79](https://github.com/rexdivakar/HippocampAI/pull/79): Service LifecycleStateStore wiring for FeedbackManager/TMS/retention, create/update/delete/recall/get_memories TMS+feedback enforcement, async retention apply callback, service lifecycle methods, `/api/lifecycle/*` authenticated routes with ownership/admin/error handling; 7 new tests, 9 local checks, full local suite 1028 passed / 20 skipped / 58 deselected. |
 | 14 | Scheduled lease-fenced reconciliation/retention maintenance jobs | PR OPEN | PR [#80](https://github.com/rexdivakar/HippocampAI/pull/80): Durable `reconcile_mutations` + `retention_policies` job execution, recurring schedule registration with configurable intervals, disabled/legacy service handling, status/env wiring; 7 new tests + 6 local checks, full local suite 1035 passed / 20 skipped / 58 deselected. |
-| 15 | Providers, MCP, SDK/REST completion | PENDING | |
-| 16 | Performance, frontend, operational diagnostics | PENDING | |
-| 17 | Comprehensive tests/benchmarks, docs, release readiness | PENDING | |
+| 15 | Provider circuit breaker resilience | PR PENDING | Thread-safe per-adapter closed/open/half-open circuit breakers for OpenAI/Anthropic/Groq/Ollama, open-circuit short-circuit preserving adapter error contracts, retry-exhaustion failure accounting, `circuit_open` telemetry classification, config/env/.env.example wiring; 8 new tests, 10 local checks, full local suite 1043 passed / 20 skipped / 58 deselected. |
+| 16 | Providers, MCP, SDK/REST completion | PENDING | |
+| 17 | Performance, frontend, operational diagnostics | PENDING | |
+| 18 | Comprehensive tests/benchmarks, docs, release readiness | PENDING | |
 
 ## Task ledger
 

@@ -307,6 +307,19 @@ class Config(BaseSettings):
     llm_telemetry_max_metadata_bytes: int = Field(
         default=8192, ge=2, validation_alias="LLM_TELEMETRY_MAX_METADATA_BYTES"
     )
+    # Provider circuit breaker (per adapter instance).
+    llm_circuit_breaker_enabled: bool = Field(
+        default=True, validation_alias="LLM_CIRCUIT_BREAKER_ENABLED"
+    )
+    llm_circuit_breaker_failure_threshold: int = Field(
+        default=5, ge=1, validation_alias="LLM_CIRCUIT_BREAKER_FAILURE_THRESHOLD"
+    )
+    llm_circuit_breaker_recovery_seconds: float = Field(
+        default=30.0, gt=0, validation_alias="LLM_CIRCUIT_BREAKER_RECOVERY_SECONDS"
+    )
+    llm_circuit_breaker_half_open_max_calls: int = Field(
+        default=1, ge=1, validation_alias="LLM_CIRCUIT_BREAKER_HALF_OPEN_MAX_CALLS"
+    )
 
     def get_weights(self) -> dict[str, float]:
         return {

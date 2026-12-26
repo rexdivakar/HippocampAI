@@ -4,6 +4,7 @@ import logging
 from typing import Any, Optional, cast
 
 from hippocampai.adapters.llm_base import BaseLLM
+from hippocampai.adapters.resilience import CircuitOpenError, ensure_circuit_breaker
 from hippocampai.telemetry import (
     UpstreamMetadata,
     classify_llm_error,
@@ -20,9 +21,7 @@ logger = logging.getLogger(__name__)
 class OpenAILLM(BaseLLM):
     """OpenAI LLM adapter."""
 
-    def __init__(
-        self, api_key: str, model: str = "gpt-4o-mini", base_url: Optional[str] = None
-    ):
+    def __init__(self, api_key: str, model: str = "gpt-4o-mini", base_url: Optional[str] = None):
         try:
             from openai import OpenAI
         except ImportError:
@@ -30,6 +29,7 @@ class OpenAILLM(BaseLLM):
 
         self.client = OpenAI(api_key=api_key, base_url=base_url)
         self.model = model
+        self.circuit_breaker = ensure_circuit_breaker(self, "openai", model)
         logger.info(f"Initialized OpenAI: {model}")
 
     def generate(
@@ -60,10 +60,15 @@ class OpenAILLM(BaseLLM):
         with llm_invocation(
             provider="openai", requested_model=self.model, operation="chat"
         ) as invocation_id:
+            breaker = ensure_circuit_breaker(self, "openai", self.model)
             try:
+                breaker.before_call()
                 result: str = self._chat_with_retry(messages, max_tokens, temperature)
+                breaker.record_success()
                 return result
             except Exception as e:
+                if not isinstance(e, CircuitOpenError):
+                    breaker.record_failure()
                 logger.error("OpenAI chat failed: %s", type(e).__name__)
                 error_type, _ = classify_llm_error(e)
                 get_telemetry().end_llm_invocation(

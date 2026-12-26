@@ -574,6 +574,8 @@ def classify_llm_error(exc: BaseException) -> tuple[str, str]:
     name = type(exc).__name__.lower()
     module = type(exc).__module__.lower()
 
+    if "circuitopen" in name:
+        return "circuit_open", "circuit_open"
     if "ratelimit" in name:
         return "rate_limit", "rate_limit"
     if "timeout" in name:

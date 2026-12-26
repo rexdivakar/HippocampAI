@@ -4,6 +4,7 @@ import logging
 from typing import Any, Optional, cast
 
 from hippocampai.adapters.llm_base import BaseLLM
+from hippocampai.adapters.resilience import CircuitOpenError, ensure_circuit_breaker
 from hippocampai.telemetry import (
     UpstreamMetadata,
     classify_llm_error,
@@ -38,6 +39,7 @@ class AnthropicLLM(BaseLLM):
 
         self.client = anthropic.Anthropic(api_key=api_key)
         self.model = model
+        self.circuit_breaker = ensure_circuit_breaker(self, "anthropic", model)
         logger.info(f"Initialized Anthropic: {model}")
 
     def generate(
@@ -68,10 +70,15 @@ class AnthropicLLM(BaseLLM):
         with llm_invocation(
             provider="anthropic", requested_model=self.model, operation="chat"
         ) as invocation_id:
+            breaker = ensure_circuit_breaker(self, "anthropic", self.model)
             try:
+                breaker.before_call()
                 result: str = self._chat_with_retry(messages, max_tokens, temperature, system)
+                breaker.record_success()
                 return result
             except Exception as e:
+                if not isinstance(e, CircuitOpenError):
+                    breaker.record_failure()
                 logger.error(f"Anthropic chat failed: {e}")
                 error_type, _ = classify_llm_error(e)
                 get_telemetry().end_llm_invocation(
