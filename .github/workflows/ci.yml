@@ -15,13 +15,37 @@ jobs:
   frontend-build:
     name: Frontend Docker build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Lint frontend
+        working-directory: frontend
+        run: npm run lint
+      - name: Run frontend unit and accessibility tests
+        working-directory: frontend
+        run: npm test
+      - name: Build frontend bundle
+        working-directory: frontend
+        run: npm run build
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Run frontend browser E2E smoke tests
+        working-directory: frontend
+        run: npm run test:e2e
       - name: Build frontend audit image
         run: docker build --file frontend/Dockerfile --target build --tag hippocampai-frontend-audit:ci frontend
       - name: Audit installed frontend dependencies

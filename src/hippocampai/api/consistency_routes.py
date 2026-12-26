@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -31,12 +31,13 @@ async def list_operations(
     status: Optional[str] = Query(default=None),
     user_id: Optional[str] = Query(default=None),
     memory_id: Optional[str] = Query(default=None),
-    limit: int = Query(default=100, ge=1, le=1000),
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
     service: MemoryManagementService = Depends(get_service),
 ) -> list[dict[str, Any]]:
     """List durable mutation outbox operations (sanitized payload metadata omitted)."""
     operations = service.list_consistency_operations(
-        status=status, user_id=user_id, memory_id=memory_id, limit=limit
+        status=status, user_id=user_id, memory_id=memory_id, limit=limit, offset=offset
     )
     return [{k: v for k, v in item.items() if k != "payload"} for item in operations]
 
@@ -44,11 +45,29 @@ async def list_operations(
 @router.get("/tombstones")
 async def list_tombstones(
     user_id: Optional[str] = Query(default=None),
-    limit: int = Query(default=1000, ge=1, le=10000),
+    limit: Annotated[int, Query(ge=1, le=10000)] = 1000,
+    offset: Annotated[int, Query(ge=0)] = 0,
     service: MemoryManagementService = Depends(get_service),
 ) -> list[dict[str, Any]]:
     """List durable deletion tombstones."""
-    return service.list_tombstones(user_id=user_id, limit=limit)
+    return service.list_tombstones(user_id=user_id, limit=limit, offset=offset)
+
+
+@router.post("/snapshots/purge")
+async def purge_snapshots(
+    collection: Optional[str] = None,
+    service: MemoryManagementService = Depends(get_service),
+) -> dict[str, Any]:
+    """Purge Qdrant collection snapshots after forget/retention cleanup (admin only)."""
+    if collection not in (None, "facts", "prefs"):
+        raise HTTPException(status_code=422, detail="collection must be 'facts', 'prefs', or null")
+    try:
+        result = service.purge_snapshots(collection=collection)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Snapshot purge failed: {exc}") from exc
+    if result.get("errors"):
+        raise HTTPException(status_code=500, detail=result)
+    return result
 
 
 @router.post("/reconcile")

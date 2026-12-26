@@ -221,6 +221,9 @@ export function Layout({ children, userId, onLogout, wsConnected }: LayoutProps)
               {/* Visualization Dropdown */}
               <div className="relative" data-dropdown>
                 <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={isVisualizationOpen}
                   onMouseEnter={handleVisualizationEnter}
                   onMouseLeave={handleVisualizationLeave}
                   onClick={() => setIsVisualizationOpen(!isVisualizationOpen)}
@@ -269,6 +272,9 @@ export function Layout({ children, userId, onLogout, wsConnected }: LayoutProps)
               {/* Analysis Dropdown */}
               <div className="relative" data-dropdown>
                 <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={isAnalysisOpen}
                   onMouseEnter={handleAnalysisEnter}
                   onMouseLeave={handleAnalysisLeave}
                   onClick={() => setIsAnalysisOpen(!isAnalysisOpen)}
@@ -317,6 +323,9 @@ export function Layout({ children, userId, onLogout, wsConnected }: LayoutProps)
               {/* Management Dropdown */}
               <div className="relative" data-dropdown>
                 <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={isManagementOpen}
                   onMouseEnter={handleManagementEnter}
                   onMouseLeave={handleManagementLeave}
                   onClick={() => setIsManagementOpen(!isManagementOpen)}
@@ -365,6 +374,9 @@ export function Layout({ children, userId, onLogout, wsConnected }: LayoutProps)
 
             {/* Mobile Menu Button */}
             <button
+              type="button"
+              aria-label={isMobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              aria-expanded={isMobileMenuOpen}
               onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
               className="lg:hidden p-2 text-gray-600 hover:bg-gray-100 rounded-lg"
             >
@@ -395,6 +407,7 @@ export function Layout({ children, userId, onLogout, wsConnected }: LayoutProps)
 
               {/* Logout */}
               <button
+                type="button"
                 onClick={onLogout}
                 className="flex items-center space-x-2 px-3 py-2 text-sm text-gray-600 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors duration-200"
                 title="Logout"
@@ -536,6 +549,7 @@ export function Layout({ children, userId, onLogout, wsConnected }: LayoutProps)
                   <CopyableField value={userId} inline mono className="text-gray-600 font-medium" />
                 </div>
                 <button
+                  type="button"
                   onClick={onLogout}
                   className="w-full flex items-center justify-center space-x-2 px-4 py-3 mt-2 text-red-600 bg-red-50 hover:bg-red-100 rounded-lg transition-colors"
                 >

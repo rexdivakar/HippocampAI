@@ -1,8 +1,9 @@
 """REST API routes for predictive analytics."""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from hippocampai.api.tenant_scope import require_query_user, require_read_user
 from hippocampai.client import MemoryClient
 from hippocampai.models.prediction import ForecastHorizon, ForecastMetric
 from hippocampai.pipeline.predictive_analytics import PredictiveAnalyticsEngine
@@ -46,7 +47,7 @@ class ForecastRequest(BaseModel):
 # ============================================================================
 
 
-@router.post("/patterns")
+@router.post("/patterns", dependencies=[Depends(require_read_user)])
 async def detect_patterns(request: PredictionRequest):
     """Detect temporal patterns in memories."""
     try:
@@ -80,7 +81,7 @@ async def detect_patterns(request: PredictionRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/patterns/predict")
+@router.post("/patterns/predict", dependencies=[Depends(require_read_user)])
 async def predict_next_occurrence(request: PredictionRequest):
     """Predict next occurrence for all detected patterns."""
     try:
@@ -114,7 +115,7 @@ async def predict_next_occurrence(request: PredictionRequest):
 # ============================================================================
 
 
-@router.post("/anomalies")
+@router.post("/anomalies", dependencies=[Depends(require_read_user)])
 async def detect_anomalies(request: AnomalyRequest):
     """Detect anomalies in memory patterns."""
     try:
@@ -151,7 +152,7 @@ async def detect_anomalies(request: AnomalyRequest):
 # ============================================================================
 
 
-@router.post("/recommendations")
+@router.post("/recommendations", dependencies=[Depends(require_read_user)])
 async def generate_recommendations(request: RecommendationRequest):
     """Generate proactive recommendations."""
     try:
@@ -189,7 +190,7 @@ async def generate_recommendations(request: RecommendationRequest):
 # ============================================================================
 
 
-@router.post("/forecast")
+@router.post("/forecast", dependencies=[Depends(require_read_user)])
 async def forecast_metric(request: ForecastRequest):
     """Forecast a future memory metric."""
     try:
@@ -228,7 +229,7 @@ async def forecast_metric(request: ForecastRequest):
 # ============================================================================
 
 
-@router.post("/insights")
+@router.post("/insights", dependencies=[Depends(require_read_user)])
 async def generate_insights(request: PredictionRequest):
     """Generate predictive insights."""
     try:
@@ -264,7 +265,7 @@ async def generate_insights(request: PredictionRequest):
 # ============================================================================
 
 
-@router.post("/activity/peaks")
+@router.post("/activity/peaks", dependencies=[Depends(require_query_user)])
 async def analyze_peak_activity(user_id: str, timezone_offset: int = 0):
     """Analyze peak activity times."""
     try:
@@ -292,7 +293,7 @@ async def analyze_peak_activity(user_id: str, timezone_offset: int = 0):
 # ============================================================================
 
 
-@router.post("/trends")
+@router.post("/trends", dependencies=[Depends(require_query_user)])
 async def analyze_trends(user_id: str, time_window_days: int = 30, metric: str = "activity"):
     """Analyze trends over time."""
     try:

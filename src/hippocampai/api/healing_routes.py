@@ -2,9 +2,10 @@
 
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from hippocampai.api.tenant_scope import require_query_user, require_read_user, require_write_user
 from hippocampai.client import MemoryClient
 from hippocampai.embed.embedder import Embedder
 from hippocampai.models.healing import AutoHealingConfig, HealingActionType
@@ -76,7 +77,7 @@ class ImportanceAdjustmentRequest(BaseModel):
 # ============================================================================
 
 
-@router.post("/health")
+@router.post("/health", dependencies=[Depends(require_read_user)])
 async def check_health(request: HealthCheckRequest):
     """Calculate health score for user's memories."""
     try:
@@ -118,7 +119,7 @@ async def check_health(request: HealthCheckRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/health/stale")
+@router.post("/health/stale", dependencies=[Depends(require_read_user)])
 async def detect_stale_memories(user_id: str, threshold_days: int = 90):
     """Detect stale memories that haven't been accessed recently."""
     try:
@@ -147,7 +148,7 @@ async def detect_stale_memories(user_id: str, threshold_days: int = 90):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/health/duplicates")
+@router.post("/health/duplicates", dependencies=[Depends(require_read_user)])
 async def detect_duplicates(user_id: str, similarity_threshold: float = 0.90):
     """Detect duplicate or highly similar memories."""
     try:
@@ -185,7 +186,7 @@ async def detect_duplicates(user_id: str, similarity_threshold: float = 0.90):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/health/gaps")
+@router.post("/health/gaps", dependencies=[Depends(require_read_user)])
 async def detect_knowledge_gaps(user_id: str):
     """Detect gaps in knowledge coverage."""
     try:
@@ -220,7 +221,7 @@ async def detect_knowledge_gaps(user_id: str):
 # ============================================================================
 
 
-@router.post("/cleanup")
+@router.post("/cleanup", dependencies=[Depends(require_write_user)])
 async def auto_cleanup(request: CleanupRequest):
     """Run auto-cleanup to remove stale and low-quality memories."""
     try:
@@ -262,7 +263,7 @@ async def auto_cleanup(request: CleanupRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/deduplication")
+@router.post("/deduplication", dependencies=[Depends(require_write_user)])
 async def auto_deduplication(request: DeduplicationRequest):
     """Run deduplication to merge or remove duplicate memories."""
     try:
@@ -303,7 +304,7 @@ async def auto_deduplication(request: DeduplicationRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/consolidate")
+@router.post("/consolidate", dependencies=[Depends(require_write_user)])
 async def auto_consolidate(request: ConsolidationRequest):
     """Consolidate similar memories into higher-level insights."""
     try:
@@ -343,7 +344,7 @@ async def auto_consolidate(request: ConsolidationRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/tagging")
+@router.post("/tagging", dependencies=[Depends(require_write_user)])
 async def auto_tagging(request: TaggingRequest):
     """Automatically suggest or apply tags to untagged memories."""
     try:
@@ -380,7 +381,7 @@ async def auto_tagging(request: TaggingRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/importance")
+@router.post("/importance", dependencies=[Depends(require_write_user)])
 async def auto_importance_adjustment(request: ImportanceAdjustmentRequest):
     """Automatically adjust importance scores based on usage patterns."""
     try:
@@ -415,7 +416,7 @@ async def auto_importance_adjustment(request: ImportanceAdjustmentRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/full-check")
+@router.post("/full-check", dependencies=[Depends(require_write_user)])
 async def run_full_health_check(user_id: str, dry_run: bool = True):
     """Run a comprehensive health check with all healing operations."""
     try:
@@ -456,7 +457,7 @@ async def run_full_health_check(user_id: str, dry_run: bool = True):
 # ============================================================================
 
 
-@router.post("/config")
+@router.post("/config", dependencies=[Depends(require_write_user)])
 async def update_healing_config(request: HealingConfigRequest):
     """Update auto-healing configuration for a user."""
     try:
@@ -491,7 +492,7 @@ async def update_healing_config(request: HealingConfigRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/config/{user_id}")
+@router.get("/config/{user_id}", dependencies=[Depends(require_query_user)])
 async def get_healing_config(user_id: str):
     """Get auto-healing configuration for a user."""
     try:

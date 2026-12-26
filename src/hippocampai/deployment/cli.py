@@ -4,6 +4,7 @@ Examples:
     python -m hippocampai.deployment status
     python -m hippocampai.deployment migrate
     python -m hippocampai.deployment backup --output /backups/metadata
+    python -m hippocampai.deployment cleanup-backups /backups --max-backups 7
     python -m hippocampai.deployment restore /backups/metadata --force
     python -m hippocampai.deployment profile
 """
@@ -19,6 +20,7 @@ from hippocampai.config import Config
 from hippocampai.deployment.metadata import (
     MetadataError,
     backup_metadata,
+    cleanup_metadata_backups,
     migrate_metadata,
     migration_status,
     restore_metadata,
@@ -82,6 +84,12 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("backup_dir")
     restore.add_argument("--force", action="store_true")
 
+    cleanup = sub.add_parser("cleanup-backups", help="Prune expired/excess metadata backups")
+    cleanup.add_argument("backup_root", help="Directory containing backup subdirectories")
+    cleanup.add_argument("--max-backups", type=int, default=5)
+    cleanup.add_argument("--older-than-days", type=int, default=None)
+    cleanup.add_argument("--dry-run", action="store_true")
+
     return parser
 
 
@@ -126,6 +134,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 config.sqlite_path,
                 config.jobs_sqlite_path,
                 args.output,
+            )
+            _print(result, as_json=args.as_json)
+            return 0
+        if args.command == "cleanup-backups":
+            result = cleanup_metadata_backups(
+                args.backup_root,
+                max_backups=args.max_backups,
+                older_than_days=args.older_than_days,
+                dry_run=args.dry_run,
             )
             _print(result, as_json=args.as_json)
             return 0

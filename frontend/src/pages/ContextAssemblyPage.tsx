@@ -84,7 +84,7 @@ export function ContextAssemblyPage({ userId }: ContextAssemblyPageProps) {
       if (err.name === 'AbortError' || err.name === 'CanceledError') return;
       
       // User-friendly error messages
-      let errorMessage = 'Failed to assemble context';
+      let errorMessage: string;
       if (err.response?.status === 429) {
         errorMessage = 'Too many requests. Please wait a moment and try again.';
       } else if (err.response?.status >= 500) {

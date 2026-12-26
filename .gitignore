@@ -146,6 +146,11 @@ dmypy.json
 !frontend/tsconfig.json
 !frontend/tsconfig.node.json
 
+# Frontend browser test artifacts
+frontend/test-results/
+frontend/playwright-report/
+frontend/blob-report/
+
 # Log files
 logs/
 *.log

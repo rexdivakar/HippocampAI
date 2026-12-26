@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from threading import RLock
 from typing import TYPE_CHECKING, Optional, cast
@@ -139,6 +140,7 @@ class HybridRetriever:
         rerank_max_candidates: int = 100,
         bm25_max_tenants: int = 32,
         bm25_rebuild_page_size: int = 1000,
+        search_workers: int = 1,
     ):
         self.qdrant = qdrant_store
         self.embedder = embedder
@@ -155,6 +157,8 @@ class HybridRetriever:
         self.rerank_max_candidates = max(0, int(rerank_max_candidates))
         self.bm25_max_tenants = max(1, int(bm25_max_tenants))
         self.bm25_rebuild_page_size = max(1, int(bm25_rebuild_page_size))
+        # Optional bounded concurrency across independent collection searches.
+        self.search_workers = max(1, int(search_workers))
         self._intent_detector = QueryIntentDetector()
 
         self.weights = weights or {
@@ -611,6 +615,37 @@ class HybridRetriever:
             if doc_id in id_to_result
         ]
 
+    def _search_collections(
+        self,
+        collections: list[str],
+        query: str,
+        query_vector_tolist: Optional[list[float]],
+        final_filters: dict,
+        search_mode: SearchMode,
+    ) -> list[list[tuple[str, dict]]]:
+        """Search collections with bounded concurrency while preserving order."""
+        if self.search_workers <= 1 or len(collections) <= 1:
+            return [
+                self._search_collection(
+                    collection, query, query_vector_tolist, final_filters, search_mode
+                )
+                for collection in collections
+            ]
+        workers = min(self.search_workers, len(collections))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="retrieval") as pool:
+            futures = [
+                pool.submit(
+                    self._search_collection,
+                    collection,
+                    query,
+                    query_vector_tolist,
+                    final_filters,
+                    search_mode,
+                )
+                for collection in collections
+            ]
+            return [future.result() for future in futures]
+
     def retrieve(
         self,
         query: str,
@@ -685,15 +720,15 @@ class HybridRetriever:
             base_filters["session_id"] = session_id
         final_filters = {**filters, **base_filters} if filters else base_filters
 
-        # Search all collections
+        # Search all collections (bounded parallel when configured)
+        vector_list: Optional[list[float]] = (
+            query_vector.tolist() if query_vector is not None else None
+        )
+        collection_results = self._search_collections(
+            collections, query, vector_list, final_filters, search_mode
+        )
         all_candidates: list[tuple[str, dict]] = []
-        for collection in collections:
-            vector_list: Optional[list[float]] = (
-                query_vector.tolist() if query_vector is not None else None
-            )
-            candidates = self._search_collection(
-                collection, query, vector_list, final_filters, search_mode
-            )
+        for candidates in collection_results:
             # Expired and archived memories stay in Qdrant until they are purged
             all_candidates.extend(c for c in candidates if is_active_payload(c[1]["payload"]))
 

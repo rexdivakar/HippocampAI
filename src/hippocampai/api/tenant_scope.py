@@ -11,9 +11,8 @@ from fastapi import HTTPException, Request
 
 
 def authenticated_owner(request: Request, *, write: bool) -> Optional[str]:
-    enabled = (
-        os.getenv("USER_AUTH_ENABLED", "false").lower() == "true"
-        or bool(getattr(request.app.state, "user_auth_enabled", False))
+    enabled = os.getenv("USER_AUTH_ENABLED", "false").lower() == "true" or bool(
+        getattr(request.app.state, "user_auth_enabled", False)
     )
     local = getattr(request.state, "is_local_mode", None)
     actor = getattr(request.state, "user_id", None)
@@ -48,6 +47,10 @@ async def _require_body_owner(request: Request, *, write: bool) -> None:
     actor = authenticated_owner(request, write=write)
     if actor is None:
         return
+    if "user_id" in request.query_params:
+        require_owner(actor, request.query_params["user_id"])
+    if "user_id" in request.path_params:
+        require_owner(actor, request.path_params["user_id"])
     body = await _body(request)
     require_owner(actor, body.get("user_id"))
     filters = body.get("filters")
@@ -66,7 +69,10 @@ async def require_write_user(request: Request) -> None:
 async def require_query_user(request: Request) -> None:
     actor = authenticated_owner(request, write=False)
     if actor is not None:
-        require_owner(actor, request.query_params.get("user_id"))
+        if "user_id" in request.query_params:
+            require_owner(actor, request.query_params["user_id"])
+        if "user_id" in request.path_params:
+            require_owner(actor, request.path_params["user_id"])
 
 
 async def require_batch_create_users(request: Request) -> None:

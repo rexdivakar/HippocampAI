@@ -203,6 +203,128 @@ class MemoryTelemetry:
 
         return summary
 
+    @classmethod
+    def _redact_targets(cls, value: str, targets: set[str]) -> str:
+        result = value
+        for target in sorted(targets, key=len, reverse=True):
+            if target and target in result:
+                result = result.replace(target, "[forgotten]")
+        return result
+
+    @classmethod
+    def _scrub_forgotten_value(cls, value: Any, targets: set[str]) -> Any:
+        if isinstance(value, str):
+            return cls._redact_targets(value, targets)
+        if isinstance(value, dict):
+            return {key: cls._scrub_forgotten_value(item, targets) for key, item in value.items()}
+        if isinstance(value, (list, tuple, set)):
+            scrubbed = [cls._scrub_forgotten_value(item, targets) for item in value]
+            return [item for item in scrubbed if item != "[forgotten]"]
+        return value
+
+    @classmethod
+    def _references_target(cls, value: Any, targets: set[str], *, substring: bool) -> bool:
+        if isinstance(value, str):
+            if substring:
+                return any(target and target in value for target in targets)
+            return value in targets
+        if isinstance(value, (int, float)):
+            return str(value) in targets
+        if isinstance(value, dict):
+            return any(
+                cls._references_target(item, targets, substring=substring)
+                for item in value.values()
+            )
+        if isinstance(value, (list, tuple, set)):
+            return any(cls._references_target(item, targets, substring=substring) for item in value)
+        return False
+
+    def forget_memory(self, memory_id: str) -> dict[str, int]:
+        """Remove or scrub telemetry entries that reference a forgotten memory."""
+        targets = {str(memory_id)}
+        removed_traces = 0
+        kept_traces: dict[str, MemoryTrace] = {}
+        for trace_id, trace in self.traces.items():
+            trace_signals: list[Any] = [trace.session_id, trace.metadata, trace.result]
+            trace_signals.extend(event.metadata for event in trace.events)
+            trace_signals.extend(event.error for event in trace.events)
+            if self._references_target(trace_signals, targets, substring=True):
+                removed_traces += 1
+                continue
+            trace.metadata = self._scrub_forgotten_value(trace.metadata, targets)
+            if trace.result is not None:
+                trace.result = self._scrub_forgotten_value(trace.result, targets)
+            for event in trace.events:
+                event.metadata = self._scrub_forgotten_value(event.metadata, targets)
+                if event.error:
+                    event.error = self._redact_targets(event.error, targets)
+            kept_traces[trace_id] = trace
+        self.traces = kept_traces
+
+        removed_invocations = 0
+        for invocation_id, invocation in list(self.llm_invocations.items()):
+            signals: list[Any] = [invocation.metadata, invocation.error_message]
+            for attempt in invocation.attempts:
+                signals.extend(
+                    [
+                        attempt.metadata,
+                        attempt.error_message,
+                        attempt.retry_reason,
+                        attempt.fallback_reason,
+                    ]
+                )
+            if self._references_target(signals, targets, substring=True):
+                del self.llm_invocations[invocation_id]
+                removed_invocations += 1
+            else:
+                invocation.metadata = self._scrub_forgotten_value(invocation.metadata, targets)
+                if invocation.error_message:
+                    invocation.error_message = self._redact_targets(
+                        invocation.error_message, targets
+                    )
+        return {
+            "traces_removed": removed_traces,
+            "invocations_removed": removed_invocations,
+        }
+
+    def forget_user(self, user_id: str) -> dict[str, int]:
+        """Remove telemetry entries attributed to a forgotten user."""
+        targets = {str(user_id)}
+        removed_traces = 0
+        kept_traces: dict[str, MemoryTrace] = {}
+        for trace_id, trace in self.traces.items():
+            if (
+                self._references_target(trace.user_id, targets, substring=False)
+                or self._references_target(trace.metadata, targets, substring=False)
+                or self._references_target(trace.result, targets, substring=False)
+                or any(
+                    self._references_target(event.metadata, targets, substring=False)
+                    for event in trace.events
+                )
+            ):
+                removed_traces += 1
+                continue
+            kept_traces[trace_id] = trace
+        self.traces = kept_traces
+
+        removed_invocations = 0
+        for invocation_id, invocation in list(self.llm_invocations.items()):
+            signals: list[Any] = [
+                invocation.user_id,
+                invocation.tenant_id,
+                invocation.metadata,
+                invocation.error_message,
+            ]
+            for attempt in invocation.attempts:
+                signals.extend([attempt.metadata, attempt.error_message])
+            if self._references_target(signals, targets, substring=False):
+                del self.llm_invocations[invocation_id]
+                removed_invocations += 1
+        return {
+            "traces_removed": removed_traces,
+            "invocations_removed": removed_invocations,
+        }
+
     def clear_traces(self, older_than_minutes: Optional[int] = None) -> int:
         """Clear old traces to prevent memory buildup."""
         if not older_than_minutes:

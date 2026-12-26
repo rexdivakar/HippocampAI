@@ -145,8 +145,8 @@ export function AgenticClassifierPage({ userId }: AgenticClassifierPageProps) {
       }
 
       // Handle error with user-friendly message
-      let errorMessage = 'Classification failed';
-      
+      let errorMessage: string;
+
       if (err.response) {
         // Server responded with error
         const status = err.response.status;

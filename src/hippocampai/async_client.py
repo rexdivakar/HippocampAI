@@ -106,6 +106,20 @@ class AsyncMemoryClient(MemoryClient):
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, lambda: self.get_memories(user_id, filters, limit))
 
+    async def get_memories_paginated_async(
+        self,
+        user_id: str,
+        filters: Optional[dict[str, Any]] = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[Memory]:
+        """Get an offset page of memories asynchronously."""
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(
+            None,
+            lambda: self.get_memories_paginated(user_id, filters, limit, offset=offset),
+        )
+
     async def extract_from_conversation_async(
         self, conversation: str, user_id: str, session_id: Optional[str] = None
     ) -> list[Memory]:

@@ -52,6 +52,7 @@ class BaseBackend(ABC):
         min_importance: Optional[float] = None,
         after: Optional[datetime] = None,
         before: Optional[datetime] = None,
+        offset: int = 0,
     ) -> list[Memory]:
         """Get all memories for a user with optional filters."""
 

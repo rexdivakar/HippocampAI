@@ -24,17 +24,23 @@ Interactive memory visualization and management platform for HippocampAI.
 
 ### Prerequisites
 
-- Node.js 18+ and npm
+- Node.js 22+ and npm
 - HippocampAI backend running on `http://localhost:8000`
 
 ### Installation
 
 ```bash
 # Install dependencies
-npm install
+npm ci
 
 # Start development server
 npm run dev
+
+# Lint, unit/accessibility tests, and browser E2E smoke tests
+npm run lint
+npm test
+npx playwright install chromium
+npm run test:e2e
 
 # Open http://localhost:3000
 ```
@@ -73,6 +79,11 @@ frontend/
 │   │   └── index.css
 │   ├── App.tsx          # Main app component
 │   └── main.tsx         # Entry point
+├── e2e/                 # Playwright browser smoke tests
+├── src/test/            # Vitest + Testing Library + axe accessibility tests
+├── eslint.config.js
+├── playwright.config.ts
+├── vitest.config.ts
 ├── index.html
 ├── package.json
 ├── tsconfig.json

@@ -63,6 +63,7 @@ def get_service() -> MemoryManagementService:
             rerank_max_candidates=config.rerank_max_candidates,
             bm25_max_tenants=config.bm25_max_tenants,
             bm25_rebuild_page_size=config.bm25_rebuild_page_size,
+            retrieval_search_workers=config.retrieval_search_workers,
         )
 
     return cast(MemoryManagementService, _services["memory_service"])

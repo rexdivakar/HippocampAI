@@ -231,6 +231,79 @@ class AuditLogger:
         if len(self._events) > self.max_memory_events:
             self._events = self._events[-self.max_memory_events :]
 
+    async def forget_resource(self, resource_id: str, tenant_id: Optional[str] = None) -> int:
+        """Redact old/new/metadata content from audit events for a forgotten resource.
+
+        Retains non-content action/severity/timestamp audit evidence while replacing
+        free-form description and values with a content-free marker.
+        """
+        target = str(resource_id)
+        if self.db_pool:
+            conditions = ["resource_id = $1"]
+            params: list[Any] = [target]
+            if tenant_id:
+                conditions.append("tenant_id = $2")
+                params.append(tenant_id)
+            async with self.db_pool.acquire() as conn:
+                result = await conn.execute(
+                    f"""
+                    UPDATE audit_logs
+                    SET description = '[forgotten]', old_value = NULL,
+                        new_value = NULL, error_message = NULL,
+                        metadata = '{{"forgotten": true}}'::jsonb
+                    WHERE {" AND ".join(conditions)}
+                    """,
+                    *params,
+                )
+            try:
+                return int(str(result).split()[-1])
+            except (ValueError, IndexError):
+                return 0
+        if self.redis_client:
+            count = 0
+            try:
+                keys = await self.redis_client.keys("audit:??????*:*")
+                for key in keys or []:
+                    try:
+                        raw = await self.redis_client.get(key)
+                        if not raw:
+                            continue
+                        event = json.loads(raw)
+                        if str(event.get("resource_id")) != target:
+                            continue
+                        if tenant_id and str(event.get("tenant_id")) != str(tenant_id):
+                            continue
+                        event["description"] = "[forgotten]"
+                        event["old_value"] = None
+                        event["new_value"] = None
+                        event["error_message"] = None
+                        event["metadata"] = {"forgotten": True}
+                        ttl = await self.redis_client.ttl(key)
+                        serialized = json.dumps(event)
+                        if ttl and int(ttl) > 0:
+                            await self.redis_client.setex(key, int(ttl), serialized)
+                        else:
+                            await self.redis_client.set(key, serialized)
+                        count += 1
+                    except Exception:  # noqa: BLE001
+                        logger.debug("Could not redact audit redis key %s", key)
+            except Exception:  # noqa: BLE001
+                logger.debug("Could not scan Redis audit keys for forget", exc_info=True)
+            return count
+        updated = 0
+        for event in self._events:
+            if str(event.resource_id) != target:
+                continue
+            if tenant_id and str(event.tenant_id) != str(tenant_id):
+                continue
+            event.description = "[forgotten]"
+            event.old_value = None
+            event.new_value = None
+            event.error_message = None
+            event.metadata = {"forgotten": True}
+            updated += 1
+        return updated
+
     async def query(self, query: AuditQuery) -> AuditLog:
         """
         Query audit logs with filters.

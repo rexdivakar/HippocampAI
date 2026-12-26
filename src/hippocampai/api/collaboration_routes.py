@@ -2,9 +2,10 @@
 
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from hippocampai.api.middleware import require_admin
 from hippocampai.models.agent import PermissionType
 from hippocampai.models.collaboration import (
     CollaborationEventType,
@@ -12,7 +13,11 @@ from hippocampai.models.collaboration import (
 )
 from hippocampai.multiagent.collaboration import CollaborationManager
 
-router = APIRouter(prefix="/v1/collaboration", tags=["collaboration"])
+router = APIRouter(
+    prefix="/v1/collaboration",
+    tags=["collaboration"],
+    dependencies=[Depends(require_admin)],
+)
 
 # Global collaboration manager (in production, use dependency injection)
 collab_manager = CollaborationManager()

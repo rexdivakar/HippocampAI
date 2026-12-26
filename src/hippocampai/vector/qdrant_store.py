@@ -553,6 +553,33 @@ class QdrantStore:
         return result.name
 
     @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
+    def list_snapshots(self, collection_name: str) -> list[str]:
+        """List snapshot names for a collection."""
+        if not self.client.collection_exists(collection_name):
+            return []
+        snapshots = self.client.list_snapshots(collection_name=collection_name)
+        names: list[str] = []
+        for item in snapshots or []:
+            name = getattr(item, "name", None)
+            if name is None and isinstance(item, dict):
+                name = item.get("name")
+            if name:
+                names.append(str(name))
+        return names
+
+    @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
+    def delete_snapshot(self, collection_name: str, snapshot_name: str) -> bool:
+        """Delete a collection snapshot (for forgetting/retention cleanup)."""
+        if not snapshot_name:
+            return False
+        if not self.client.collection_exists(collection_name):
+            return False
+        self.client.delete_snapshot(
+            collection_name=collection_name, snapshot_name=snapshot_name
+        )
+        return True
+
+    @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
     def delete_collection(self, collection_name: str) -> bool:
         """Delete a collection if it exists (used for migration shadow cleanup)."""
         if not self.client.collection_exists(collection_name):

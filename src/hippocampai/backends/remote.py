@@ -216,24 +216,25 @@ class RemoteBackend(BaseBackend):
         min_importance: Optional[float] = None,
         after: Optional[datetime] = None,
         before: Optional[datetime] = None,
+        offset: int = 0,
     ) -> list[Memory]:
         """Get all memories for a user via API using query endpoint."""
-        # Merge session_id, min_importance, after, before into the filters dict
-        # (same convention as local MemoryClient.get_memories)
+        # Merge session_id/min_importance into filters; date bounds are
+        # top-level MemoryQuery fields on the API contract.
         merged_filters: dict[str, Any] = dict(filters) if filters else {}
         if session_id is not None:
             merged_filters["session_id"] = session_id
         if min_importance is not None:
             merged_filters["min_importance"] = min_importance
-        if after is not None:
-            merged_filters["after"] = after.isoformat()
-        if before is not None:
-            merged_filters["before"] = before.isoformat()
-
         payload: dict[str, Any] = {
             "user_id": user_id,
             "limit": limit,
+            "offset": offset,
         }
+        if after is not None:
+            payload["created_after"] = after.isoformat()
+        if before is not None:
+            payload["created_before"] = before.isoformat()
         if merged_filters:
             payload["filters"] = merged_filters
 

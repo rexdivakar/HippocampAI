@@ -154,7 +154,7 @@ export function SchemaPage({ userId: _userId }: SchemaPageProps) {
         errors,
         warnings,
       });
-    } catch (e) {
+    } catch {
       setValidationResult({
         valid: false,
         errors: [{ field: 'json', message: 'Invalid JSON format' }],

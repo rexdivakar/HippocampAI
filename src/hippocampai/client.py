@@ -270,6 +270,7 @@ class MemoryClient:
             rerank_max_candidates=self.config.rerank_max_candidates,
             bm25_max_tenants=self.config.bm25_max_tenants,
             bm25_rebuild_page_size=self.config.bm25_rebuild_page_size,
+            search_workers=self.config.retrieval_search_workers,
             # graph_retriever and feedback_manager are wired after their initialization below
         )
 
@@ -1439,9 +1440,7 @@ class MemoryClient:
         """Export memory traces (and LLM invocations) to an OTLP/HTTP endpoint."""
         from hippocampai.telemetry_export import export_otlp
 
-        invocations = (
-            self.telemetry.export_llm_invocations() if include_llm_invocations else None
-        )
+        invocations = self.telemetry.export_llm_invocations() if include_llm_invocations else None
         return export_otlp(
             self.telemetry.export_traces(),
             invocations,
@@ -1464,9 +1463,7 @@ class MemoryClient:
         """Export memory and LLM telemetry to Langfuse's OTLP endpoint."""
         from hippocampai.telemetry_export import export_langfuse
 
-        invocations = (
-            self.telemetry.export_llm_invocations() if include_llm_invocations else None
-        )
+        invocations = self.telemetry.export_llm_invocations() if include_llm_invocations else None
         return export_langfuse(
             self.telemetry.export_traces(),
             invocations,
@@ -1885,6 +1882,18 @@ class MemoryClient:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Multi-agent cleanup failed for deleted memory %s: %s", memory_id, exc)
 
+        try:
+            bitemporal_store = getattr(self, "_bitemporal_store", None)
+            if bitemporal_store is not None:
+                bitemporal_store.forget_memory(memory_id, user_id=owner)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Bi-temporal cleanup failed for deleted memory %s: %s", memory_id, exc)
+
+        try:
+            self._scrub_provenance_references(owner, memory_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Provenance cleanup failed for deleted memory %s: %s", memory_id, exc)
+
         purged_versions = 0
         if self.version_control is not None:
             try:
@@ -1903,6 +1912,36 @@ class MemoryClient:
                 logger.warning(
                     "Version/audit cleanup failed for deleted memory %s: %s", memory_id, exc
                 )
+
+    def _scrub_provenance_references(self, owner: Optional[str], memory_id: str) -> int:
+        """Remove forgotten memory IDs from remaining memories' lineage metadata."""
+        if not owner or self.provenance_tracker is None:
+            return 0
+        updated = 0
+        for collection in [self.config.collection_facts, self.config.collection_prefs]:
+            points = self.qdrant.scroll_all(
+                collection_name=collection,
+                filters={"user_id": owner},
+                page_size=1000,
+            )
+            for point in points:
+                if str(point.get("id")) == str(memory_id):
+                    continue
+                payload = dict(point.get("payload") or {})
+                metadata = dict(payload.get("metadata") or {})
+                if self.provenance_tracker.scrub_forgotten_references(metadata, [memory_id]):
+                    payload["metadata"] = metadata
+                    if self.qdrant.update(
+                        collection_name=collection,
+                        id=str(point["id"]),
+                        payload=payload,
+                    ):
+                        updated += 1
+                        try:
+                            self.kv_store.set_memory(str(point["id"]), payload)
+                        except Exception:  # noqa: BLE001
+                            logger.debug("Could not refresh cache for %s", point["id"])
+        return updated
 
     def delete_memory(
         self, memory_id: str, user_id: Optional[str] = None, raise_on_error: bool = False
@@ -1990,9 +2029,7 @@ class MemoryClient:
                         durable_operation_id = record.operation_id
                     try:
                         self.qdrant.delete(collection_name=coll, ids=[memory_id])
-                        self.retriever.remove_from_corpus(
-                            [memory_id], coll, user_id=delete_owner
-                        )
+                        self.retriever.remove_from_corpus([memory_id], coll, user_id=delete_owner)
                     except Exception as exc:
                         if coordinator is not None and durable_operation_id is not None:
                             coordinator.fail(durable_operation_id, str(exc), retryable=True)
@@ -2019,6 +2056,12 @@ class MemoryClient:
                 self.telemetry.end_trace(
                     trace_id, status="success", result={"memory_id": memory_id}
                 )
+                try:
+                    self.telemetry.forget_memory(memory_id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Telemetry cleanup failed for deleted memory %s: %s", memory_id, exc
+                    )
 
                 # Track memory deletion event
                 try:
@@ -2077,10 +2120,24 @@ class MemoryClient:
             return False
 
     def forget_memory(
-        self, memory_id: str, user_id: Optional[str] = None, raise_on_error: bool = False
+        self,
+        memory_id: str,
+        user_id: Optional[str] = None,
+        raise_on_error: bool = False,
+        purge_snapshots: bool = True,
     ) -> bool:
-        """Explicit forget alias for delete_memory with full derivation invalidation."""
-        return self.delete_memory(memory_id, user_id=user_id, raise_on_error=raise_on_error)
+        """Forget a memory and invalidate derived state.
+
+        Qdrant snapshots are purged by default because collection snapshots are
+        not tenant-scoped and could otherwise resurrect forgotten content.
+        Set ``purge_snapshots=False`` only when snapshots are managed separately.
+        """
+        deleted = self.delete_memory(memory_id, user_id=user_id, raise_on_error=raise_on_error)
+        if deleted and purge_snapshots:
+            result = self.purge_snapshots()
+            for error in result.get("errors", []):
+                logger.warning("Snapshot purge failed during forget: %s", error)
+        return deleted
 
     def consistency_status(self) -> dict[str, Any]:
         """Return durable mutation outbox/tombstone/version statistics."""
@@ -2101,13 +2158,18 @@ class MemoryClient:
         user_id: Optional[str] = None,
         memory_id: Optional[str] = None,
         limit: int = 100,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         """List durable mutation outbox operations."""
         coordinator = getattr(self, "mutation_coordinator", None)
         if coordinator is None:
             return []
         return coordinator.list_operations(
-            status=status, user_id=user_id, memory_id=memory_id, limit=limit
+            status=status,
+            user_id=user_id,
+            memory_id=memory_id,
+            limit=limit,
+            offset=offset,
         )
 
     def reconcile_pending_mutations(self, limit: int = 100) -> dict[str, Any]:
@@ -2375,6 +2437,44 @@ class MemoryClient:
     ) -> list[Memory]:
         """Get memories with advanced filtering (without semantic search), newest first.
 
+        This preserves the long-standing SDK signature; use
+        :meth:`get_memories_paginated` to request an offset page.
+        """
+        return self._get_memories_page(
+            user_id=user_id,
+            filters=filters,
+            limit=limit,
+            raise_on_error=raise_on_error,
+            offset=0,
+        )
+
+    def get_memories_paginated(
+        self,
+        user_id: str,
+        filters: Optional[dict[str, Any]] = None,
+        limit: int = 100,
+        raise_on_error: bool = False,
+        offset: int = 0,
+    ) -> list[Memory]:
+        """Get one offset page of memories with advanced filtering, newest first."""
+        return self._get_memories_page(
+            user_id=user_id,
+            filters=filters,
+            limit=limit,
+            raise_on_error=raise_on_error,
+            offset=offset,
+        )
+
+    def _get_memories_page(
+        self,
+        user_id: str,
+        filters: Optional[dict[str, Any]] = None,
+        limit: int = 100,
+        raise_on_error: bool = False,
+        offset: int = 0,
+    ) -> list[Memory]:
+        """Internal offset-aware implementation for get_memories wrappers.
+
         Args:
             user_id: User ID to filter by
             filters: Optional filters:
@@ -2400,12 +2500,16 @@ class MemoryClient:
         )
 
         try:
+            from hippocampai.utils.time import parse_iso_datetime
+
             filters = dict(filters or {})
             include_expired = filters.pop("include_expired", False)
             include_quarantined = filters.pop("include_quarantined", False)
             min_importance = filters.pop("min_importance", None)
             max_importance = filters.pop("max_importance", None)
             session_id_filter = filters.pop("session_id", None)
+            created_after = filters.pop("created_after", None)
+            created_before = filters.pop("created_before", None)
 
             # Session scope narrows the user's memories; it must never widen
             # the query to a different user's data.
@@ -2433,13 +2537,33 @@ class MemoryClient:
                     return False
                 if min_importance is not None and memory.importance < min_importance:
                     return False
-                return max_importance is None or memory.importance <= max_importance
+                if max_importance is not None and memory.importance > max_importance:
+                    return False
+                if created_after is not None:
+                    lower = (
+                        created_after
+                        if isinstance(created_after, datetime)
+                        else parse_iso_datetime(str(created_after))
+                    )
+                    if memory.created_at < lower:
+                        return False
+                if created_before is not None:
+                    upper = (
+                        created_before
+                        if isinstance(created_before, datetime)
+                        else parse_iso_datetime(str(created_before))
+                    )
+                    if memory.created_at > upper:
+                        return False
+                return True
 
             # Fetch the newest matches from both collections
+            offset = max(0, int(offset))
+            wanted = limit + offset
             memories: list[Memory] = []
             for coll in [self.config.collection_facts, self.config.collection_prefs]:
                 self.telemetry.add_event(trace_id, f"fetch_from_{coll}", status="in_progress")
-                fetch_limit = limit
+                fetch_limit = wanted
                 while True:
                     results = self.qdrant.scroll(
                         collection_name=coll,
@@ -2448,7 +2572,7 @@ class MemoryClient:
                         newest_first=True,
                     )
                     matching = [m for m in (Memory(**d["payload"]) for d in results) if matches(m)]
-                    if len(matching) >= limit or len(results) < fetch_limit:
+                    if len(matching) >= wanted or len(results) < fetch_limit:
                         break
                     # Filtered-out memories used up part of the limit, so look further back
                     fetch_limit *= 4
@@ -2459,7 +2583,7 @@ class MemoryClient:
 
             # Sort by creation date (most recent first)
             memories.sort(key=lambda m: m.created_at, reverse=True)
-            memories = memories[:limit]
+            memories = memories[offset : offset + limit]
 
             logger.info(f"Retrieved {len(memories)} memories for user {user_id}")
             self.telemetry.end_trace(trace_id, status="success", result={"count": len(memories)})
@@ -2820,6 +2944,39 @@ class MemoryClient:
         snapshot_name: str = self.qdrant.create_snapshot(coll_name)
         logger.info(f"Created snapshot: {snapshot_name} for collection {coll_name}")
         return snapshot_name
+
+    def purge_snapshots(self, collection: Optional[str] = None) -> dict[str, Any]:
+        """Delete stored snapshots after retention/forgetting cleanup.
+
+        Args:
+            collection: "facts", "prefs", or None for both collections.
+
+        Returns:
+            Dictionary with deleted snapshot names and errors per collection.
+        """
+        targets: list[tuple[str, str]] = []
+        if collection in (None, "facts"):
+            targets.append(("facts", self.qdrant.collection_facts))
+        if collection in (None, "prefs"):
+            targets.append(("prefs", self.qdrant.collection_prefs))
+        if not targets:
+            raise ValueError("collection must be 'facts', 'prefs', or None")
+        result: dict[str, Any] = {"deleted": [], "errors": []}
+        for label, coll_name in targets:
+            try:
+                snapshots = self.qdrant.list_snapshots(coll_name)
+                for snapshot in snapshots:
+                    if self.qdrant.delete_snapshot(coll_name, snapshot):
+                        result["deleted"].append(
+                            {
+                                "collection": label,
+                                "collection_name": coll_name,
+                                "snapshot": snapshot,
+                            }
+                        )
+            except Exception as exc:  # noqa: BLE001
+                result["errors"].append({"collection": label, "error": str(exc)})
+        return result
 
     # === CONTEXT INJECTION ===
 

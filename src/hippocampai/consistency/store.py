@@ -453,6 +453,7 @@ class MutationStore:
         user_id: Optional[str] = None,
         memory_id: Optional[str] = None,
         limit: int = 100,
+        offset: int = 0,
     ) -> list[MutationRecord]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -470,9 +471,10 @@ class MutationStore:
             params.append(memory_id)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(max(1, min(limit, 1000)))
+        params.append(max(0, int(offset)))
         with self._connect(write=False) as conn:
             rows = conn.execute(
-                f"SELECT * FROM memory_mutations {where} ORDER BY updated_at DESC LIMIT ?",
+                f"SELECT * FROM memory_mutations {where} ORDER BY updated_at DESC LIMIT ? OFFSET ?",
                 tuple(params),
             ).fetchall()
             return [self._row_to_operation(row) for row in rows]
@@ -536,19 +538,24 @@ class MutationStore:
             return self._row_to_tombstone(row) if row is not None else None
 
     def list_tombstones(
-        self, user_id: Optional[str] = None, limit: int = 1000
+        self,
+        user_id: Optional[str] = None,
+        limit: int = 1000,
+        offset: int = 0,
     ) -> list[TombstoneRecord]:
+        bounded_limit = max(1, min(limit, 10000))
+        bounded_offset = max(0, int(offset))
         with self._connect(write=False) as conn:
             if user_id is None:
                 rows = conn.execute(
-                    "SELECT * FROM memory_tombstones ORDER BY deleted_at DESC LIMIT ?",
-                    (max(1, min(limit, 10000)),),
+                    "SELECT * FROM memory_tombstones ORDER BY deleted_at DESC LIMIT ? OFFSET ?",
+                    (bounded_limit, bounded_offset),
                 ).fetchall()
             else:
                 rows = conn.execute(
                     "SELECT * FROM memory_tombstones WHERE user_id = ? "
-                    "ORDER BY deleted_at DESC LIMIT ?",
-                    (user_id, max(1, min(limit, 10000))),
+                    "ORDER BY deleted_at DESC LIMIT ? OFFSET ?",
+                    (user_id, bounded_limit, bounded_offset),
                 ).fetchall()
             return [self._row_to_tombstone(row) for row in rows]
 

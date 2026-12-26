@@ -2,6 +2,28 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-26 — Phase 21 pending gap closure
+
+### Added
+- Verifiable forgetting across nested telemetry traces/LLM invocations, Qdrant
+  snapshot purge SDK/admin route, bi-temporal linked facts, remaining-memory
+  provenance, audit resource content redaction, metadata backup retention CLI,
+  imports with opt-in rollback, and atomic export redaction helper for
+  JSON/JSONL/CSV/Parquet.
+- Backward-compatible API error envelope with `request_id`, offset pagination
+  across memory/session/jobs/monitoring/consistency/consolidation/compaction/
+  dashboard endpoints, bounded cross-collection retrieval concurrency
+  (`RETRIEVAL_SEARCH_WORKERS`), and tenant ownership checks on legacy
+  healing/prediction/collaboration routes.
+- Frontend ESLint/Vitest/Testing Library/axe accessibility tests, Playwright
+  Chromium login-flow E2E smoke tests, accessible layout controls/labels, and
+  blocking CI frontend lint/unit/accessibility/E2E gates.
+
+### Fixed
+- Corrected read-only POST scope handling for `/v1/healing/full-check`,
+  standardized Parquet import without pandas, and preserved direct-call
+  defaults for paginated route helpers.
+
 ## 2026-12-26 — Phase 20 security review remediation
 
 ### Fixed

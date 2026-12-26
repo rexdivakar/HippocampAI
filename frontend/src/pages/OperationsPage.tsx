@@ -132,7 +132,10 @@ export function OperationsPage({ userId }: OperationsPageProps) {
     },
   });
 
-  const backgroundConfig = (backgroundQuery.data?.config ?? {}) as Record<string, unknown>;
+  const backgroundConfig = useMemo(
+    () => (backgroundQuery.data?.config ?? {}) as Record<string, unknown>,
+    [backgroundQuery.data]
+  );
   const queueStats = (jobsQuery.data?.stats ?? {}) as Record<string, unknown>;
   const byStatus = (queueStats.by_status ?? {}) as Record<string, number>;
   const consistency = consistencyQuery.data;

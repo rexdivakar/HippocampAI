@@ -8,9 +8,13 @@ items complete unless the referenced command/run actually produced evidence.
 - [ ] `ruff check .` passes.
 - [ ] `python -m pytest tests/test_public_memory_contract.py -m "not integration" -q`
       passes (public SDK contract guard).
-- [ ] `npm run build` in `frontend/` passes (`tsc && vite build`).
-- [ ] Add/verify ESLint tooling before claiming frontend lint (current package
-      script expects `eslint`, not installed in the local environment).
+- [ ] Frontend gates pass in `frontend/`: `npm ci`, `npm run lint`, `npm test`,
+      `npm run build`, and `npm run test:e2e` (after Playwright Chromium install).
+- [ ] `npm audit --audit-level=high` in `frontend/` passes with no unapproved
+      high/critical advisories.
+- [ ] Forgetting/retention drill verified: telemetry/provenance/bi-temporal/audit
+      redaction, export redaction helper, metadata backup cleanup dry-run/apply,
+      and explicit snapshot purge if snapshots exist.
 - [ ] Review `docs/GAP_REGISTER.md` and update statuses/blockers honestly.
 
 ## 2. Unit/integration/security gates

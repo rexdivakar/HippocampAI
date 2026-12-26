@@ -127,6 +127,7 @@ export function ObservabilityPage({ userId }: ObservabilityPageProps) {
 
   // Calculate RPS (requests per second) - mock data
   const rpsData = useMemo(() => {
+    void refreshKey;
     const now = Date.now();
     return Array.from({ length: 60 }, (_, i) => ({
       timestamp: new Date(now - (60 - i) * 1000),
@@ -136,6 +137,7 @@ export function ObservabilityPage({ userId }: ObservabilityPageProps) {
 
   // Calculate latency histogram
   const latencyHistogram = useMemo(() => {
+    void refreshKey;
     const buckets = [
       { label: '0-10ms', count: Math.floor(Math.random() * 50) },
       { label: '10-25ms', count: Math.floor(Math.random() * 100) },

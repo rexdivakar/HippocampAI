@@ -93,12 +93,15 @@ class BodySizeLimitMiddleware:
         self.max_body_bytes = int(max_body_bytes)
 
     async def _reject(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        state = scope.get("state") or {}
         response = JSONResponse(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             content={
                 "detail": "Request body too large",
                 "error": "Payload Too Large",
+                "message": "Request body too large",
                 "max_bytes": self.max_body_bytes,
+                "request_id": state.get("request_id") if isinstance(state, dict) else None,
             },
         )
         await response(scope, receive, send)
@@ -188,7 +191,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
         "/v1/bitemporal/facts:query",
         "/v1/bitemporal/facts:history",
         "/v1/bitemporal/facts:latest",
-        "/v1/healing/full-check",
         "/v1/procedural/inject",
     }
     READ_ONLY_POST_PREFIXES = (

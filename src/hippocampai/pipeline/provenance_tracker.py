@@ -1,7 +1,7 @@
 """Memory provenance and lineage tracking system."""
 
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 from hippocampai.adapters.llm_base import BaseLLM
 from hippocampai.models.memory import Memory
@@ -546,6 +546,61 @@ If no citations found, return empty array: []
             except Exception as e:
                 logger.warning(f"Failed to parse lineage from metadata: {e}")
         return None
+
+    @classmethod
+    def scrub_forgotten_references(
+        cls, metadata: dict[str, Any], forgotten_memory_ids: list[str]
+    ) -> bool:
+        """Remove references to forgotten memory IDs from lineage metadata in place."""
+        forgotten = {str(mid) for mid in forgotten_memory_ids}
+        changed = False
+        for key in ("parent_memory_ids", "ancestor_memory_ids", "child_memory_ids"):
+            values = metadata.get(key)
+            if isinstance(values, list):
+                filtered = [pid for pid in values if str(pid) not in forgotten]
+                if filtered != values:
+                    metadata[key] = filtered
+                    changed = True
+        lineage = metadata.get("lineage")
+        lineage_changed = False
+        if isinstance(lineage, dict):
+            for key in ("parent_memory_ids", "ancestor_memory_ids", "child_memory_ids"):
+                values = lineage.get(key)
+                if isinstance(values, list):
+                    filtered = [pid for pid in values if str(pid) not in forgotten]
+                    if filtered != values:
+                        lineage[key] = filtered
+                        lineage_changed = True
+            citations = lineage.get("citations")
+            if isinstance(citations, list):
+                filtered_citations = [
+                    c
+                    for c in citations
+                    if not (isinstance(c, dict) and str(c.get("source_id")) in forgotten)
+                ]
+                if len(filtered_citations) != len(citations):
+                    lineage["citations"] = filtered_citations
+                    lineage_changed = True
+            transformations = lineage.get("transformations")
+            if isinstance(transformations, list):
+                for transformation in transformations:
+                    if not isinstance(transformation, dict):
+                        continue
+                    for key in ("parent_memory_ids", "parent_ids"):
+                        ids = transformation.get(key)
+                        if isinstance(ids, list):
+                            filtered = [pid for pid in ids if str(pid) not in forgotten]
+                            if filtered != ids:
+                                transformation[key] = filtered
+                                lineage_changed = True
+            if lineage_changed:
+                metadata["lineage"] = lineage
+                changed = True
+        return changed
+
+    def forget_memory(self, memory: Memory, forgotten_memory_ids: list[str]) -> bool:
+        """Scrub forgotten parent/citation IDs from a remaining memory's provenance."""
+        return self.scrub_forgotten_references(memory.metadata, forgotten_memory_ids)
 
     def record_access(self, memory: Memory, accessor_id: str) -> None:
         """Record access to a memory for provenance tracking."""

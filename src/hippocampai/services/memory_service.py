@@ -184,6 +184,7 @@ class MemoryManagementService:
         rerank_max_candidates: int = 100,
         bm25_max_tenants: int = 32,
         bm25_rebuild_page_size: int = 1000,
+        retrieval_search_workers: int = 2,
     ):
         """
         Initialize memory management service.
@@ -226,6 +227,7 @@ class MemoryManagementService:
             rerank_max_candidates=rerank_max_candidates,
             bm25_max_tenants=bm25_max_tenants,
             bm25_rebuild_page_size=bm25_rebuild_page_size,
+            search_workers=retrieval_search_workers,
         )
 
         # Initialize deduplicator
@@ -1031,9 +1033,7 @@ class MemoryManagementService:
 
             try:
                 self.qdrant.delete(collection_name=collection, ids=[memory_id])
-                self.retriever.remove_from_corpus(
-                    [memory_id], collection, user_id=memory.user_id
-                )
+                self.retriever.remove_from_corpus([memory_id], collection, user_id=memory.user_id)
 
                 # Delete from Redis cache
                 await self.redis.delete_memory(memory_id)
@@ -1067,11 +1067,72 @@ class MemoryManagementService:
             except Exception as feedback_err:  # noqa: BLE001
                 logger.warning("Feedback cleanup failed for memory %s: %s", memory_id, feedback_err)
 
+            try:
+                self.scrub_provenance_references(memory.user_id, memory_id)
+            except Exception as provenance_err:  # noqa: BLE001
+                logger.warning(
+                    "Provenance cleanup failed for memory %s: %s", memory_id, provenance_err
+                )
+
             logger.info(f"Deleted memory {memory_id}")
             return True
         finally:
             # Release lock using the lock manager (handles cleanup automatically)
             await _memory_lock_manager.release(memory_id, lock)
+
+    def scrub_provenance_references(self, owner: Optional[str], memory_id: str) -> int:
+        """Remove forgotten memory IDs from remaining memories' lineage metadata."""
+        if not owner:
+            return 0
+        from hippocampai.pipeline.provenance_tracker import ProvenanceTracker
+
+        updated = 0
+        for collection in [self.qdrant.collection_facts, self.qdrant.collection_prefs]:
+            points = self.qdrant.scroll_all(
+                collection_name=collection,
+                filters={"user_id": owner},
+                page_size=1000,
+            )
+            for point in points:
+                if str(point.get("id")) == str(memory_id):
+                    continue
+                payload = dict(point.get("payload") or {})
+                metadata = dict(payload.get("metadata") or {})
+                if ProvenanceTracker.scrub_forgotten_references(metadata, [memory_id]):
+                    payload["metadata"] = metadata
+                    if self.qdrant.update(
+                        collection_name=collection,
+                        id=str(point["id"]),
+                        payload=payload,
+                    ):
+                        updated += 1
+        return updated
+
+    def purge_snapshots(self, collection: Optional[str] = None) -> dict[str, Any]:
+        """Delete Qdrant snapshots for forgetting/retention cleanup (admin use)."""
+        targets: list[tuple[str, str]] = []
+        if collection in (None, "facts"):
+            targets.append(("facts", self.qdrant.collection_facts))
+        if collection in (None, "prefs"):
+            targets.append(("prefs", self.qdrant.collection_prefs))
+        if not targets:
+            raise ValueError("collection must be 'facts', 'prefs', or None")
+        result: dict[str, Any] = {"deleted": [], "errors": []}
+        for label, coll_name in targets:
+            try:
+                snapshots = self.qdrant.list_snapshots(coll_name)
+                for snapshot in snapshots:
+                    if self.qdrant.delete_snapshot(coll_name, snapshot):
+                        result["deleted"].append(
+                            {
+                                "collection": label,
+                                "collection_name": coll_name,
+                                "snapshot": snapshot,
+                            }
+                        )
+            except Exception as exc:  # noqa: BLE001
+                result["errors"].append({"collection": label, "error": str(exc)})
+        return result
 
     async def get_memories(
         self,
@@ -1087,6 +1148,7 @@ class MemoryManagementService:
         updated_after: Optional[datetime] = None,
         updated_before: Optional[datetime] = None,
         search_text: Optional[str] = None,
+        offset: int = 0,
     ) -> list[Memory]:
         """
         Get memories for a user with advanced filtering.
@@ -1127,13 +1189,15 @@ class MemoryManagementService:
         if memory_type:
             query_filter["type"] = memory_type
 
+        offset = max(0, int(offset))
+        fetch_limit = (limit + offset) * 2 + len(hidden_ids)
         # Query both collections
         for collection in [self.qdrant.collection_facts, self.qdrant.collection_prefs]:
             try:
                 results = self.qdrant.scroll(
                     collection_name=collection,
                     filters=query_filter,
-                    limit=limit * 2 + len(hidden_ids),  # Get more for filtering
+                    limit=fetch_limit,  # Get more for filtering/pagination
                 )
                 for result in results:
                     payload = result["payload"]
@@ -1177,7 +1241,7 @@ class MemoryManagementService:
 
         # Sort by created_at descending
         memories.sort(key=lambda m: m.created_at, reverse=True)
-        return memories[:limit]
+        return memories[offset : offset + limit]
 
     async def batch_create_memories(
         self,
@@ -1441,9 +1505,7 @@ class MemoryManagementService:
             logger.debug(f"Failed to track cache miss metrics: {metrics_err}")
 
         if self.retriever.needs_bm25_rebuild(user_id, last_write_version):
-            await asyncio.to_thread(
-                self.retriever.rebuild_bm25, user_id, last_write_version
-            )
+            await asyncio.to_thread(self.retriever.rebuild_bm25, user_id, last_write_version)
             logger.debug(
                 f"BM25 rebuilt for user {user_id} (write_version={last_write_version:.0f})"
             )
@@ -1911,21 +1973,29 @@ JSON:"""
         user_id: Optional[str] = None,
         memory_id: Optional[str] = None,
         limit: int = 100,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         coordinator = getattr(self, "mutation_coordinator", None)
         if coordinator is None:
             return []
         return coordinator.list_operations(
-            status=status, user_id=user_id, memory_id=memory_id, limit=limit
+            status=status,
+            user_id=user_id,
+            memory_id=memory_id,
+            limit=limit,
+            offset=offset,
         )
 
     def list_tombstones(
-        self, user_id: Optional[str] = None, limit: int = 1000
+        self,
+        user_id: Optional[str] = None,
+        limit: int = 1000,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         coordinator = getattr(self, "mutation_coordinator", None)
         if coordinator is None:
             return []
-        return [item.to_dict() for item in coordinator.store.list_tombstones(user_id, limit=limit)]
+        return coordinator.list_tombstones(user_id=user_id, limit=limit, offset=offset)
 
     # ------------------------------------------------------------------
     # Durable lifecycle APIs (feedback, TMS, retention)
