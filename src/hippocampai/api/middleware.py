@@ -151,6 +151,79 @@ class BodySizeLimitMiddleware:
         await self.app(scope, replay_receive, send)
 
 
+class BodySizeLimitMiddleware:
+    """Reject HTTP request bodies larger than configured byte limit (413).
+
+    Pure ASGI middleware: checks declared Content-Length early and also buffers
+    streamed/chunked request bodies up to the limit before replaying them to the
+    application, so a missing or spoofed Content-Length cannot bypass the cap.
+    """
+
+    def __init__(self, app: Any, max_body_bytes: int = 10 * 1024 * 1024) -> None:
+        if int(max_body_bytes) <= 0:
+            raise ValueError("max_body_bytes must be > 0")
+        self.app = app
+        self.max_body_bytes = int(max_body_bytes)
+
+    async def _reject(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        response = JSONResponse(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            content={
+                "detail": "Request body too large",
+                "error": "Payload Too Large",
+                "max_bytes": self.max_body_bytes,
+            },
+        )
+        await response(scope, receive, send)
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        raw_headers = scope.get("headers") or []
+        for raw_name, raw_value in raw_headers:
+            if raw_name.lower() == b"content-length":
+                try:
+                    declared = int(raw_value.decode("latin-1"))
+                except (ValueError, UnicodeError):
+                    break
+                if declared > self.max_body_bytes:
+                    await self._reject(scope, receive, send)
+                    return
+                break
+
+        body = bytearray()
+        while True:
+            message = await receive()
+            message_type = message.get("type")
+            if message_type == "http.request":
+                chunk = message.get("body", b"") or b""
+                if chunk:
+                    body.extend(chunk)
+                    if len(body) > self.max_body_bytes:
+                        await self._reject(scope, receive, send)
+                        return
+                if not message.get("more_body", False):
+                    break
+            elif message_type == "http.disconnect":
+                break
+            else:
+                break
+
+        body_bytes = bytes(body)
+        delivered = False
+
+        async def replay_receive() -> dict[str, Any]:
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {"type": "http.request", "body": body_bytes, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     """Authentication middleware for FastAPI.
 
