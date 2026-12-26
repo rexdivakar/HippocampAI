@@ -5,7 +5,7 @@ Update it after each completed phase, PR, or blocker. Never mark work verified
 without running the referenced tests/checks.
 
 - **Baseline:** `main` at `7fc1c71` (Phase 1–10 PRs #64–#76 merged).
-- **Current phase:** Phase 16 — request correlation IDs and retrieval stage/cache observability metrics (stacked PR pending).
+- **Current phase:** Phase 16 — request correlation IDs and retrieval stage/cache observability metrics (stacked PR [#82](https://github.com/rexdivakar/HippocampAI/pull/82) open).
 - **Last updated:** 2026-12-26
 
 ## Phase status
@@ -28,7 +28,7 @@ without running the referenced tests/checks.
 | 13 | API-service lifecycle wiring + TMS/feedback/retention REST routes | PR OPEN | PR [#79](https://github.com/rexdivakar/HippocampAI/pull/79): Service LifecycleStateStore wiring for FeedbackManager/TMS/retention, create/update/delete/recall/get_memories TMS+feedback enforcement, async retention apply callback, service lifecycle methods, `/api/lifecycle/*` authenticated routes with ownership/admin/error handling; 7 new tests, 9 local checks, full local suite 1028 passed / 20 skipped / 58 deselected. |
 | 14 | Scheduled lease-fenced reconciliation/retention maintenance jobs | PR OPEN | PR [#80](https://github.com/rexdivakar/HippocampAI/pull/80): Durable `reconcile_mutations` + `retention_policies` job execution, recurring schedule registration with configurable intervals, disabled/legacy service handling, status/env wiring; 7 new tests + 6 local checks, full local suite 1035 passed / 20 skipped / 58 deselected. |
 | 15 | Provider circuit breaker resilience | PR OPEN | PR [#81](https://github.com/rexdivakar/HippocampAI/pull/81): Thread-safe per-adapter closed/open/half-open circuit breakers for OpenAI/Anthropic/Groq/Ollama, open-circuit short-circuit preserving adapter error contracts, retry-exhaustion failure accounting, `circuit_open` telemetry classification, config/env/.env.example wiring; 8 new tests, 10 local checks, full local suite 1043 passed / 20 skipped / 58 deselected. |
-| 16 | Request correlation and retrieval stage/cache observability | PR PENDING | `RequestCorrelationMiddleware` inbound validation/UUID generation/contextvar/response header on both apps; Prometheus retrieval stage histogram (`embedding`/`vector_search`/`bm25_search`/`hydrate`/`fusion`/`graph_search`/`rerank`/`scoring`) safely instrumented in retriever; service recall cache hit/miss + search duration hybrid/cache metrics; 7 new tests, 6 local checks, full local suite 1050 passed / 20 skipped / 58 deselected. |
+| 16 | Request correlation and retrieval stage/cache observability | PR OPEN | PR [#82](https://github.com/rexdivakar/HippocampAI/pull/82): `RequestCorrelationMiddleware` inbound validation/UUID generation/contextvar/response header on both apps; Prometheus retrieval stage histogram (`embedding`/`vector_search`/`bm25_search`/`hydrate`/`fusion`/`graph_search`/`rerank`/`scoring`) safely instrumented in retriever; service recall cache hit/miss + search duration hybrid/cache metrics; 7 new tests, 6 local checks, full local suite 1050 passed / 20 skipped / 58 deselected. |
 | 17 | Providers, MCP, SDK/REST completion | PENDING | |
 | 18 | Performance, frontend, operational diagnostics | PENDING | |
 | 19 | Comprehensive tests/benchmarks, docs, release readiness | PENDING | |
