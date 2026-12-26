@@ -1,6 +1,9 @@
 """Ollama LLM adapter."""
 
+import json
 import logging
+import time
+from collections.abc import Iterator
 from typing import Optional, cast
 
 import httpx
@@ -123,6 +126,81 @@ class OllamaLLM(BaseLLM):
                     error_message=sanitize_error_message(str(e)),
                 )
                 return ""
+
+    def stream_chat(
+        self,
+        messages: list[dict[str, str]],
+        max_tokens: int = 512,
+        temperature: float = 0.0,
+    ) -> Iterator[str]:
+        """Stream chat completion chunks from Ollama's newline-delimited JSON API."""
+        with llm_invocation(
+            provider="ollama",
+            requested_model=self.model,
+            operation="chat",
+            streaming=True,
+        ) as invocation_id:
+            breaker = ensure_circuit_breaker(self, "ollama", self.model)
+            try:
+                breaker.before_call()
+            except CircuitOpenError as e:
+                logger.error(f"Ollama streaming chat rejected: {e}")
+                error_type, _ = classify_llm_error(e)
+                get_telemetry().end_llm_invocation(
+                    invocation_id,
+                    status="error",
+                    error_type=error_type,
+                    error_message=sanitize_error_message(str(e)),
+                )
+                return
+            stream_started = time.perf_counter()
+            yielded = False
+            try:
+                with llm_attempt(provider="ollama", requested_model=self.model) as attempt:
+                    url = f"{self.base_url}/api/chat"
+                    payload = {
+                        "model": self.model,
+                        "messages": messages,
+                        "stream": True,
+                        "options": {"num_predict": max_tokens, "temperature": temperature},
+                    }
+                    with httpx.Client(timeout=60.0) as client:
+                        with client.stream("POST", url, json=payload) as response:
+                            response.raise_for_status()
+                            for line in response.iter_lines():
+                                if not line:
+                                    continue
+                                text = line if isinstance(line, str) else line.decode("utf-8")
+                                data = json.loads(text)
+                                content = (data.get("message") or {}).get("content")
+                                if content:
+                                    if not yielded:
+                                        yielded = True
+                                        invocation = get_telemetry().get_llm_invocation(
+                                            invocation_id
+                                        )
+                                        if invocation is not None:
+                                            invocation.time_to_first_token_ms = (
+                                                time.perf_counter() - stream_started
+                                            ) * 1000
+                                    yield content
+                                if data.get("done"):
+                                    attempt.apply_metadata(
+                                        UpstreamMetadata.from_ollama_response(data)
+                                    )
+                                    attempt.finish_reason = data.get("done_reason")
+                breaker.record_success()
+            except Exception as e:
+                breaker.record_failure()
+                logger.error(f"Ollama streaming chat failed: {e}")
+                error_type, _ = classify_llm_error(e)
+                get_telemetry().end_llm_invocation(
+                    invocation_id,
+                    status="error",
+                    error_type=error_type,
+                    error_message=sanitize_error_message(str(e)),
+                )
+                return
 
     @get_llm_retry_decorator(max_attempts=3, min_wait=2, max_wait=10)
     def _chat_with_retry(

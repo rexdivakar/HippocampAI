@@ -121,6 +121,10 @@ class Config(BaseSettings):
     llm_model: str = Field(default="qwen2.5:7b-instruct", validation_alias="LLM_MODEL")
     llm_base_url: str = Field(default="http://localhost:11434", validation_alias="LLM_BASE_URL")
     allow_cloud: bool = Field(default=False, validation_alias="ALLOW_CLOUD")
+    llm_fallback_provider: Optional[str] = Field(
+        default=None, validation_alias="LLM_FALLBACK_PROVIDER"
+    )
+    llm_fallback_model: Optional[str] = Field(default=None, validation_alias="LLM_FALLBACK_MODEL")
     openai_compatible_base_url: Optional[str] = Field(
         default=None, validation_alias="OPENAI_COMPATIBLE_BASE_URL"
     )
