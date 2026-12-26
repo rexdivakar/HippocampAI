@@ -318,7 +318,7 @@ HippocampAI/
 2. **🧠 Cognitive**: remember/recall metaphors feel natural
 3. **💪 Powerful**: 102 methods, 6 memory types, hybrid search
 4. **🎯 Flexible**: 3 API styles for different use cases
-5. **🏢 Production-ready**: Battle-tested, well-documented
+5. **🏢 Self-hostable**: Open source, configurable, documented; verify readiness with the gap register
 6. **🆓 Open source**: No vendor lock-in
 
 **Choose HippocampAI for open-source, self-hostable memory management.** 🎉

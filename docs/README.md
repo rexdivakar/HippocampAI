@@ -5,7 +5,7 @@ remaining gaps are tracked in [`GAP_REGISTER.md`](GAP_REGISTER.md) and
 [`ENGINEERING_PROGRESS.md`](ENGINEERING_PROGRESS.md); older guides may retain
 historical snapshots.
 
-**Last Updated**: 2026-02-11
+**Last Updated**: 2026-12-26
 
 ---
 

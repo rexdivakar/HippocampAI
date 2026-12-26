@@ -193,7 +193,7 @@ Q4 2024  │  ✨ Polish & Simplification
 Today    │  🎉 Production Ready!
          │  - 35+ comprehensive docs
          │  - 25+ working examples
-         │  - Battle-tested in production
+         │  - Tested in CI and locally
          │
 ```
 
@@ -339,7 +339,7 @@ Before Memory Engines:
 With HippocampAI:
 ┌──────────────────────────────────────┐
 │ ⚡ 30 seconds to start               │
-│ ✅ Battle-tested & reliable          │
+│ ✅ Tested in CI and locally          │
 │ 📖 35+ comprehensive guides          │
 │ 🆓 Open source, no lock-in           │
 │ 🚀 Focus on your app, not memory     │
@@ -500,7 +500,7 @@ Every feature we ship is:
 ✓ Fully tested (99%+ coverage)
 ✓ Fully documented (with examples)
 ✓ Fully typed (100% type safety)
-✓ Battle-tested in production
+✓ Tested in CI and locally
 ```
 
 ### 3. **Community-Driven**
@@ -525,7 +525,7 @@ Open Source = Open Development
 
 ```
 🎯 Performance Optimization
-   - 10x faster search with caching
+   - Caching for repeated queries (measure on your workload)
    - Batch operations API
    - Query optimization
 

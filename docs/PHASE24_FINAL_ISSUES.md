@@ -84,11 +84,11 @@ contracts.
 - Fixed `scripts/init_admin.py` failing in SQLite mode when `POSTGRES_PASSWORD`
   was unset; added subprocess regression test with idempotent second run.
 - Added historical/superseded disclaimers and rewrote unverified
-  production-ready/100%/85.7% claims across `README.md`, architecture,
-  getting-started, overview, deployment-readiness report, why-we-built,
-  features, implementation-complete, new-features, unified guide and docs
-  index. Current status points to `GAP_REGISTER.md` and
-  `ENGINEERING_PROGRESS.md`.
+  production-ready/100%/85.7%/speedup/RPS/uptime claims across `README.md`,
+  architecture, getting-started, overview, deployment-readiness report,
+  why-we-built, features, implementation-complete, new-features, unified
+  guide, troubleshooting and docs index. Current status points to
+  `GAP_REGISTER.md` and `ENGINEERING_PROGRESS.md`.
 
 ## Verification
 

@@ -309,7 +309,7 @@ client.get_memory_provenance_chain()
 
 ### Cache Performance
 - **Hit Rate**: 85-95% (with Redis)
-- **Cache Speed**: 50-100x faster than vector search
+- **Cache Benefit (historical claim)**: caching can reduce repeated query work; measure on your workload
 - **TTL**: Configurable (default 300s)
 
 ---

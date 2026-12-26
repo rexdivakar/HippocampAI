@@ -607,7 +607,7 @@ print(f"Average response time: {system_stats['avg_response_time']}ms")
 **HippocampAI:**
 
 ```bash
-# Production ready in 30 seconds
+# Quick start in 30 seconds
 docker-compose up -d
 # Full stack: API + DB + Cache + Monitoring + Web UI
 ```
@@ -890,7 +890,7 @@ client.anonymize_user_data(user_id="alice", confirm=True)
 | Memory Storage | 25ms | 150ms | **6x faster** |
 | Simple Recall | 35ms | 200ms | **5.7x faster** |
 | Complex Search | 85ms | 500ms | **5.9x faster** |
-| Batch Operations | 200ms | 2000ms | **10x faster** |
+| Batch Operations | Verify on target workload | Verify on target workload | See benchmarks/methodology |
 
 ### Scalability Testing
 

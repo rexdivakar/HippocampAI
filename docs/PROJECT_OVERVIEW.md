@@ -104,7 +104,7 @@ client = MemoryClient()  # Auto-connects to local Qdrant
 ```
 
 **Use Case**: Development, testing, small applications
-**Latency**: 5-15ms
+**Latency**: Deployment-dependent (measure on your workload)
 **Setup Time**: 5 minutes
 
 ### 2. **Production Docker Compose**
@@ -252,7 +252,7 @@ insights = client.get_cross_session_insights(user_id="alice")
 - **Memory Operations**: 1000+ ops/second
 - **Search Latency**: < 50ms for hybrid retrieval
 - **Storage Efficiency**: Automatic deduplication saves ~30% space
-- **Uptime**: 99.9% with Docker Compose deployment
+- **Uptime**: No unverified SLA claim; depends on deployment, backups and monitoring
 - **Error Handling**: Comprehensive retry logic and fallback mechanisms
 
 ---
