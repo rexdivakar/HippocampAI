@@ -631,9 +631,12 @@ class PredictiveAnalyticsEngine:
         avg_activity = np.mean(recent_counts)
         std_activity = np.std(recent_counts) if len(recent_counts) > 1 else avg_activity * 0.2
 
+        avg_float = float(avg_activity)
+        std_float = float(std_activity)
+
         # Confidence interval
-        lower = max(0, avg_activity - 1.96 * std_activity)
-        upper = avg_activity + 1.96 * std_activity
+        lower = max(0.0, avg_float - 1.96 * std_float)
+        upper = avg_float + 1.96 * std_float
 
         # Historical data for context
         historical_data = [

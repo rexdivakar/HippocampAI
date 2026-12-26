@@ -101,10 +101,11 @@ class APIClient {
       timeout: 30000,
     });
 
-    // Add auth token interceptor to both clients
+    // Add auth token interceptor to both clients. The API key is kept in
+    // memory only (never persisted to localStorage/sessionStorage).
     const addAuthInterceptor = (client: AxiosInstance) => {
       client.interceptors.request.use((config) => {
-        const token = localStorage.getItem('auth_token');
+        const token = this.authToken;
         if (token) {
           config.headers.Authorization = `Bearer ${token}`;
         }
@@ -450,16 +451,10 @@ class APIClient {
 
   setAuthToken(token: string | null): void {
     this.authToken = token;
-    if (token) {
-      localStorage.setItem('auth_token', token);
-    } else {
-      localStorage.removeItem('auth_token');
-    }
   }
 
   clearAuthToken(): void {
     this.authToken = null;
-    localStorage.removeItem('auth_token');
   }
 
   getAuthToken(): string | null {

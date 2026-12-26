@@ -44,7 +44,7 @@ COPY --from=builder /opt/venv /opt/venv
 
 # Create app user (security best practice)
 RUN useradd -m -u 1000 appuser && \
-    mkdir -p /app /app/logs && \
+    mkdir -p /app /app/data /app/logs && \
     chown -R appuser:appuser /app
 
 # Set working directory

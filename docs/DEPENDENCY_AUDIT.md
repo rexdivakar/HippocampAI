@@ -171,6 +171,9 @@ the audit environment and Trivy's Dockerfile root-user misconfiguration.
 - New HIGH/CRITICAL findings now fail the security workflow; Trivy checks run
   with `exit-code: 1`. The frontend Dockerfile runs as non-root `app`, resolving
   `DS-0002`.
+- Comparison workflow common encoder pins were updated to the secure stack
+  (sentence-transformers 5.7.0 / transformers 5.27.1 / huggingface-hub 2.8.0 /
+  torch 2.16.0) to avoid conflicting with the hardened `hippocampai` core.
 - Local verification: `uv lock --check` passed (234 packages), local `.venv`
   upgraded to sentence-transformers 5.7.0 / transformers 5.27.1, and Gitleaks
   passes git history with the two fake-redaction fingerprints documented.

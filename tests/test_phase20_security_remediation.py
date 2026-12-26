@@ -278,8 +278,15 @@ class TestAuthContract:
         api_ts = Path("frontend/src/services/api.ts").read_text()
         assert "'session_' +" not in login
         assert "demo_token_" not in login
-        assert "localStorage.setItem('auth_token'" in api_ts
-        assert "localStorage.removeItem('auth_token')" in api_ts
+        assert "localStorage.setItem('auth_token'" not in api_ts
+        assert "localStorage.getItem('auth_token')" not in api_ts
+        assert "this.authToken = token" in api_ts
+        app_ts = Path("frontend/src/App.tsx").read_text()
+        assert "localStorage.setItem('auth_token'" not in app_ts
+        assert "auth_mode" in app_ts
+        ws_ts = Path("frontend/src/hooks/useWebSocket.ts").read_text()
+        assert "apiClient.getAuthToken()" in ws_ts
+        assert "localStorage.getItem('auth_token')" not in ws_ts
 
 
 class TestSocketAuthorizationAndRevocation:
