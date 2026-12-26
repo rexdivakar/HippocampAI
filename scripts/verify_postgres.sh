@@ -17,7 +17,7 @@ POSTGRES_HOST="${POSTGRES_HOST:-localhost}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
 POSTGRES_DB="${POSTGRES_DB:-hippocampai}"
 POSTGRES_USER="${POSTGRES_USER:-hippocampai}"
-POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-hippocampai_secret}"
+POSTGRES_PASSWORD="${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}"
 
 # Check if PostgreSQL is running
 echo -e "\n${YELLOW}Checking PostgreSQL connection...${NC}"

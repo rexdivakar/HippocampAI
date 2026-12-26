@@ -23,7 +23,6 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
 from rank_bm25 import BM25Okapi
-from sentence_transformers import SentenceTransformer
 
 from hippocampai import MemoryClient
 from hippocampai.async_client import AsyncMemoryClient
@@ -408,7 +407,11 @@ class TestLibraryIntegrations:
 
     def test_sentence_transformers(self):
         """Test Sentence Transformers embedding."""
-        model = SentenceTransformer("BAAI/bge-small-en-v1.5")
+        from sentence_transformers import SentenceTransformer
+
+        from hippocampai.utils.model_loading import load_model_local_first
+
+        model = load_model_local_first(SentenceTransformer, "BAAI/bge-small-en-v1.5")
         embedding = np.asarray(model.encode("test sentence"))
         assert embedding.shape[0] == 384
 

@@ -112,12 +112,12 @@ def validate_deployment_profile(config: Any, *, api_server: bool = True) -> Prof
                 "JOBS_BACKEND=memory is not durable; use sqlite with one worker or Celery/RQ"
             )
 
-    if db_type == "postgres" and str(getattr(config, "postgres_password", "")) == (
-        "hippocampai_secret"
-    ):
+    if db_type == "postgres" and str(
+        getattr(config, "postgres_password", "")
+    ) in ("", "hippocampai_secret"):
         message = (
-            "SECURITY: using the default PostgreSQL password 'hippocampai_secret'; "
-            "set POSTGRES_PASSWORD to a strong secret"
+            "SECURITY: using the default PostgreSQL password or an empty password "
+            "(legacy default 'hippocampai_secret'); set POSTGRES_PASSWORD to a strong secret"
         )
         if resolved == "distributed":
             errors.append(message)

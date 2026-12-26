@@ -20,10 +20,14 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build frontend audit image
+        run: docker build --file frontend/Dockerfile --target build --tag hippocampai-frontend-audit:ci frontend
+      - name: Audit installed frontend dependencies
+        run: docker run --rm hippocampai-frontend-audit:ci npm audit --audit-level=high
       - name: Build production frontend image
         run: docker build --file frontend/Dockerfile --tag hippocampai-frontend:ci frontend
-      - name: Audit installed frontend dependencies
-        run: docker run --rm hippocampai-frontend:ci npm audit --audit-level=high
 
   lint:
     name: Lint and type checks
@@ -48,8 +52,7 @@ jobs:
       - name: Ruff format (warn only)
         run: |
           ruff format . --check || echo "::warning::Some files need formatting"
-      - name: Mypy (initial baseline)
-        continue-on-error: true
+      - name: Mypy (blocking with documented baseline config)
         run: python -m mypy src --ignore-missing-imports
   test:
     name: Test and Lint (Python ${{ matrix.python-version }})
@@ -58,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.11", "3.12"]
     services:
       redis:
         image: redis:7.2-alpine

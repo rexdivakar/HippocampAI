@@ -6,6 +6,7 @@ import logging
 from sentence_transformers import CrossEncoder
 
 from hippocampai.utils.cache import get_cache
+from hippocampai.utils.model_loading import load_model_local_first
 
 logger = logging.getLogger(__name__)
 
@@ -15,7 +16,7 @@ class Reranker:
         self, model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2", cache_ttl: int = 86400
     ):
         self.model_name = model_name
-        self.model = CrossEncoder(model_name)
+        self.model = load_model_local_first(CrossEncoder, model_name)
         self.cache = get_cache(ttl=cache_ttl)
         logger.info(f"Loaded reranker: {model_name}")
 

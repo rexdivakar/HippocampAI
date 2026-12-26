@@ -11,7 +11,7 @@ This module now delegates to the unified ClassifierService for all classificatio
 
 import logging
 import warnings
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 from hippocampai.models.memory import MemoryType
 
@@ -45,7 +45,7 @@ class LLMMemoryClassifier:
         self.use_cache = use_cache
         self._service = None
 
-    def _get_service(self):
+    def _get_service(self) -> Any:
         """Get the unified classifier service lazily."""
         if self._service is None:
             from hippocampai.utils.classifier_service import (

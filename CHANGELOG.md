@@ -2,6 +2,27 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-26 — Phase 20 security review remediation
+
+### Fixed
+- Enforced tenant ownership on lifecycle temperature/migration/stats and
+  monitoring endpoints; Socket.IO space/agent membership checks + API-key
+  revalidation and admin revoke/rotate/delete connection disconnection.
+- Mounted `/auth` routes with public-only validate/signup, disabled anonymous
+  signup under authentication, required matching API keys for session
+  validation, removed frontend placeholder tokens and fixed credential storage.
+- Hardened compose defaults, required secrets, loopback binds, internal service
+  ports and Redis authentication in main/core compose; replaced frontend dev
+  server with non-root production nginx bundle; removed tracked DuckDB files.
+- Made mypy, pip-audit and Trivy blocking with narrow unfixed-advisory
+  allowlists; reconciled Gitleaks test false positives; upgraded secure
+  Python 3.11+ dependency baseline (sentence-transformers 5.7,
+  transformers 5.27, filelock/dnspython fixes, Pillow removed).
+- Added per-tenant bounded BM25 cache, paginated rebuilds, bounded reranking,
+  independent graph hydration, monotonic BM25 write versions and async recall
+  offload; embedding migration now uses shadow collections with cutover and
+  rollback; procedural trust gates/quarantine; explicit OTLP/Langfuse exporters.
+
 ## 2026-12-26
 
 ### Added

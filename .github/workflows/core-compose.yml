@@ -28,6 +28,7 @@ jobs:
       CORE_API_PORT: "18000"
       CORE_QDRANT_KEY: ci-local-only-not-a-secret
       CORE_POSTGRES_PASSWORD: ci-disposable-postgres-not-a-secret
+      CORE_REDIS_PASSWORD: ci-disposable-redis-not-a-secret
       LLM_PROVIDER: none
       ALLOW_CLOUD: "false"
       COMPOSE_PROJECT_NAME: hippocampai-core-ci

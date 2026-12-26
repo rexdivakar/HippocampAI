@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { io, Socket } from 'socket.io-client';
 import type { WebSocketEventType, WebSocketMessage } from '../types';
+import { apiClient } from '../services/api';
 
 interface UseWebSocketOptions {
   userId?: string;
@@ -28,8 +29,8 @@ export function useWebSocket(options: UseWebSocketOptions = {}): UseWebSocketRet
   useEffect(() => {
     if (!autoConnect) return;
 
-    // Connect to Socket.IO server
-    const authToken = localStorage.getItem('auth_token');
+    // Connect to Socket.IO server using the in-memory API key (never persisted).
+    const authToken = apiClient.getAuthToken();
     const auth = {
       ...(userId ? { user_id: userId } : {}),
       ...(authToken ? { api_key: authToken } : {}),

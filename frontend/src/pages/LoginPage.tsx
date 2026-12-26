@@ -3,7 +3,7 @@ import { Brain, KeyRound, User, UserPlus } from 'lucide-react';
 import { apiClient } from '../services/api';
 
 interface LoginPageProps {
-  onLogin: (token: string, userId: string) => void;
+  onLogin: (token: string | null, userId: string) => void;
 }
 
 export function LoginPage({ onLogin }: LoginPageProps) {
@@ -34,15 +34,17 @@ export function LoginPage({ onLogin }: LoginPageProps) {
       const data = await response.json();
 
       if (!data.valid) {
-        setError('Session ID not available');
+        setError(data.message || 'Session validation failed');
         setLoading(false);
         return;
       }
 
-      // Session is valid - proceed with login using the actual user_id from backend
-      const token = apiKey || 'session_' + Date.now();
+      // Session is valid - use the actual user_id from backend; only a real
+      // user-supplied API key is stored as a credential (auth-disabled local
+      // mode uses no bearer token).
+      const token = apiKey.trim() || null;
       apiClient.setAuthToken(token);
-      onLogin(token, data.user_id);  // Use the actual user_id from validation response
+      onLogin(token, data.user_id);
     } catch (err) {
       setError('Session ID not available');
       console.error('Login error:', err);
@@ -67,11 +69,20 @@ export function LoginPage({ onLogin }: LoginPageProps) {
       }
 
       const data = await response.json();
+      const validateResponse = await fetch('/auth/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ unique_id: data.session_id, api_key: apiKey.trim() || null }),
+      });
+      const validated = await validateResponse.json();
+      if (!validated.valid) {
+        throw new Error(validated.message || 'Session validation failed');
+      }
 
-      // Automatically log in with the new session
-      const token = 'session_' + Date.now();
+      // Store only real credentials; do not synthesize placeholder tokens.
+      const token = apiKey.trim() || null;
       apiClient.setAuthToken(token);
-      onLogin(token, data.user_id);
+      onLogin(token, validated.user_id);
 
     } catch (err) {
       setError('Signup failed. Please try again.');
@@ -82,11 +93,10 @@ export function LoginPage({ onLogin }: LoginPageProps) {
   };
 
   const handleDemoLogin = () => {
-    // Use an existing user_id that has memories in Qdrant
+    // Use an existing user_id that has memories in Qdrant (local/trusted mode only).
     const demoUserId = '0177aa41-efb9-4b24-b423-ffd78f61521c';
-    const demoToken = 'demo_token_' + Date.now();
-    apiClient.setAuthToken(demoToken);
-    onLogin(demoToken, demoUserId);
+    apiClient.setAuthToken(null);
+    onLogin(null, demoUserId);
   };
 
   return (

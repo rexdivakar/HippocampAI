@@ -7,7 +7,7 @@ name = "hippocampai"
 version = "0.6.1"
 description = "HippocampAI autonomous long-term memory engine with hybrid retrieval and cross-encoder reranking"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "Apache-2.0"
 authors = [
     {name = "HippocampAI Contributors"},
@@ -23,7 +23,6 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -39,7 +38,8 @@ dependencies = [
     "cachetools>=5.3,<6.0",
     "qdrant-client>=1.16,<2.0",
     "rank-bm25>=0.2,<1.0",
-    "sentence-transformers>=2.2,<3.0",
+    "sentence-transformers>=5.6,<6.0",
+    "transformers>=5.25,<6.0",
     "tenacity>=8.2,<9.0",
     "python-json-logger>=3.0,<5.0",
     "PyYAML>=6.0,<7.0",
@@ -233,7 +233,7 @@ exclude_lines = [
 ]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true

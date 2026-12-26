@@ -297,9 +297,13 @@ class ClassifyMemoryResponse(BaseModel):
 
 
 # Prometheus metrics (optional enabled when prometheus-client is installed)
-_get_metrics = None
+_get_metrics: Any = None
 try:
-    from hippocampai.monitoring.prometheus_metrics import get_metrics as _get_metrics
+    from hippocampai.monitoring.prometheus_metrics import (
+        get_metrics as _prom_get_metrics,
+    )
+
+    _get_metrics = _prom_get_metrics
 except Exception:
     pass
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import OrderedDict
+from dataclasses import dataclass
 from threading import RLock
 from typing import TYPE_CHECKING, Optional, cast
 
@@ -106,6 +108,17 @@ class QueryIntentDetector:
         return adjustments
 
 
+@dataclass
+class _TenantBM25:
+    """In-memory BM25 state isolated to one tenant."""
+
+    corpus_facts: list[tuple[str, str]]
+    corpus_prefs: list[tuple[str, str]]
+    bm25_facts: Optional[BM25Retriever]
+    bm25_prefs: Optional[BM25Retriever]
+    version: float = 0.0
+
+
 class HybridRetriever:
     """Hybrid retriever: BM25 + Embeddings → RRF → Qdrant topK → CrossEncoder → Final."""
 
@@ -123,6 +136,9 @@ class HybridRetriever:
         feedback_manager: Optional[FeedbackManager] = None,
         max_per_session: int = 0,
         max_per_type: int = 0,
+        rerank_max_candidates: int = 100,
+        bm25_max_tenants: int = 32,
+        bm25_rebuild_page_size: int = 1000,
     ):
         self.qdrant = qdrant_store
         self.embedder = embedder
@@ -135,6 +151,10 @@ class HybridRetriever:
         self.feedback_manager = feedback_manager
         self.max_per_session = max(0, int(max_per_session))
         self.max_per_type = max(0, int(max_per_type))
+        # Bound cross-encoder work per query. 0 disables the cap (legacy).
+        self.rerank_max_candidates = max(0, int(rerank_max_candidates))
+        self.bm25_max_tenants = max(1, int(bm25_max_tenants))
+        self.bm25_rebuild_page_size = max(1, int(bm25_rebuild_page_size))
         self._intent_detector = QueryIntentDetector()
 
         self.weights = weights or {
@@ -154,129 +174,219 @@ class HybridRetriever:
             "context": 30,
         }
 
-        # BM25 indices: rebuilt from Qdrant on first recall(), then updated
-        # incrementally via add_to_corpus() on every remember().
+        # BM25 indices are cached per tenant so switching users does not force a
+        # Qdrant scroll/rebuild. The legacy singular attributes below always
+        # mirror the currently active tenant for backward compatibility.
         self.bm25_facts: Optional[BM25Retriever] = None
         self.bm25_prefs: Optional[BM25Retriever] = None
         self.corpus_facts: list[tuple[str, str]] = []  # [(id, text), ...]
         self.corpus_prefs: list[tuple[str, str]] = []
         self._bm25_dirty: bool = False  # True when corpus was appended but BM25 not rebuilt
-        # Per-user timestamp of the last rebuild. Used to detect cross-worker
-        # staleness: if a Redis-tracked write timestamp is newer than this value
-        # the index must be rebuilt before the next search.
+        # Last write version applied to each tenant index. Used to detect
+        # cross-worker staleness via Redis write-version counters.
         self._bm25_last_rebuild: dict[str, float] = {}
         self._bm25_owner: Optional[str] = None
+        self._bm25_cache: "OrderedDict[str, _TenantBM25]" = OrderedDict()
         self._bm25_lock = RLock()
 
-    def rebuild_bm25(self, user_id: str) -> None:
-        """Rebuild BM25 indices for a user."""
-        with self._bm25_lock:
-            rebuild_started = time.time()
-            # Fetch all memories for user
-            facts_data = self.qdrant.scroll(
-                collection_name=self.qdrant.collection_facts,
-                filters={"user_id": user_id},
-                limit=10000,
-            )
-            prefs_data = self.qdrant.scroll(
-                collection_name=self.qdrant.collection_prefs,
-                filters={"user_id": user_id},
-                limit=10000,
-            )
+    def _activate(self, user_id: str, state: _TenantBM25) -> None:
+        """Expose a cached tenant state through the legacy active attributes."""
+        self._bm25_owner = user_id
+        self.corpus_facts = state.corpus_facts
+        self.corpus_prefs = state.corpus_prefs
+        self.bm25_facts = state.bm25_facts
+        self.bm25_prefs = state.bm25_prefs
+        self._bm25_last_rebuild[user_id] = state.version
+        self._bm25_dirty = False
 
-            self._bm25_owner = None
-            self.corpus_facts = [
+    def _store_tenant(self, user_id: str, state: _TenantBM25) -> None:
+        cache = self._bm25_cache
+        if user_id in cache:
+            cache.move_to_end(user_id)
+        cache[user_id] = state
+        while len(cache) > self.bm25_max_tenants:
+            victim = next(iter(cache))
+            # Never evict the tenant currently exposed as active.
+            if victim == self._bm25_owner and len(cache) > 1:
+                cache.move_to_end(victim)
+                victim = next(iter(cache))
+            cache.pop(victim, None)
+        self._activate(user_id, state)
+
+    def _active_state(self) -> Optional[_TenantBM25]:
+        if self._bm25_owner is None:
+            return None
+        return self._bm25_cache.get(self._bm25_owner)
+
+    def _scroll_for_rebuild(self, collection_name: str, user_id: str) -> list[dict]:
+        scroll_all = getattr(type(self.qdrant), "scroll_all", None)
+        if callable(scroll_all):
+            return self.qdrant.scroll_all(
+                collection_name=collection_name,
+                filters={"user_id": user_id},
+                page_size=self.bm25_rebuild_page_size,
+            )
+        # Compatibility with lightweight test stores implementing one-shot scroll.
+        return self.qdrant.scroll(
+            collection_name=collection_name,
+            filters={"user_id": user_id},
+            limit=10000,
+        )
+
+    def rebuild_bm25(self, user_id: str, write_version: Optional[float] = None) -> None:
+        """Rebuild and cache BM25 indices for *user_id* from Qdrant."""
+        with self._bm25_lock:
+            facts_data = self._scroll_for_rebuild(self.qdrant.collection_facts, user_id)
+            prefs_data = self._scroll_for_rebuild(self.qdrant.collection_prefs, user_id)
+
+            corpus_facts = [
                 (d["id"], d["payload"]["text"])
                 for d in facts_data
                 if d["payload"].get("user_id") == user_id and is_active_payload(d["payload"])
             ]
-            self.corpus_prefs = [
+            corpus_prefs = [
                 (d["id"], d["payload"]["text"])
                 for d in prefs_data
                 if d["payload"].get("user_id") == user_id and is_active_payload(d["payload"])
             ]
-
-            # Always reset the BM25 index to match the rebuilt corpus.
-            # If corpus is empty, set to None so _perform_bm25_search skips it
-            # rather than returning stale indices that are out of range.
-            if self.corpus_facts:
-                self.bm25_facts = BM25Retriever([text for _, text in self.corpus_facts])
-            else:
-                self.bm25_facts = None
-            if self.corpus_prefs:
-                self.bm25_prefs = BM25Retriever([text for _, text in self.corpus_prefs])
-            else:
-                self.bm25_prefs = None
-
-            self._bm25_owner = user_id
-            self._bm25_last_rebuild = {user_id: rebuild_started}
-            logger.info(
-                f"Rebuilt BM25: facts={len(self.corpus_facts)}, prefs={len(self.corpus_prefs)}"
+            state = _TenantBM25(
+                corpus_facts=corpus_facts,
+                corpus_prefs=corpus_prefs,
+                bm25_facts=(
+                    BM25Retriever([text for _, text in corpus_facts]) if corpus_facts else None
+                ),
+                bm25_prefs=(
+                    BM25Retriever([text for _, text in corpus_prefs]) if corpus_prefs else None
+                ),
+                version=float(write_version) if write_version is not None else 0.0,
             )
-            self._bm25_dirty = False
+            self._store_tenant(user_id, state)
+            logger.info(
+                f"Rebuilt BM25: user={user_id} facts={len(corpus_facts)}, prefs={len(corpus_prefs)}"
+            )
 
     def add_to_corpus(
         self, memory_id: str, text: str, collection: str, user_id: Optional[str] = None
     ) -> None:
-        """Append a new memory to the BM25 corpus and rebuild the index.
+        """Append a new memory to the BM25 corpus/index for its tenant.
 
-        Called after every successful remember() so that newly stored memories
-        are immediately searchable via keyword lookup without requiring a full
-        Qdrant scroll on the next recall().
-
-        For owner-scoped calls, only update an index already built for that
-        owner. Other owners' writes are picked up from Qdrant on their next
-        recall. Legacy unscoped calls are retained for compatibility; candidate
-        payload ownership is still verified when retrieving.
+        For owner-scoped calls only an index already built/cached for that owner is
+        updated; other owners' writes are picked up from Qdrant on their next
+        recall. Legacy unscoped calls target the active legacy attributes.
         """
         with self._bm25_lock:
-            if user_id is not None and user_id != self._bm25_owner:
-                # Never append another user's document to the active index.
+            if user_id is not None:
+                state = self._bm25_cache.get(user_id)
+                if state is None:
+                    return
+            else:
+                state = self._active_state()
+            if state is not None:
+                corpus = (
+                    state.corpus_facts
+                    if collection == self.qdrant.collection_facts
+                    else state.corpus_prefs
+                )
+                if not any(mid == memory_id for mid, _ in corpus):
+                    corpus.append((memory_id, text))
+                self._reindex_state(state, collection)
                 return
+            # Legacy unscoped path (no cached tenant).
             if collection == self.qdrant.collection_facts:
-                # Avoid duplicate entries (e.g. if the same memory is stored twice)
                 if not any(mid == memory_id for mid, _ in self.corpus_facts):
                     self.corpus_facts.append((memory_id, text))
             else:
                 if not any(mid == memory_id for mid, _ in self.corpus_prefs):
                     self.corpus_prefs.append((memory_id, text))
-            self._reindex_corpus(collection)
+            self._reindex_legacy(collection)
 
-    def update_in_corpus(self, memory_id: str, text: str, collection: str) -> None:
-        """Replace a memory's text in the BM25 corpus after it changed in Qdrant.
+    def _write_target(self, user_id: Optional[str]) -> tuple[Optional[_TenantBM25], bool]:
+        """Return (cached tenant state, whether legacy personal fields are allowed)."""
+        if user_id is not None:
+            return self._bm25_cache.get(user_id), False
+        return self._active_state(), self._active_state() is None
 
-        Does nothing if the memory is not in the corpus, which may hold another user's
-        memories or not have been built yet.
-        """
+    def update_in_corpus(
+        self,
+        memory_id: str,
+        text: str,
+        collection: str,
+        user_id: Optional[str] = None,
+    ) -> None:
+        """Replace a memory's text in the BM25 corpus after it changed in Qdrant."""
         with self._bm25_lock:
-            corpus = self._corpus_for(collection)
+            state, legacy = self._write_target(user_id)
+            if state is None and not legacy:
+                return
+            corpus = (
+                (
+                    state.corpus_facts
+                    if collection == self.qdrant.collection_facts
+                    else state.corpus_prefs
+                )
+                if state is not None
+                else self._corpus_for(collection)
+            )
             for idx, (mid, _) in enumerate(corpus):
                 if mid == memory_id:
                     corpus[idx] = (memory_id, text)
-                    self._reindex_corpus(collection)
+                    if state is not None:
+                        self._reindex_state(state, collection)
+                    else:
+                        self._reindex_legacy(collection)
                     return
 
-    def remove_from_corpus(self, memory_ids: list[str], collection: str) -> None:
+    def remove_from_corpus(
+        self,
+        memory_ids: list[str],
+        collection: str,
+        user_id: Optional[str] = None,
+    ) -> None:
         """Drop memories from the BM25 corpus after they were deleted from Qdrant."""
         with self._bm25_lock:
+            state, legacy = self._write_target(user_id)
+            if state is None and not legacy:
+                return
+            corpus = (
+                (
+                    state.corpus_facts
+                    if collection == self.qdrant.collection_facts
+                    else state.corpus_prefs
+                )
+                if state is not None
+                else self._corpus_for(collection)
+            )
             removed = set(memory_ids)
-            corpus = self._corpus_for(collection)
             remaining = [entry for entry in corpus if entry[0] not in removed]
             if len(remaining) != len(corpus):
                 corpus[:] = remaining
-                self._reindex_corpus(collection)
+                if state is not None:
+                    self._reindex_state(state, collection)
+                else:
+                    self._reindex_legacy(collection)
 
     def _corpus_for(self, collection: str) -> list[tuple[str, str]]:
         if collection == self.qdrant.collection_facts:
             return self.corpus_facts
         return self.corpus_prefs
 
-    def _reindex_corpus(self, collection: str) -> None:
-        """Rebuild one collection's BM25 index from its corpus.
+    def _reindex_state(self, state: _TenantBM25, collection: str) -> None:
+        """Rebuild one cached tenant's BM25 index for a collection."""
+        if collection == self.qdrant.collection_facts:
+            texts = [text for _, text in state.corpus_facts]
+            state.bm25_facts = BM25Retriever(texts) if texts else None
+            if state is self._active_state():
+                self.bm25_facts = state.bm25_facts
+        else:
+            texts = [text for _, text in state.corpus_prefs]
+            state.bm25_prefs = BM25Retriever(texts) if texts else None
+            if state is self._active_state():
+                self.bm25_prefs = state.bm25_prefs
+        if state is self._active_state():
+            self._bm25_dirty = False
 
-        Skipped until the first rebuild_bm25(). After that, a missing index means the
-        collection was empty, so it is created here once there is something to index.
-        """
+    def _reindex_legacy(self, collection: str) -> None:
+        """Rebuild legacy active attributes before the first tenant rebuild."""
         if self._bm25_owner is None and self.bm25_facts is None and self.bm25_prefs is None:
             return
         texts = [text for _, text in self._corpus_for(collection)]
@@ -288,24 +398,17 @@ class HybridRetriever:
         self._bm25_dirty = False  # corpus and index are in sync
 
     def needs_bm25_rebuild(self, user_id: str, last_write_ts: float = 0.0) -> bool:
-        """Return True if the BM25 index for *user_id* must be rebuilt.
+        """Return True if the cached BM25 index for *user_id* must be rebuilt.
 
-        Triggers a rebuild when:
-        - The index has never been built for this user (bm25_facts is None).
-        - A write timestamp newer than our last rebuild was recorded in Redis,
-          meaning another worker ingested a memory that this worker doesn't know
-          about yet.
-
-        Args:
-            user_id: The user whose index is being checked.
-            last_write_ts: Unix timestamp of the most recent write for this user,
-                typically read from ``hippocampai:bm25_write_ts:{user_id}`` in Redis.
-                Pass 0.0 when Redis is unavailable (falls back to None-check only).
+        Triggers when the tenant has no cached index yet, or when the supplied
+        write version (typically from ``hippocampai:bm25_write_version:{user_id}``)
+        is newer than the version the cached index was built from.
         """
         with self._bm25_lock:
-            if self._bm25_owner != user_id:
+            state = self._bm25_cache.get(user_id)
+            if state is None:
                 return True
-            return last_write_ts > self._bm25_last_rebuild.get(user_id, 0.0)
+            return last_write_ts > state.version
 
     def _route_to_collections(self, query: str) -> list[str]:
         """Use routing as an ordering hint, not a hard recall boundary."""
@@ -315,14 +418,21 @@ class HybridRetriever:
     def _perform_bm25_search(
         self, collection: str, query: str, user_id: str
     ) -> list[tuple[str, float]]:
-        """Read the correct user's corpus atomically, even on concurrent recall."""
+        """Search the cached corpus for *user_id*, rebuilding only when missing."""
         with self._bm25_lock:
-            if self._bm25_owner != user_id:
+            state = self._bm25_cache.get(user_id)
+            if state is None:
                 self.rebuild_bm25(user_id)
-            if collection == self.qdrant.collection_facts:
-                index, corpus = self.bm25_facts, self.corpus_facts
+                state = self._bm25_cache.get(user_id)
             else:
-                index, corpus = self.bm25_prefs, self.corpus_prefs
+                self._bm25_cache.move_to_end(user_id)
+                self._activate(user_id, state)
+            if state is None:
+                return []
+            if collection == self.qdrant.collection_facts:
+                index, corpus = state.bm25_facts, state.corpus_facts
+            else:
+                index, corpus = state.bm25_prefs, state.corpus_prefs
             if index is None:
                 return []
             return [
@@ -587,6 +697,30 @@ class HybridRetriever:
             # Expired and archived memories stay in Qdrant until they are purged
             all_candidates.extend(c for c in candidates if is_active_payload(c[1]["payload"]))
 
+        # Graph-only hits must be hydrated independently of vector/BM25 candidates,
+        # otherwise graph edges can only re-rank memories already found by other arms.
+        if search_mode == SearchMode.GRAPH_HYBRID and graph_scores:
+            stage_start = time.perf_counter()
+            existing_ids = {cand[0] for cand in all_candidates}
+            missing_graph_ids = [mid for mid in graph_scores if mid not in existing_ids]
+            for collection in collections:
+                if not missing_graph_ids:
+                    break
+                found_ids: set[str] = set()
+                for result in self.qdrant.get_many(collection, missing_graph_ids):
+                    doc_id = str(result.get("id", ""))
+                    payload = result.get("payload")
+                    if (
+                        doc_id
+                        and payload
+                        and self._matches_filters(payload, final_filters)
+                        and is_active_payload(payload)
+                    ):
+                        all_candidates.append((doc_id, {**result, "id": doc_id, "score": 0.0}))
+                        found_ids.add(doc_id)
+                missing_graph_ids = [mid for mid in missing_graph_ids if mid not in found_ids]
+            _observe_retrieval_stage("graph_hydrate", stage_start)
+
         if not all_candidates:
             return []
 
@@ -597,7 +731,12 @@ class HybridRetriever:
 
         if enable_reranking:
             stage_start = time.perf_counter()
-            reranked = self.reranker.rerank(query, rerank_input, top_k=len(rerank_input))
+            selected_input = rerank_input
+            if self.rerank_max_candidates > 0 and len(selected_input) > self.rerank_max_candidates:
+                selected_input = sorted(selected_input, key=lambda item: item[2], reverse=True)[
+                    : self.rerank_max_candidates
+                ]
+            reranked = self.reranker.rerank(query, selected_input, top_k=len(selected_input))
             _observe_retrieval_stage("rerank", stage_start)
         else:
             # Skip reranking, use original scores

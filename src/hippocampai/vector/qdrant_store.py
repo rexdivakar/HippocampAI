@@ -3,7 +3,7 @@
 import logging
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 import numpy as np
 from qdrant_client import QdrantClient
@@ -47,7 +47,7 @@ class QdrantStore:
     ):
         import os
 
-        resolved_url: str = url or os.getenv("QDRANT_URL", "http://localhost:6333")
+        resolved_url = url or os.getenv("QDRANT_URL", "http://localhost:6333")
         # api_key stays None for unauthenticated local Qdrant; Qdrant Cloud requires it.
         # Never logged below - only the URL is safe to print.
         # Falsy (None or "") means "no key" so a blank QDRANT_API_KEY= in a
@@ -274,8 +274,8 @@ class QdrantStore:
         query_filter = None
         if must_conditions or must_not_conditions:
             query_filter = Filter(
-                must=must_conditions if must_conditions else None,
-                must_not=must_not_conditions if must_not_conditions else None,
+                must=cast(Any, must_conditions or None),
+                must_not=cast(Any, must_not_conditions or None),
             )
 
         # Build search params
@@ -303,27 +303,12 @@ class QdrantStore:
             # Re-raise other unexpected errors
             raise
 
-    @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
-    def scroll(
+    def _build_scroll_filter(
         self,
-        collection_name: str,
-        filters: Optional[dict[str, Any]] = None,
-        limit: int = 100,
+        filters: Optional[dict[str, Any]],
         include_deleted: bool = False,
         include_archived: bool = False,
-        newest_first: bool = False,
-    ) -> list[dict[str, Any]]:
-        """Scroll through points (with automatic retry on transient failures).
-
-        Args:
-            collection_name: Name of the collection
-            filters: Optional filters dict
-            limit: Maximum number of results
-            include_deleted: If True, include soft-deleted memories
-            include_archived: If True, include archived memories
-            newest_first: If True, return the most recently created points first.
-                Qdrant otherwise returns points in id order.
-        """
+    ) -> Optional[Filter]:
         must_conditions = []
         must_not_conditions = []
         should_conditions = []
@@ -370,10 +355,36 @@ class QdrantStore:
         query_filter = None
         if must_conditions or must_not_conditions or should_conditions:
             query_filter = Filter(
-                must=must_conditions if must_conditions else None,
-                must_not=must_not_conditions if must_not_conditions else None,
-                should=should_conditions if should_conditions else None,
+                must=cast(Any, must_conditions or None),
+                must_not=cast(Any, must_not_conditions or None),
+                should=cast(Any, should_conditions or None),
             )
+        return query_filter
+
+    @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
+    def scroll(
+        self,
+        collection_name: str,
+        filters: Optional[dict[str, Any]] = None,
+        limit: int = 100,
+        include_deleted: bool = False,
+        include_archived: bool = False,
+        newest_first: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Scroll through points (with automatic retry on transient failures).
+
+        Args:
+            collection_name: Name of the collection
+            filters: Optional filters dict
+            limit: Maximum number of results
+            include_deleted: If True, include soft-deleted memories
+            include_archived: If True, include archived memories
+            newest_first: If True, return the most recently created points first.
+                Qdrant otherwise returns points in id order.
+        """
+        query_filter = self._build_scroll_filter(
+            filters, include_deleted=include_deleted, include_archived=include_archived
+        )
 
         try:
             results, _ = self.client.scroll(
@@ -395,6 +406,51 @@ class QdrantStore:
                 )
                 return []
             # Re-raise other unexpected errors
+            raise
+
+    @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
+    def scroll_all(
+        self,
+        collection_name: str,
+        filters: Optional[dict[str, Any]] = None,
+        page_size: int = 1000,
+        max_points: Optional[int] = None,
+    ) -> list[dict[str, Any]]:
+        """Scroll every matching point using server-side offset pagination.
+
+        Used for index rebuilds where a single 10k-point page would silently
+        truncate larger tenants.
+        """
+        if page_size <= 0:
+            raise ValueError("page_size must be > 0")
+        if max_points is not None and max_points < 0:
+            raise ValueError("max_points must be >= 0")
+
+        query_filter = self._build_scroll_filter(filters)
+        points: list[dict[str, Any]] = []
+        offset: Any = None
+        try:
+            while max_points is None or len(points) < max_points:
+                remaining = page_size if max_points is None else max_points - len(points)
+                results, next_offset = self.client.scroll(
+                    collection_name=collection_name,
+                    scroll_filter=query_filter,
+                    limit=min(page_size, remaining),
+                    offset=offset,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+                points.extend({"id": str(r.id), "payload": r.payload} for r in results)
+                if next_offset is None or not results:
+                    break
+                offset = next_offset
+            return points
+        except UnexpectedResponse as e:
+            if e.status_code == 404:
+                logger.warning(
+                    f"Collection {collection_name} does not exist. Returning empty list."
+                )
+                return []
             raise
 
     @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
@@ -495,3 +551,12 @@ class QdrantStore:
         if result is None or not hasattr(result, "name"):
             raise ValueError(f"Failed to create snapshot for {collection_name}")
         return result.name
+
+    @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
+    def delete_collection(self, collection_name: str) -> bool:
+        """Delete a collection if it exists (used for migration shadow cleanup)."""
+        if not self.client.collection_exists(collection_name):
+            return False
+        self.client.delete_collection(collection_name=collection_name)
+        self._ready_collections.discard(collection_name)
+        return True

@@ -94,7 +94,7 @@ jobs:
           BACKEND: ${{ matrix.backend }}
         run: |
           python -m pip install --upgrade pip
-          common=(sentence-transformers==2.7.0 transformers==4.57.6 huggingface-hub==0.36.2 torch==2.16.0)
+          common=(sentence-transformers==5.7.0 transformers==5.27.1 huggingface-hub==2.8.0 torch==2.16.0)
           case "$BACKEND" in
             hippocampai)
               python -m pip install -e '.[dev,saas]' qdrant-client==1.21.0 "${common[@]}"
@@ -303,13 +303,18 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: comparison-report
           path: ${{ runner.temp }}/comparison-public
       - name: Update comparison-results branch
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          gh auth setup-git
           # A slow old research run must not replace newer main measurements.
           current_main=$(git ls-remote origin refs/heads/main | cut -f1)
           if [ "$current_main" != "$GITHUB_SHA" ]; then

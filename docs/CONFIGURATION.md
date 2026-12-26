@@ -135,6 +135,13 @@ rejects `embedded`.
 |----------|------|---------|-------------|
 | `CACHE_BACKEND` | str | `auto` | `auto` (Redis then local fallback), `redis` (require Redis), `local` (process-local cache) |
 | `REDIS_URL` | str | `redis://localhost:6379` | Redis connection URL |
+| `REDIS_PASSWORD` | str (compose) | required | Redis `requirepass`/authenticated URL in compose |
+| `RERANK_MAX_CANDIDATES` | int | `100` | Upper bound of cross-encoder reranked candidates (`0` disables cap) |
+| `BM25_MAX_TENANTS` | int | `32` | Bounded LRU size of per-tenant BM25 cache |
+| `BM25_REBUILD_PAGE_SIZE` | int | `1000` | Qdrant pagination size for BM25 rebuilds |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | str | unset | Optional explicit OTLP export endpoint |
+| `OTEL_EXPORTER_OTLP_HEADERS` | str | unset | Optional comma-separated `key=value` OTLP headers |
+| `LANGFUSE_HOST` / `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | str | unset | Optional explicit Langfuse OTLP export |
 | `REDIS_DB` | int | `0` | Redis database number |
 | `REDIS_CACHE_TTL` | int | `300` | Cache TTL in seconds (5 min) |
 | `REDIS_MAX_CONNECTIONS` | int | `100` | Connection pool max size |
@@ -163,7 +170,7 @@ rejects `embedded`.
 | `POSTGRES_PORT` | int | `5432` | PostgreSQL port |
 | `POSTGRES_DB` | str | `hippocampai` | Database name |
 | `POSTGRES_USER` | str | `hippocampai` | Database user |
-| `POSTGRES_PASSWORD` | str | `hippocampai_secret` | Database password |
+| `POSTGRES_PASSWORD` | str | unset | Required strong PostgreSQL password when `DB_TYPE=postgres` (distributed profile rejects empty/legacy default) |
 
 ### Background Tasks & Scheduling
 

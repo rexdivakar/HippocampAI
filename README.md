@@ -47,7 +47,8 @@ cd HippocampAI
 # Copy and edit environment file
 cp .env.example .env
 # Required: set GROQ_API_KEY (or switch LLM_PROVIDER=ollama and point LLM_BASE_URL to your instance)
-# Required for production: set USER_AUTH_ENABLED=true and JWT_SECRET
+# Required by compose: POSTGRES_PASSWORD, REDIS_PASSWORD, QDRANT_API_KEY,
+# FLOWER_PASSWORD, GRAFANA_ADMIN_PASSWORD (and optional OTLP/Langfuse keys)
 
 docker compose up -d
 ```
@@ -57,11 +58,11 @@ Services started:
 | Service | URL | Purpose |
 |---------|-----|---------|
 | API | http://localhost:8000 | FastAPI + Socket.IO |
-| Frontend | http://localhost:81 | React dashboard |
+| Frontend | http://127.0.0.1:81 | React dashboard (nginx production bundle) |
 | Flower | http://localhost:5555 | Celery task monitor |
 | Prometheus | http://localhost:9090 | Metrics collection |
 | Grafana | http://localhost:3002 | Dashboards |
-| Qdrant | http://localhost:6333 | Vector store |
+| Qdrant | internal `http://qdrant:6333` | Vector store (not published to host) |
 
 Verify the API is up:
 
@@ -452,7 +453,8 @@ pip install hippocampai
 git clone https://github.com/rexdivakar/HippocampAI.git
 cd HippocampAI
 cp .env.example .env
-# Edit .env: set GROQ_API_KEY, optionally set USER_AUTH_ENABLED=true
+# Edit .env: set required database/Redis/Qdrant/monitoring secrets.
+# Compose enables USER_AUTH_ENABLED=true and ALLOW_CLOUD=false by default.
 docker compose up -d
 ```
 
@@ -479,12 +481,9 @@ npm run dev  # Development server on port 5173
 
 ### Blockers must resolve before exposing to the internet
 
-1. **Authentication is disabled by default.** `USER_AUTH_ENABLED=false` in docker-compose defaults. All `/v1/*` endpoints are open with no auth check. Set `USER_AUTH_ENABLED=true` and configure `JWT_SECRET` in `.env`.
+1. **Authentication is enabled by default in Docker Compose** (`USER_AUTH_ENABLED=true`). All published ports bind to `127.0.0.1` by default; add a TLS reverse proxy before exposing externally. Standalone SDK/local use may explicitly set `USER_AUTH_ENABLED=false` on a trusted single-user machine.
 
-2. **Default credentials in `.env.example`** replace before deploying:
-   - `HIPPOCAMPAI_API_KEY=example_key_do_not_use`
-   - `FLOWER_PASSWORD=changeme_in_production`
-   - `GRAFANA_ADMIN_PASSWORD=changeme_in_production`
+2. **Required secrets** have no deployable defaults in compose: set strong unique values for `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `QDRANT_API_KEY`, `FLOWER_PASSWORD` and `GRAFANA_ADMIN_PASSWORD` in `.env`; replace the example API key before issuing real credentials.
 
 3. **`GROQ_API_KEY` in plain-text `.env`** for production, inject via Docker secrets, AWS Secrets Manager, or HashiCorp Vault. Never commit `.env` to git. (`.env` is in `.gitignore`.)
 
@@ -498,7 +497,7 @@ npm run dev  # Development server on port 5173
 
 7. **`admin_ui/` directory is empty** the `hippocampai-admin` container (nginx on port 3001) serves 403 because the directory has no files. Either populate it or remove the service from docker-compose.
 
-8. **Frontend Docker healthcheck reports unhealthy** Vite dev server responds on `/` but the healthcheck hits a different path. Change the healthcheck to `curl -f http://localhost:81/` or switch to the production build.
+8. **Frontend now uses the production bundle** served by non-root nginx on port 8080 (host `127.0.0.1:81` mappings), with `/api`, `/v1`, `/auth` and `/socket.io` proxied to the API.
 
 9. **`QDRANT_URL` in `.env`** the default is `http://localhost:6333` which works for local library use. When running inside Docker compose, the API container needs `QDRANT_URL=http://qdrant:6333` (already set in docker-compose.yml via the service DNS name).
 

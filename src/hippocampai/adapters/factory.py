@@ -119,10 +119,10 @@ def _create_adapter(config: Config, provider: str, model: str) -> Optional[BaseL
     adapter = providers.get(provider)
     if adapter is None:
         return None
-    api_key = os.getenv(f"{provider.upper()}_API_KEY")
-    if not api_key:
+    cloud_key = os.getenv(f"{provider.upper()}_API_KEY")
+    if not cloud_key:
         return None
-    return adapter(api_key=api_key, model=model)
+    return adapter(api_key=cloud_key, model=model)
 
 
 def create_llm(config: Config) -> Optional[BaseLLM]:

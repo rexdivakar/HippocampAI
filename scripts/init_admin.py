@@ -14,7 +14,7 @@ Optional env vars:
     POSTGRES_PORT     (default: 5432)
     POSTGRES_DB       (default: hippocampai)
     POSTGRES_USER     (default: hippocampai)
-    POSTGRES_PASSWORD (default: hippocampai_secret)
+    POSTGRES_PASSWORD (required for PostgreSQL mode)
     ADMIN_EMAIL       (default: admin@hippocampai.com)
 
 Usage:
@@ -62,7 +62,7 @@ async def main() -> None:
             pg_port=int(os.environ.get("POSTGRES_PORT", "5432")),
             pg_database=os.environ.get("POSTGRES_DB", "hippocampai"),
             pg_user=os.environ.get("POSTGRES_USER", "hippocampai"),
-            pg_password=os.environ.get("POSTGRES_PASSWORD", "hippocampai_secret"),
+            pg_password=os.environ["POSTGRES_PASSWORD"],
             sqlite_path=os.environ.get("SQLITE_PATH", "data/hippocampai_auth.db"),
         )
     except Exception as exc:

@@ -34,6 +34,81 @@ connected_clients: dict[str, dict[str, Any]] = {}
 SUBSCRIBE_SCOPE = "memories:read"
 
 
+def _lookup_agent_owner(agent_id: str) -> Optional[str]:
+    """Return owning user_id for an agent id, or None when unknown."""
+    try:
+        from hippocampai.api.deps import get_memory_client
+
+        client = get_memory_client()
+        agent = client.multiagent.get_agent(agent_id)
+        return str(agent.user_id) if agent is not None else None
+    except Exception:  # noqa: BLE001
+        logger.warning("Could not resolve agent ownership for %s", agent_id, exc_info=True)
+        return None
+
+
+def _lookup_space(space_id: str) -> Any:
+    try:
+        from hippocampai.api.collaboration_routes import collab_manager
+
+        return collab_manager.get_space(space_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("Could not resolve collaboration space %s", space_id, exc_info=True)
+        return None
+
+
+def _space_owner_ids(space: Any) -> set[str]:
+    ids = {str(space.owner_agent_id)}
+    ids.update(str(item) for item in getattr(space, "collaborator_agent_ids", []) or [])
+    return ids
+
+
+async def _ensure_connection_active(sid: str) -> bool:
+    """Revalidate the API key for active authenticated socket connections."""
+    client_data = connected_clients.get(sid)
+    if client_data is None:
+        return False
+    if not client_data.get("authenticated"):
+        return True
+    if _auth_service is None:
+        await sio.emit("error", {"message": "Authentication service unavailable"}, room=sid)
+        await sio.disconnect(sid)
+        connected_clients.pop(sid, None)
+        return False
+    token = client_data.get("api_key")
+    key_data = await _auth_service.validate_api_key(token) if token else None
+    stored_key_id = client_data.get("api_key_id")
+    if not key_data or (
+        stored_key_id is not None and str(key_data.get("api_key_id")) != str(stored_key_id)
+    ):
+        await sio.emit("error", {"message": "API key revoked, expired, or invalid"}, room=sid)
+        await sio.disconnect(sid)
+        connected_clients.pop(sid, None)
+        return False
+    return True
+
+
+async def disconnect_api_key_connections(api_key_id: Any) -> int:
+    """Disconnect all active Socket.IO clients authenticated with an API key."""
+    if api_key_id is None:
+        return 0
+    target = str(api_key_id)
+    revoked = 0
+    for sid, data in list(connected_clients.items()):
+        if data.get("authenticated") and str(data.get("api_key_id")) == target:
+            try:
+                await sio.emit("error", {"message": "API key revoked or rotated"}, room=sid)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                await sio.disconnect(sid)
+            except Exception:  # noqa: BLE001
+                pass
+            connected_clients.pop(sid, None)
+            revoked += 1
+    return revoked
+
+
 def configure_websocket_auth(auth_service: Any, user_auth_enabled: bool = True) -> None:
     """Configure the auth service and mode used to validate socket connections."""
     global _auth_service, _user_auth_enabled
@@ -74,6 +149,8 @@ async def connect(sid: str, environ: dict[str, Any], auth: Optional[dict[str, An
     authenticated = False
     scopes: list[str] = []
     user_id: Optional[str] = None
+    api_key: Optional[str] = None
+    api_key_id: Optional[str] = None
 
     if auth_required:
         if _auth_service is None:
@@ -88,6 +165,8 @@ async def connect(sid: str, environ: dict[str, Any], auth: Optional[dict[str, An
         if SUBSCRIBE_SCOPE not in scopes:
             raise socketio.exceptions.ConnectionRefusedError("Insufficient API key scope")
         user_id = str(key_data["user_id"])
+        api_key = token
+        api_key_id = key_data.get("api_key_id")
         authenticated = True
     elif isinstance(auth, dict) and auth.get("user_id"):
         # Trusted local mode preserves the legacy client-provided user identity.
@@ -99,6 +178,8 @@ async def connect(sid: str, environ: dict[str, Any], auth: Optional[dict[str, An
         "user_id": user_id,
         "authenticated": authenticated,
         "scopes": scopes,
+        "api_key": api_key,
+        "api_key_id": api_key_id,
         "subscribed_user": None,
         "spaces": set(),
         "agents": set(),
@@ -128,6 +209,8 @@ async def subscribe_user(sid: str, data: dict[str, Any]) -> None:
     if client_data is None:
         await sio.emit("error", {"message": "Connection not initialized"}, room=sid)
         return
+    if not await _ensure_connection_active(sid):
+        return
 
     requested_user = data.get("user_id") if isinstance(data, dict) else None
     if client_data.get("authenticated"):
@@ -154,32 +237,64 @@ async def subscribe_user(sid: str, data: dict[str, Any]) -> None:
 
 @sio.event
 async def subscribe_space(sid: str, data: dict[str, Any]) -> None:
-    """Subscribe to updates for a specific collaboration space."""
-    space_id = data.get("space_id")
+    """Subscribe to updates for a specific collaboration space after membership checks."""
+    space_id = data.get("space_id") if isinstance(data, dict) else None
     if not space_id:
         await sio.emit("error", {"message": "space_id required"}, room=sid)
         return
+    client_data = connected_clients.get(sid)
+    if client_data is None:
+        await sio.emit("error", {"message": "Connection not initialized"}, room=sid)
+        return
+    if not await _ensure_connection_active(sid):
+        return
+    space = _lookup_space(str(space_id))
+    if space is None or not getattr(space, "is_active", True):
+        await sio.emit("error", {"message": "Forbidden space subscription"}, room=sid)
+        return
+    if client_data.get("authenticated"):
+        actor = str(client_data.get("user_id"))
+        allowed_ids = _space_owner_ids(space)
+        allowed = actor in allowed_ids or any(
+            _lookup_agent_owner(agent_id) == actor for agent_id in allowed_ids
+        )
+        if not allowed:
+            await sio.emit("error", {"message": "Forbidden space subscription"}, room=sid)
+            return
 
-    if sid in connected_clients:
-        connected_clients[sid]["spaces"].add(space_id)
-        await sio.enter_room(sid, f"space:{space_id}")
-        logger.info(f"Client {sid} subscribed to space {space_id}")
-        await sio.emit("subscribed", {"type": "space", "id": space_id}, room=sid)
+    connected_clients[sid]["spaces"].add(space_id)
+    await sio.enter_room(sid, f"space:{space_id}")
+    logger.info(f"Client {sid} subscribed to space {space_id}")
+    await sio.emit("subscribed", {"type": "space", "id": space_id}, room=sid)
 
 
 @sio.event
 async def subscribe_agent(sid: str, data: dict[str, Any]) -> None:
-    """Subscribe to updates for a specific agent."""
-    agent_id = data.get("agent_id")
+    """Subscribe to updates for an owned agent only."""
+    agent_id = data.get("agent_id") if isinstance(data, dict) else None
     if not agent_id:
         await sio.emit("error", {"message": "agent_id required"}, room=sid)
         return
+    client_data = connected_clients.get(sid)
+    if client_data is None:
+        await sio.emit("error", {"message": "Connection not initialized"}, room=sid)
+        return
+    if not await _ensure_connection_active(sid):
+        return
+    owner_id = _lookup_agent_owner(str(agent_id))
+    actor = client_data.get("user_id")
+    if client_data.get("authenticated"):
+        if owner_id is None or owner_id != str(actor):
+            await sio.emit("error", {"message": "Forbidden agent subscription"}, room=sid)
+            return
+    elif owner_id is not None and actor is not None and owner_id != str(actor):
+        await sio.emit("error", {"message": "Forbidden agent subscription"}, room=sid)
+        return
 
-    if sid in connected_clients:
-        connected_clients[sid]["agents"].add(agent_id)
-        await sio.enter_room(sid, f"agent:{agent_id}")
-        logger.info(f"Client {sid} subscribed to agent {agent_id}")
-        await sio.emit("subscribed", {"type": "agent", "id": agent_id}, room=sid)
+    connected_clients[sid]["agents"].add(agent_id)
+    await sio.enter_room(sid, f"agent:{agent_id}")
+    logger.info(f"Client {sid} subscribed to agent {agent_id}")
+    await sio.emit("subscribed", {"type": "agent", "id": agent_id}, room=sid)
 
 
 @sio.event

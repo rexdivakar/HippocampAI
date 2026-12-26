@@ -6,3 +6,5 @@ ac0a1c51d16021301787975f4555266a5a413de0:sonar-project.properties:generic-api-ke
 14c84942d0963a1229348d486c860035eb78f6bf:docs/SAAS_GUIDE.md:curl-auth-header:281
 14c84942d0963a1229348d486c860035eb78f6bf:docs/SAAS_GUIDE.md:curl-auth-header:310
 14c84942d0963a1229348d486c860035eb78f6bf:docs/SAAS_GUIDE.md:curl-auth-header:318
+35c66e55922ce52b7b35b81099825c467e3b49a1:tests/test_phase12_security_limits_redaction.py:generic-api-key:233
+60b0516384e08a328aad46f2c161448307b42a41:tests/test_phase12_security_limits_redaction.py:generic-api-key:233

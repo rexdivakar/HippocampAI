@@ -18,7 +18,7 @@ services:
       SQLITE_PATH: /app/data/hippocampai_auth.db
       QDRANT_URL: http://qdrant:6333
       QDRANT_API_KEY: ${CORE_QDRANT_KEY:?set CORE_QDRANT_KEY}
-      REDIS_URL: redis://redis:6379/0
+      REDIS_URL: redis://:${CORE_REDIS_PASSWORD:?set CORE_REDIS_PASSWORD}@redis:6379/0
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_DB: hippocampai
@@ -94,11 +94,20 @@ services:
   redis:
     image: redis:7.2-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    environment:
+      REDIS_PASSWORD: ${CORE_REDIS_PASSWORD:?set CORE_REDIS_PASSWORD}
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory-policy
+      - noeviction
+      - --requirepass
+      - ${CORE_REDIS_PASSWORD:?set CORE_REDIS_PASSWORD}
     volumes:
       - core_redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a $$REDIS_PASSWORD ping"]
       interval: 5s
       timeout: 5s
       retries: 15

@@ -101,10 +101,11 @@ class APIClient {
       timeout: 30000,
     });
 
-    // Add auth token interceptor to both clients
+    // Add auth token interceptor to both clients. The API key is kept in
+    // memory only (never persisted to localStorage/sessionStorage).
     const addAuthInterceptor = (client: AxiosInstance) => {
       client.interceptors.request.use((config) => {
-        const token = localStorage.getItem('auth_token');
+        const token = this.authToken;
         if (token) {
           config.headers.Authorization = `Bearer ${token}`;
         }
@@ -448,14 +449,12 @@ class APIClient {
 
   private authToken: string | null = null;
 
-  setAuthToken(token: string): void {
+  setAuthToken(token: string | null): void {
     this.authToken = token;
-    localStorage.removeItem('auth_token');
   }
 
   clearAuthToken(): void {
     this.authToken = null;
-    localStorage.removeItem('auth_token');
   }
 
   getAuthToken(): string | null {
@@ -818,6 +817,20 @@ class APIClient {
   async getMigrationStatus(migrationId: string): Promise<EmbeddingMigration> {
     const response = await this.v1Client.get<EmbeddingMigration>(
       `/v1/admin/embeddings/migration/${migrationId}`
+    );
+    return response.data;
+  }
+
+  async cutoverEmbeddingMigration(migrationId: string): Promise<EmbeddingMigration> {
+    const response = await this.v1Client.post<EmbeddingMigration>(
+      `/v1/admin/embeddings/migration/${migrationId}/cutover`
+    );
+    return response.data;
+  }
+
+  async rollbackEmbeddingMigration(migrationId: string): Promise<EmbeddingMigration> {
+    const response = await this.v1Client.post<EmbeddingMigration>(
+      `/v1/admin/embeddings/migration/${migrationId}/rollback`
     );
     return response.data;
   }

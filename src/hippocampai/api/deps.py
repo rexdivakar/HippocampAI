@@ -30,8 +30,8 @@ def get_memory_client() -> MemoryClient:
 class RateLimiter:
     """Simple in-memory rate limiter to prevent brute force attacks."""
 
-    def __init__(self):
-        self.requests = defaultdict(list)  # {user_id: [timestamp1, timestamp2, ...]}
+    def __init__(self) -> None:
+        self.requests: dict[str, list[float]] = defaultdict(list)
         self.rate_limit = int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
 
     def check_rate_limit(self, user_id: str) -> bool:

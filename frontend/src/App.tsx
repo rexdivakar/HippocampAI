@@ -5,6 +5,7 @@ import { Layout } from './components/Layout';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginPage } from './pages/LoginPage';
 import { useWebSocket } from './hooks/useWebSocket';
+import { apiClient } from './services/api';
 
 const DashboardPage = lazy(() =>
   import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage }))
@@ -100,9 +101,12 @@ function App() {
   const [userId, setUserId] = useState<string | null>(
     localStorage.getItem('user_id') || null
   );
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(
-    !!localStorage.getItem('auth_token')
-  );
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    const storedUserId = localStorage.getItem('user_id');
+    const mode = localStorage.getItem('auth_mode');
+    // API-key sessions keep credentials in memory only and must re-authenticate after reload.
+    return !!storedUserId && mode !== 'api_key';
+  });
 
   // Initialize WebSocket connection when authenticated
   const { connected } = useWebSocket({
@@ -111,26 +115,30 @@ function App() {
   });
 
   useEffect(() => {
-    // Check authentication on mount
-    const token = localStorage.getItem('auth_token');
+    // Restore non-secret local/demo identity; API-key sessions stay in-memory.
     const storedUserId = localStorage.getItem('user_id');
-
-    if (token && storedUserId) {
+    const mode = localStorage.getItem('auth_mode');
+    if (storedUserId && mode !== 'api_key') {
       setIsAuthenticated(true);
       setUserId(storedUserId);
     }
+    localStorage.removeItem('auth_token');
   }, []);
 
-  const handleLogin = (token: string, userId: string) => {
-    localStorage.setItem('auth_token', token);
+  const handleLogin = (token: string | null, userId: string) => {
+    apiClient.setAuthToken(token);
+    localStorage.removeItem('auth_token');
+    localStorage.setItem('auth_mode', token ? 'api_key' : 'local');
     localStorage.setItem('user_id', userId);
     setIsAuthenticated(true);
     setUserId(userId);
   };
 
   const handleLogout = () => {
+    apiClient.clearAuthToken();
     localStorage.removeItem('auth_token');
     localStorage.removeItem('user_id');
+    localStorage.removeItem('auth_mode');
     setIsAuthenticated(false);
     setUserId(null);
   };

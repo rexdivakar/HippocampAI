@@ -39,8 +39,7 @@ jobs:
       - name: Validate workflow YAML (blocking)
         run: |
           "$(go env GOPATH)/bin/actionlint" -color
-      - name: Zizmor workflow security audit (initial baseline)
-        continue-on-error: true
+      - name: Zizmor workflow security audit (blocking)
         run: |
           python -m pip install zizmor
           zizmor --offline .github/workflows
@@ -66,10 +65,16 @@ jobs:
           "$RUNNER_TEMP/audit-env/bin/python" -m pip install '.[api,saas]'
           python -m pip install pip-audit
           mkdir -p security-reports
-      - name: Python dependency audit (initial baseline)
-        continue-on-error: true
+      - name: Python dependency audit (blocking with documented allowlist)
         run: |
-          pip-audit --path "$RUNNER_TEMP/audit-env/lib/python3.11/site-packages" --format json --output security-reports/pip-audit.json
+          "$RUNNER_TEMP/audit-env/bin/python" -m pip install --upgrade pip setuptools
+          ignore_args=()
+          while IFS= read -r vuln; do
+            case "$vuln" in ""|\#*) continue ;; esac
+            ignore_args+=(--ignore-vuln "$vuln")
+          done < .pip-audit-ignore
+          pip-audit --path "$RUNNER_TEMP/audit-env/lib/python3.11/site-packages" \
+            --format json --output security-reports/pip-audit.json "${ignore_args[@]}"
       - name: Upload python-security-reports
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -111,7 +116,8 @@ jobs:
           severity: HIGH,CRITICAL
           format: json
           output: trivy-report.json
-          exit-code: '0'
+          exit-code: '1'
+          ignore-unfixed: false
       - name: Upload trivy-report
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -141,7 +147,7 @@ jobs:
           severity: HIGH,CRITICAL
           format: json
           output: trivy-image.json
-          exit-code: '0'
+          exit-code: '1'
       - name: Upload trivy-image-report
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f

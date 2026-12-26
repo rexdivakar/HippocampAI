@@ -668,6 +668,30 @@ a streaming adapter is added - a caller wrapping a stream can set
 `invocation.time_to_first_token_ms` on first-chunk receipt without
 consuming or altering the stream itself.
 
+## OTLP and Langfuse exporters
+
+Export is explicit and uses the existing `httpx` dependency; nothing is sent in
+the background unless you call an exporter:
+
+```python
+# Generic OTLP/HTTP collector (trailing /v1/traces is appended when needed)
+client.export_telemetry_otlp(
+    endpoint="http://localhost:4318",
+    headers={"Authorization": "Bearer collector-token"},
+)
+
+# Or from environment: OTEL_EXPORTER_OTLP_ENDPOINT / OTEL_EXPORTER_OTLP_HEADERS
+# (comma-separated key=value pairs); client.export_telemetry_otlp() uses them.
+
+# Langfuse OTLP endpoint (LANGFUSE_HOST / LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY)
+client.export_telemetry_langfuse()
+```
+
+`hippocampai.telemetry_export.build_otlp_payload()` maps memory operation spans,
+their events, LLM invocations and upstream attempt spans with deterministic hex
+IDs, typed attributes, parent links and OTLP status codes. Secret-bearing
+headers are supplied by the caller/environment and are not stored in telemetry.
+
 ## Next Steps
 
 - See [CONFIGURATION.md](CONFIGURATION.md) for telemetry configuration options

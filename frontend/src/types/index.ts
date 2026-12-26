@@ -477,7 +477,14 @@ export interface ProspectiveIntent {
 // EMBEDDING MIGRATION TYPES
 // ============================================================================
 
-export type MigrationStatus = 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled';
+export type MigrationStatus =
+  | 'pending'
+  | 'in_progress'
+  | 'ready'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'rolled_back';
 
 export interface EmbeddingMigration {
   id: string;

@@ -104,6 +104,14 @@ class AsyncRedisKVStore:
             await self._client.set(key, serialized)
         logger.debug(f"Set key: {key} with TTL: {ttl_seconds}")
 
+    async def incr(self, key: str) -> int:
+        """Atomically increment a numeric counter key and return its new value."""
+        await self.connect()
+        if self._client is None:
+            raise RuntimeError(_REDIS_NOT_CONNECTED_ERROR)
+        value: int = await self._client.incr(key)
+        return int(value)
+
     async def get(self, key: str) -> Optional[Any]:
         """Get value by key."""
         await self.connect()

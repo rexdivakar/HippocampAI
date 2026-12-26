@@ -105,17 +105,17 @@ The native Rust RRF experiment is already separate from the SDK. Adopt a native
 implementation only when exact parity, packaging on supported platforms and
 an end-to-end improvement have been demonstrated. The proposed #54 fixes instead
 batch payload hydration, eliminate nonmatching keyword hits, remove an unused
-RRF set and repair cache invalidation. The per-user BM25 index still has a
-10,000-point bound and is rebuilt when switching users; the next architecture
-step is bounded per-tenant caching or Qdrant-side sparse indexing with a
-versioned migration and benchmark parity.
+RRF set and repair cache invalidation. Phase 20 replaces the single-active-owner 10,000-point truncation with a
+bounded per-tenant BM25 LRU cache, paginated `scroll_all` rebuilds, monotonic
+Redis write versions, bounded reranking and independent graph-hit hydration;
+`bench/scalable_retrieval.py` provides configurable multi-tenant scale tiers.
 
 ## Release gates
 
 1. Review PR #53, #54, #55 and the staging stack independently. Resolve UI and database
    branch conflicts without overwriting current authentication, MCP, or memory
    retention features. Review Dependabot #39 package-by-package.
-2. Require passing CI across Python 3.10–3.12, frontend Docker build, security,
+2. Require passing CI across Python 3.11–3.12, frontend Docker build, security,
    SonarQube, core stack integration and all comparison adapters. Warnings
    retained by existing lint/type baselines must be reviewed, not ignored as
    evidence of correctness.

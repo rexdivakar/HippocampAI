@@ -168,7 +168,47 @@ class AuthMiddleware(BaseHTTPMiddleware):
         "/docs",
         "/redoc",
         "/openapi.json",
+        "/admin/login",
+        "/auth/signup",
+        "/auth/validate",
     }
+
+    # Read-only operations exposed over POST keep memories:read scope.
+    READ_ONLY_POST_PATHS = {
+        "/v1/memories/query",
+        "/v1/memories/recall",
+        "/v1/memories/batch/get",
+        "/v1/memories:recall",
+        "/v1/memories:query",
+        "/v1/memories:get",
+        "/v1/context:assemble",
+        "/v1/context:assemble/text",
+        "/v1/conflicts/detect",
+        "/v1/health/score",
+        "/v1/bitemporal/facts:query",
+        "/v1/bitemporal/facts:history",
+        "/v1/bitemporal/facts:latest",
+        "/v1/healing/full-check",
+        "/v1/procedural/inject",
+    }
+    READ_ONLY_POST_PREFIXES = (
+        "/v1/monitoring/",
+        "/v1/observability/",
+        "/v1/temporal/",
+        "/v1/context/",
+        "/v1/predictions/",
+        "/v1/intelligence/",
+        "/v1/healing/health",
+        "/v1/conflicts/detect",
+        "/v1/health/score",
+        "/v1/bitemporal/facts:query",
+        "/v1/bitemporal/facts:history",
+        "/v1/bitemporal/facts:latest",
+        "/api/consistency/status",
+        "/api/consistency/operations",
+        "/api/consistency/tombstones",
+        "/api/diagnostics/capabilities",
+    )
 
     # Endpoints that require administrator privileges. Admin routes intentionally
     # manage other users, so tenant binding is skipped for these prefixes.
@@ -241,6 +281,22 @@ class AuthMiddleware(BaseHTTPMiddleware):
         request.state.scopes = ["*"]
 
     @classmethod
+    def _is_public_path(cls, path: str) -> bool:
+        return path in cls.PUBLIC_PATHS
+
+    @classmethod
+    def _required_scope(cls, request: Request) -> str:
+        method = request.method.upper()
+        if method in {"GET", "HEAD", "OPTIONS"}:
+            return "memories:read"
+        path = request.url.path.rstrip("/") or "/"
+        if path in cls.READ_ONLY_POST_PATHS or any(
+            path.startswith(prefix) for prefix in cls.READ_ONLY_POST_PREFIXES
+        ):
+            return "memories:read"
+        return "memories:write"
+
+    @classmethod
     def _declared_user_ids(cls, value: Any) -> Iterator[Any]:
         """Yield user-scoping identifiers from a JSON payload."""
         if isinstance(value, dict):
@@ -264,8 +320,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return None
 
         actor = str(key_data["user_id"])
-        write = request.method.upper() not in {"GET", "HEAD", "OPTIONS"}
-        required_scope = "memories:write" if write else "memories:read"
+        mutating = request.method.upper() not in {"GET", "HEAD", "OPTIONS"}
+        required_scope = self._required_scope(request)
         if required_scope not in (key_data.get("scopes") or []):
             return JSONResponse(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -283,7 +339,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             declared.append(request.path_params["user_id"])
 
         content_type = request.headers.get("content-type", "").lower()
-        if write and content_type.startswith("application/json"):
+        if mutating and content_type.startswith("application/json"):
             body = await request.body()
             if body:
                 try:
@@ -410,7 +466,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         """Process request through authentication and rate limiting."""
         # Skip authentication for public paths
-        if request.url.path in self.PUBLIC_PATHS:
+        if self._is_public_path(request.url.path):
             return cast(Response, await call_next(request))
 
         auth_service = self._get_auth_service(request)

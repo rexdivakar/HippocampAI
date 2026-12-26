@@ -10,7 +10,7 @@ This module provides:
 import logging
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 
@@ -92,7 +92,7 @@ class PredictiveAnalyticsEngine:
         Returns:
             List of detected anomalies
         """
-        anomalies = []
+        anomalies: list[AnomalyDetection] = []
 
         if not memories:
             return anomalies
@@ -249,7 +249,7 @@ class PredictiveAnalyticsEngine:
         Returns:
             List of predictive insights
         """
-        insights = []
+        insights: list[PredictiveInsight] = []
 
         if not memories or len(memories) < 10:
             return insights
@@ -295,7 +295,7 @@ class PredictiveAnalyticsEngine:
             )
 
         # 3. Identify opportunities
-        memory_by_type = defaultdict(int)
+        memory_by_type: defaultdict[MemoryType, int] = defaultdict(int)
         for memory in memories[-30:]:  # Last 30 memories
             memory_by_type[memory.type] += 1
 
@@ -434,8 +434,8 @@ class PredictiveAnalyticsEngine:
         first_half = all_memories[:mid_point]
         second_half = all_memories[mid_point:]
 
-        first_types = defaultdict(int)
-        second_types = defaultdict(int)
+        first_types: defaultdict[MemoryType, int] = defaultdict(int)
+        second_types: defaultdict[MemoryType, int] = defaultdict(int)
 
         for m in first_half:
             first_types[m.type] += 1
@@ -610,7 +610,7 @@ class PredictiveAnalyticsEngine:
             )
 
         # Simple moving average forecast
-        daily_counts = defaultdict(int)
+        daily_counts: defaultdict[Any, int] = defaultdict(int)
         for memory in memories:
             date = memory.created_at.date()
             daily_counts[date] += 1
@@ -631,9 +631,12 @@ class PredictiveAnalyticsEngine:
         avg_activity = np.mean(recent_counts)
         std_activity = np.std(recent_counts) if len(recent_counts) > 1 else avg_activity * 0.2
 
+        avg_float = float(avg_activity)
+        std_float = float(std_activity)
+
         # Confidence interval
-        lower = max(0, avg_activity - 1.96 * std_activity)
-        upper = avg_activity + 1.96 * std_activity
+        lower = max(0.0, avg_float - 1.96 * std_float)
+        upper = avg_float + 1.96 * std_float
 
         # Historical data for context
         historical_data = [

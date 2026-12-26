@@ -322,7 +322,7 @@ async def create_db_pool(
     pg_port: int = 5432,
     pg_database: str = "hippocampai",
     pg_user: str = "hippocampai",
-    pg_password: str = "hippocampai_secret",
+    pg_password: str = "",
     pg_min_size: int = 2,
     pg_max_size: int = 10,
     # SQLite options

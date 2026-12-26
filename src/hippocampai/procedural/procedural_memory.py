@@ -25,6 +25,7 @@ class ProceduralRule(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     active: bool = True
+    quarantined: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -41,10 +42,27 @@ class ProceduralMemoryManager:
         self,
         max_rules: int = 50,
         llm: Optional[Any] = None,
+        min_confidence: float = 0.5,
+        min_success_rate: float = 0.3,
     ) -> None:
         self.max_rules = max_rules
         self.llm = llm
+        self.min_confidence = min_confidence
+        self.min_success_rate = min_success_rate
         self._rules: dict[str, list[ProceduralRule]] = {}  # user_id -> rules
+
+    def _is_trusted(self, rule: ProceduralRule) -> bool:
+        """Trust gate: quarantined or low-confidence/effectiveness rules never inject."""
+        metadata_trust = rule.metadata.get("trust")
+        if rule.quarantined:
+            return False
+        if isinstance(metadata_trust, dict) and metadata_trust.get("quarantined"):
+            return False
+        return (
+            rule.active
+            and rule.confidence >= self.min_confidence
+            and rule.success_rate >= self.min_success_rate
+        )
 
     def extract_rules(
         self,
@@ -163,9 +181,29 @@ class ProceduralMemoryManager:
             Active rules sorted by effectiveness.
         """
         rules = self._rules.get(user_id, [])
-        active = [r for r in rules if r.active]
+        active = [r for r in rules if self._is_trusted(r)]
         active.sort(key=lambda r: r.confidence * r.success_rate, reverse=True)
         return active
+
+    def quarantine_rule(self, rule_id: str) -> Optional[ProceduralRule]:
+        """Quarantine a rule so it cannot be injected into prompts."""
+        rule = self.get_rule(rule_id)
+        if rule is None:
+            return None
+        rule.quarantined = True
+        rule.active = False
+        rule.updated_at = datetime.now(timezone.utc)
+        return rule
+
+    def release_rule(self, rule_id: str) -> Optional[ProceduralRule]:
+        """Release a quarantined rule back through normal trust thresholds."""
+        rule = self.get_rule(rule_id)
+        if rule is None:
+            return None
+        rule.quarantined = False
+        rule.active = True
+        rule.updated_at = datetime.now(timezone.utc)
+        return rule
 
     def inject_rules_into_prompt(self, user_id: str, base_prompt: str, max_rules: int = 5) -> str:
         """Prepend top rules to a base prompt.

@@ -151,3 +151,30 @@ Lock refresh verification:
    and publish minimal-vs-SaaS install profiles.
 4. Add the lock audit as a scheduled/CI dependency check once major pins are
    resolved, and keep reporting advisory counts without claiming zero risk.
+
+## Phase 20 remediation (2026-12-26)
+
+The security review found remaining lock advisories in `sentence-transformers`,
+`transformers`, `pillow`, `filelock`, `dnspython`, plus `pip`/`setuptools` in
+the audit environment and Trivy's Dockerfile root-user misconfiguration.
+
+- Python baseline raised to `>=3.11` (3.10 EOL; required for Pillow 13 wheels).
+- `sentence-transformers>=5.6,<6.0` resolves **5.7.0** and a direct
+  `transformers>=5.25,<6.0` resolves **5.27.1**, fixing the critical
+  sentence-transformers advisory and fixed transformers HIGH advisories.
+- Lock now resolves `filelock 4.7.0`, `dnspython 2.9.2`, and no longer contains
+  Pillow (the 5.x sentence-transformers stack does not require it).
+- Security workflow upgrades `pip` and `setuptools` in the isolated audit venv
+  before running blocking `pip-audit`; only advisory IDs without a published fix
+  (`CVE-2026-80047`, `PYSEC-2025-217`, `PYSEC-2026-4174`) remain in
+  `.pip-audit-ignore`. `.trivyignore` contains only `CVE-2026-80047`.
+- New HIGH/CRITICAL findings now fail the security workflow; Trivy checks run
+  with `exit-code: 1`. The frontend Dockerfile runs as non-root `app`, resolving
+  `DS-0002`.
+- Comparison workflow common encoder pins were updated to the secure stack
+  (sentence-transformers 5.7.0 / transformers 5.27.1 / huggingface-hub 2.8.0 /
+  torch 2.16.0) to avoid conflicting with the hardened `hippocampai` core.
+- Local verification: `uv lock --check` passed (234 packages), local `.venv`
+  upgraded to sentence-transformers 5.7.0 / transformers 5.27.1, and Gitleaks
+  passes git history with the two fake-redaction fingerprints documented.
+  Trivy/pip-audit network database scans are verified in CI against live feeds.
