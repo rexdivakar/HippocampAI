@@ -116,8 +116,9 @@ Phase 4-specific remaining gaps:
   is implemented but no disposable PostgreSQL server was available locally;
   `pg_dump`/WAL backup automation is documented, not implemented.
 - **Legacy Alembic directory**: the old `alembic.ini`/`alembic/` files remain
-  stale and are superseded by `hippocampai-metadata`; they were not removed to
-  preserve contributor work, and should be reconciled in a follow-up.
+  for contributor history and are now explicitly deprecated in
+  `alembic/README.md`; `hippocampai-metadata` is the source of truth for schema
+  migrations. Live PostgreSQL validation remains an external check.
 - **Docker/Compose runtime**: YAML and profile config validated; Docker engine
   was not installed in this environment, so container build/start, Docker
   healthchecks and distributed Compose E2E rely on CI `core-compose`/CI jobs.

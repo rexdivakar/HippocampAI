@@ -17,6 +17,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from hippocampai.adapters.factory import create_llm
 from hippocampai.api.middleware import is_admin_request, require_admin
+from hippocampai.api.runtime import (
+    configure_websocket_runtime,
+    initialize_audit_runtime,
+    initialize_auth_runtime,
+)
 from hippocampai.api.tenant_scope import (
     authenticated_owner,
     deny_global_cleanup,
@@ -232,93 +237,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.prometheus_enabled = PROMETHEUS_AVAILABLE
 
     # Initialize AuthService/RateLimiter for auth and admin metadata.
-    import os
-
-    user_auth_enabled = os.getenv("USER_AUTH_ENABLED", "false").lower() == "true"
-    try:
-        from hippocampai.auth.auth_service import AuthService
-        from hippocampai.auth.db import create_db_pool
-        from hippocampai.auth.rate_limiter import (
-            LocalRateLimiter,
-            LoginAttemptLimiter,
-            RateLimiter,
-        )
-
-        db_pool = await create_db_pool(
-            db_type=config.db_type,
-            pg_host=config.postgres_host,
-            pg_port=config.postgres_port,
-            pg_database=config.postgres_db,
-            pg_user=config.postgres_user,
-            pg_password=config.postgres_password,
-            pg_min_size=2,
-            pg_max_size=10,
-            sqlite_path=config.sqlite_path,
-        )
-        app.state.db_pool = db_pool  # Store pool for direct access
-        app.state.auth_service = AuthService(db_pool)
-        app.state.db_type = config.db_type
-        raw_redis_client = _redis_store.raw_client
-        if raw_redis_client is not None:
-            app.state.rate_limiter = RateLimiter(raw_redis_client)
-            app.state.rate_limiter_backend = "redis"
-        else:
-            app.state.rate_limiter = LocalRateLimiter()
-            app.state.rate_limiter_backend = "local"
-        app.state.login_limiter = LoginAttemptLimiter(
-            max_attempts=config.auth_login_max_attempts,
-            window_seconds=config.auth_login_window_seconds,
-            redis=raw_redis_client,
-        )
-        app.state.user_auth_enabled = user_auth_enabled
-
-        logger.info(
-            "AuthService initialized (db_type=%s, user_auth_enabled=%s)",
-            config.db_type,
-            user_auth_enabled,
-        )
-        logger.info("RateLimiter initialized (backend=%s)", app.state.rate_limiter_backend)
-
-    except Exception as e:
-        logger.warning("Could not initialize AuthService/RateLimiter: %s", type(e).__name__)
-        app.state.auth_service = None
-        app.state.rate_limiter = None
-        app.state.login_limiter = None
-        app.state.user_auth_enabled = user_auth_enabled
-        if user_auth_enabled:
-            # Fail closed on Socket.IO as well when auth is required but unavailable.
-            try:
-                from hippocampai.api.websocket import configure_websocket_auth
-
-                configure_websocket_auth(None, user_auth_enabled=True)
-            except Exception:
-                logger.exception("Could not configure Socket.IO authentication")
-            raise RuntimeError("Required authentication backend is unavailable") from e
-
-    # Persist structured audit logs when the schema is available; preserve the
-    # in-memory fallback for older PostgreSQL deployments without audit_logs.
-    from hippocampai.audit import AuditLogger, RetentionManager
-
-    audit_pool = getattr(app.state, "db_pool", None)
-    if audit_pool is not None:
-        try:
-            async with audit_pool.acquire() as conn:
-                await conn.fetchrow("SELECT 1 FROM audit_logs LIMIT 1")
-        except Exception as e:
-            logger.warning(
-                "Structured audit_logs table unavailable; using in-memory audit logger (%s)",
-                type(e).__name__,
-            )
-            audit_pool = None
-    app.state.audit_logger = AuditLogger(db_pool=audit_pool)
-    app.state.retention_manager = RetentionManager(db_pool=audit_pool)
-
-    try:
-        from hippocampai.api.websocket import configure_websocket_auth
-
-        configure_websocket_auth(app.state.auth_service, user_auth_enabled=user_auth_enabled)
-    except Exception:
-        logger.exception("Could not configure Socket.IO authentication")
+    raw_redis_client = _redis_store.raw_client if _redis_store is not None else None
+    await initialize_auth_runtime(app, config, raw_redis_client=raw_redis_client)
+    await initialize_audit_runtime(app)
+    configure_websocket_runtime(app)
 
     logger.info("HippocampAI services initialized successfully")
     yield

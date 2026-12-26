@@ -1498,7 +1498,6 @@ all = [
     { name = "flower" },
     { name = "groq" },
     { name = "mcp" },
-    { name = "ollama" },
     { name = "openai" },
     { name = "psycopg2-binary" },
     { name = "pyarrow" },
@@ -1544,9 +1543,6 @@ groq = [
 mcp = [
     { name = "mcp" },
 ]
-ollama = [
-    { name = "ollama" },
-]
 openai = [
     { name = "openai" },
 ]
@@ -1577,7 +1573,6 @@ saas = [
     { name = "flask-cors" },
     { name = "flower" },
     { name = "groq" },
-    { name = "ollama" },
     { name = "openai" },
     { name = "python-socketio" },
     { name = "redis" },
@@ -1647,9 +1642,6 @@ requires-dist = [
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.8,<2.0" },
     { name = "networkx", specifier = ">=3.0,<4.0" },
     { name = "numpy", specifier = ">=1.24,<3.0" },
-    { name = "ollama", marker = "extra == 'all'", specifier = ">=0.3,<1.0" },
-    { name = "ollama", marker = "extra == 'ollama'", specifier = ">=0.3,<1.0" },
-    { name = "ollama", marker = "extra == 'saas'", specifier = ">=0.3,<1.0" },
     { name = "openai", marker = "extra == 'all'", specifier = ">=1.0,<2.0" },
     { name = "openai", marker = "extra == 'openai'", specifier = ">=1.0,<2.0" },
     { name = "openai", marker = "extra == 'saas'", specifier = ">=1.0,<2.0" },
@@ -1695,7 +1687,7 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'api'", specifier = ">=0.24,<1.0" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'saas'", specifier = ">=0.24,<1.0" },
 ]
-provides-extras = ["saas", "all", "api", "web", "ollama", "openai", "anthropic", "groq", "mcp", "parquet", "postgres", "rq", "prospective", "dev", "test", "docs"]
+provides-extras = ["saas", "all", "api", "web", "openai", "anthropic", "groq", "mcp", "parquet", "postgres", "rq", "prospective", "dev", "test", "docs"]
 
 [[package]]
 name = "hpack"
@@ -3206,19 +3198,6 @@ source = { registry = "https://pypi.org/simple" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/49/ee/16bde09927e7ffacd50b117cd7d1dc764d145f03249fc41fdf6dfba3301f/nvidia_nvtx-13.2.86-py3-none-manylinux1_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:968ce72baee2a01791c7d3254000eac81f24677b0b91c62d21b449a1f309c245", size = 153463, upload-time = "2026-07-16T09:41:23.242Z" },
     { url = "https://files.pythonhosted.org/packages/52/5f/74e2d29240de30a971d59ca20f4a3c4f2720cd49752809eeb4177d385c2c/nvidia_nvtx-13.2.86-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:1c6ae1be92fba569dd271f7b9b3056f99f5642726dc6c53d1b93ae4110c398fb", size = 154292, upload-time = "2026-07-16T09:40:53.791Z" },
-]
-
-[[package]]
-name = "ollama"
-version = "0.6.5"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "httpx" },
-    { name = "pydantic" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/2b/27/5be700d820dc5e429519777bb97102576042e1168ccd138c61774b7eb6d2/ollama-0.6.5.tar.gz", hash = "sha256:0d1eb35e5ed7ab98c87a08b2f9012abb491ce96cedfcc06ee3985f384d5284cd", size = 59995, upload-time = "2026-12-03T22:42:47.785Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/07/8a/5566abb4bd6c283be2c1bf10f9d2a82cca1634bb4a98461f7abef0b4e5b6/ollama-0.6.5-py3-none-any.whl", hash = "sha256:0f728db8cfe36eb84e7b0cecdc320033dd6a9ccd4444fd0fdb82fd06c07fca8c", size = 16955, upload-time = "2026-12-03T22:42:46.76Z" },
 ]
 
 [[package]]

@@ -100,5 +100,6 @@ deployment model.
 - Live provider streaming/endpoint validation; licensed LongMemEval/LoCoMo/
   MemoryAgentBench datasets; Letta/Cognee/Zep Cloud comparison runs (Zep Cloud
   needs repository secret `ZEP_API_KEY`).
-- Legacy `api.app` lifespan bridge/retirement, Alembic deprecation, coverage
-  thresholds and final approved release notes.
+- Legacy `api.app` lifespan bridge and Alembic deprecation were subsequently
+  completed in Phase 22; coverage thresholds and final approved release notes
+  remain open.

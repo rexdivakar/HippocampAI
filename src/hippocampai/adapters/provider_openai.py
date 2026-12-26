@@ -10,6 +10,7 @@ from hippocampai.adapters.resilience import CircuitOpenError, ensure_circuit_bre
 from hippocampai.telemetry import (
     UpstreamMetadata,
     classify_llm_error,
+    finalize_llm_invocation,
     get_telemetry,
     llm_attempt,
     llm_invocation,
@@ -73,7 +74,7 @@ class OpenAILLM(BaseLLM):
                     breaker.record_failure()
                 logger.error("OpenAI chat failed: %s", type(e).__name__)
                 error_type, _ = classify_llm_error(e)
-                get_telemetry().end_llm_invocation(
+                finalize_llm_invocation(
                     invocation_id,
                     status="error",
                     error_type=error_type,
@@ -100,7 +101,7 @@ class OpenAILLM(BaseLLM):
             except CircuitOpenError as e:
                 logger.error("OpenAI streaming chat rejected: %s", type(e).__name__)
                 error_type, _ = classify_llm_error(e)
-                get_telemetry().end_llm_invocation(
+                finalize_llm_invocation(
                     invocation_id,
                     status="error",
                     error_type=error_type,
@@ -145,7 +146,7 @@ class OpenAILLM(BaseLLM):
                 breaker.record_failure()
                 logger.error("OpenAI streaming chat failed: %s", type(e).__name__)
                 error_type, _ = classify_llm_error(e)
-                get_telemetry().end_llm_invocation(
+                finalize_llm_invocation(
                     invocation_id,
                     status="error",
                     error_type=error_type,

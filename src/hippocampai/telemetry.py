@@ -779,6 +779,12 @@ _llm_context_var: "contextvars.ContextVar[LLMTraceContext]" = contextvars.Contex
 _current_llm_invocation_id: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
     "hippocampai_current_llm_invocation_id", default=None
 )
+_reuse_llm_invocation_var: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "hippocampai_reuse_llm_invocation", default=False
+)
+_pending_fallback_reason_var: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "hippocampai_pending_llm_fallback_reason", default=None
+)
 
 
 def get_current_llm_context() -> LLMTraceContext:
@@ -1276,6 +1282,57 @@ def _invocation_to_dict(invocation: LLMInvocation) -> dict[str, Any]:
 
 
 @contextmanager
+def reuse_current_llm_invocation() -> Iterator[None]:
+    """Make nested provider ``llm_invocation`` blocks reuse the outer invocation.
+
+    Used by ``FallbackLLM`` so primary and fallback provider calls record their
+    attempts under one logical invocation. The outer owner remains responsible
+    for finalizing the invocation.
+    """
+    token = _reuse_llm_invocation_var.set(True)
+    try:
+        yield
+    finally:
+        _reuse_llm_invocation_var.reset(token)
+
+
+@contextmanager
+def pending_llm_fallback_reason(reason: str) -> Iterator[None]:
+    """Attach *reason* to the next upstream attempt created inside this scope."""
+    token = _pending_fallback_reason_var.set(reason)
+    try:
+        yield
+    finally:
+        _pending_fallback_reason_var.reset(token)
+
+
+def finalize_llm_invocation(
+    invocation_id: str,
+    status: str = "success",
+    *,
+    error_type: Optional[str] = None,
+    error_message: Optional[str] = None,
+) -> Optional["LLMInvocation"]:
+    """Finalize an invocation unless this call is inside a reused fallback scope.
+
+    Provider adapters call this from nested error paths; during a fallback chain
+    the outer ``FallbackLLM`` invocation owns final status so an early primary
+    failure does not prematurely close the shared invocation.
+    """
+    if (
+        _reuse_llm_invocation_var.get()
+        and _current_llm_invocation_id.get() == invocation_id
+    ):
+        return None
+    return get_telemetry().end_llm_invocation(
+        invocation_id,
+        status=status,
+        error_type=error_type,
+        error_message=error_message,
+    )
+
+
+@contextmanager
 def llm_invocation(
     provider: str,
     requested_model: str,
@@ -1292,6 +1349,17 @@ def llm_invocation(
     break the underlying LLM call.
     """
     telemetry = get_telemetry()
+    current_id = _current_llm_invocation_id.get()
+    if (
+        _reuse_llm_invocation_var.get()
+        and current_id is not None
+        and current_id in telemetry.llm_invocations
+    ):
+        # Nested provider call inside a fallback chain: attach attempts to the
+        # outer invocation and leave finalization to its owner.
+        yield current_id
+        return
+
     try:
         invocation_id = telemetry.start_llm_invocation(
             provider=provider,
@@ -1361,7 +1429,13 @@ def llm_attempt(
         else None
     )
     previous_attempt = invocation.attempts[-1] if invocation and invocation.attempts else None
-    if retry_reason is None and fallback_reason is None and previous_attempt is not None:
+    effective_fallback_reason = fallback_reason
+    if effective_fallback_reason is None:
+        pending_reason = _pending_fallback_reason_var.get()
+        if pending_reason:
+            effective_fallback_reason = pending_reason
+            _pending_fallback_reason_var.set(None)
+    if retry_reason is None and effective_fallback_reason is None and previous_attempt is not None:
         if previous_attempt.status == "error":
             retry_reason = previous_attempt.error_type
     attempt_number = (len(invocation.attempts) + 1) if invocation is not None else 1
@@ -1371,7 +1445,7 @@ def llm_attempt(
         requested_model=requested_model,
         selected_model=selected_model,
         retry_reason=retry_reason,
-        fallback_reason=fallback_reason,
+        fallback_reason=effective_fallback_reason,
         routing_reason=routing_reason,
     )
     start = time.monotonic()

@@ -593,8 +593,9 @@ celery -A hippocampai.celery_app worker --loglevel=info
 # Start Celery beat scheduler
 celery -A hippocampai.celery_app beat --loglevel=info
 
-# Start FastAPI server
-uvicorn hippocampai.api.app:app --host 0.0.0.0 --port 8000
+# Start FastAPI server (canonical async_app runtime)
+uvicorn hippocampai.api.async_app:app --host 0.0.0.0 --port 8000
+# Legacy api.app remains compatibility-only with bridged auth/metadata lifespan.
 ```
 
 #### Environment Configuration

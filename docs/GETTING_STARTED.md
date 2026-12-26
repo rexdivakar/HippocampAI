@@ -165,7 +165,7 @@ pip install "hippocampai[saas]"
 pip install "hippocampai[openai]"      # OpenAI support
 pip install "hippocampai[anthropic]"   # Anthropic Claude
 pip install "hippocampai[groq]"        # Groq support
-pip install "hippocampai[ollama]"      # Ollama for local models
+pip install "hippocampai[saas]"       # API/runtime extras; Ollama uses the built-in HTTP adapter
 
 # Grouped installations
 pip install "hippocampai[api]"         # FastAPI server only

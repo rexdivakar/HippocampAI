@@ -1,8 +1,10 @@
-"""Alembic environment async asyncpg engine, no ORM models required.
+"""Legacy Alembic environment (deprecated).
 
-Migrations use ``op.execute(sql)`` for raw SQL statements. This keeps the
-migration tooling independent of any SQLAlchemy ORM layer while still giving
-full Alembic versioning, revision history, and rollback support.
+Use ``hippocampai-metadata`` for supported schema migrations. This compatibility
+environment is retained for historical revision inspection only and is not
+kept in lockstep with the supported metadata migration history.
+
+The old environment uses an async asyncpg engine and ``op.execute(sql)`` raw SQL.
 
 DATABASE_URL env var overrides the URL in alembic.ini, e.g.:
     DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/db alembic upgrade head

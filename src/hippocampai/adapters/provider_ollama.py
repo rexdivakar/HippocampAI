@@ -13,6 +13,7 @@ from hippocampai.adapters.resilience import CircuitOpenError, ensure_circuit_bre
 from hippocampai.telemetry import (
     UpstreamMetadata,
     classify_llm_error,
+    finalize_llm_invocation,
     get_telemetry,
     llm_attempt,
     llm_invocation,
@@ -61,7 +62,7 @@ class OllamaLLM(BaseLLM):
                     breaker.record_failure()
                 logger.error(f"Ollama generate failed: {e}")
                 error_type, _ = classify_llm_error(e)
-                get_telemetry().end_llm_invocation(
+                finalize_llm_invocation(
                     invocation_id,
                     status="error",
                     error_type=error_type,
@@ -119,7 +120,7 @@ class OllamaLLM(BaseLLM):
                     breaker.record_failure()
                 logger.error(f"Ollama chat failed: {e}")
                 error_type, _ = classify_llm_error(e)
-                get_telemetry().end_llm_invocation(
+                finalize_llm_invocation(
                     invocation_id,
                     status="error",
                     error_type=error_type,
@@ -146,7 +147,7 @@ class OllamaLLM(BaseLLM):
             except CircuitOpenError as e:
                 logger.error(f"Ollama streaming chat rejected: {e}")
                 error_type, _ = classify_llm_error(e)
-                get_telemetry().end_llm_invocation(
+                finalize_llm_invocation(
                     invocation_id,
                     status="error",
                     error_type=error_type,
@@ -194,7 +195,7 @@ class OllamaLLM(BaseLLM):
                 breaker.record_failure()
                 logger.error(f"Ollama streaming chat failed: {e}")
                 error_type, _ = classify_llm_error(e)
-                get_telemetry().end_llm_invocation(
+                finalize_llm_invocation(
                     invocation_id,
                     status="error",
                     error_type=error_type,
