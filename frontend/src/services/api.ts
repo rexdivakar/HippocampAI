@@ -448,9 +448,13 @@ class APIClient {
 
   private authToken: string | null = null;
 
-  setAuthToken(token: string): void {
+  setAuthToken(token: string | null): void {
     this.authToken = token;
-    localStorage.removeItem('auth_token');
+    if (token) {
+      localStorage.setItem('auth_token', token);
+    } else {
+      localStorage.removeItem('auth_token');
+    }
   }
 
   clearAuthToken(): void {
@@ -818,6 +822,20 @@ class APIClient {
   async getMigrationStatus(migrationId: string): Promise<EmbeddingMigration> {
     const response = await this.v1Client.get<EmbeddingMigration>(
       `/v1/admin/embeddings/migration/${migrationId}`
+    );
+    return response.data;
+  }
+
+  async cutoverEmbeddingMigration(migrationId: string): Promise<EmbeddingMigration> {
+    const response = await this.v1Client.post<EmbeddingMigration>(
+      `/v1/admin/embeddings/migration/${migrationId}/cutover`
+    );
+    return response.data;
+  }
+
+  async rollbackEmbeddingMigration(migrationId: string): Promise<EmbeddingMigration> {
+    const response = await this.v1Client.post<EmbeddingMigration>(
+      `/v1/admin/embeddings/migration/${migrationId}/rollback`
     );
     return response.data;
   }

@@ -36,9 +36,7 @@ class PlatformConfig(BaseSettings):
     postgres_port: int = Field(default=5432, validation_alias="POSTGRES_PORT")
     postgres_db: str = Field(default="hippocampai", validation_alias="POSTGRES_DB")
     postgres_user: str = Field(default="hippocampai", validation_alias="POSTGRES_USER")
-    postgres_password: str = Field(
-        default="hippocampai_secret", validation_alias="POSTGRES_PASSWORD"
-    )
+    postgres_password: str = Field(default="", validation_alias="POSTGRES_PASSWORD")
 
     @property
     def postgres_url(self) -> str:

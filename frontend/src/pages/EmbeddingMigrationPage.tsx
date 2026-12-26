@@ -20,17 +20,21 @@ interface EmbeddingMigrationPageProps {
 const statusColors: Record<MigrationStatus, string> = {
   pending: 'bg-yellow-100 text-yellow-700',
   in_progress: 'bg-blue-100 text-blue-700',
+  ready: 'bg-teal-100 text-teal-700',
   completed: 'bg-green-100 text-green-700',
   failed: 'bg-red-100 text-red-700',
   cancelled: 'bg-gray-100 text-gray-700',
+  rolled_back: 'bg-orange-100 text-orange-700',
 };
 
 const statusIcons: Record<MigrationStatus, typeof CheckCircle> = {
   pending: RefreshCw,
   in_progress: RefreshCw,
+  ready: CheckCircle,
   completed: CheckCircle,
   failed: AlertTriangle,
   cancelled: XCircle,
+  rolled_back: XCircle,
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -87,6 +91,24 @@ export function EmbeddingMigrationPage({ userId: _userId }: EmbeddingMigrationPa
       queryClient.invalidateQueries({ queryKey: ['migration-status', migrationId] });
     },
     onError: (err: unknown) => handleMutationError(err, 'cancel migration'),
+  });
+
+  const cutoverMutation = useMutation({
+    mutationFn: () => apiClient.cutoverEmbeddingMigration(migrationId!),
+    onSuccess: () => {
+      setMigrationId(migrationId);
+      queryClient.invalidateQueries({ queryKey: ['migration-status', migrationId] });
+    },
+    onError: (err: unknown) => handleMutationError(err, 'cut over migration'),
+  });
+
+  const rollbackMutation = useMutation({
+    mutationFn: () => apiClient.rollbackEmbeddingMigration(migrationId!),
+    onSuccess: () => {
+      setMigrationId(migrationId);
+      queryClient.invalidateQueries({ queryKey: ['migration-status', migrationId] });
+    },
+    onError: (err: unknown) => handleMutationError(err, 'roll back migration'),
   });
 
   const isActive = migration && (migration.status === 'in_progress' || migration.status === 'pending');
@@ -156,9 +178,11 @@ export function EmbeddingMigrationPage({ userId: _userId }: EmbeddingMigrationPa
                   <StatusIcon className={clsx(
                     'w-5 h-5',
                     migration.status === 'in_progress' && 'animate-spin text-blue-600',
+                    migration.status === 'ready' && 'text-teal-600',
                     migration.status === 'completed' && 'text-green-600',
                     migration.status === 'failed' && 'text-red-600',
                     migration.status === 'cancelled' && 'text-gray-600',
+                    migration.status === 'rolled_back' && 'text-orange-600',
                     migration.status === 'pending' && 'text-yellow-600',
                   )} />
                 );
@@ -227,6 +251,45 @@ export function EmbeddingMigrationPage({ userId: _userId }: EmbeddingMigrationPa
                   <XCircle className="w-4 h-4" />
                 )}
                 <span>Cancel Migration</span>
+              </button>
+            )}
+
+            {/* Shadow ready: explicit cutover keeps source collections intact as backups */}
+            {migration.status === 'ready' && (
+              <button
+                onClick={() => {
+                  if (window.confirm('Cut over traffic to the verified shadow collections?')) {
+                    cutoverMutation.mutate();
+                  }
+                }}
+                disabled={cutoverMutation.isPending}
+                className="btn-primary flex items-center space-x-2"
+              >
+                {cutoverMutation.isPending ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Play className="w-4 h-4" />
+                )}
+                <span>Cut Over Migration</span>
+              </button>
+            )}
+
+            {(migration.status === 'ready' || migration.status === 'completed' || migration.status === 'failed') && (
+              <button
+                onClick={() => {
+                  if (window.confirm('Roll back to the previous embedding collections?')) {
+                    rollbackMutation.mutate();
+                  }
+                }}
+                disabled={rollbackMutation.isPending}
+                className="btn-secondary flex items-center space-x-2"
+              >
+                {rollbackMutation.isPending ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <XCircle className="w-4 h-4" />
+                )}
+                <span>Roll Back</span>
               </button>
             )}
 
@@ -313,8 +376,8 @@ export function EmbeddingMigrationPage({ userId: _userId }: EmbeddingMigrationPa
                       Are you sure you want to start this migration?
                     </p>
                     <p className="text-sm text-yellow-700 mt-1">
-                      This will re-embed all memories using <span className="font-mono">{newModel}</span>.
-                      This operation may take a while and cannot be undone (only cancelled).
+                      This builds isolated shadow collections using <span className="font-mono">{newModel}</span>{" "}
+                      without modifying source data. You can cut over or roll back after verification.
                     </p>
                     <div className="flex items-center space-x-3 mt-3">
                       <button

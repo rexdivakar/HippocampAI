@@ -1,5 +1,6 @@
 name: SonarQube Scan
 on:
+  # zizmor: ignore[dangerous-triggers] This workflow intentionally follows CI on main, selects the exact trusted main commit/run, checks out immutable refs, and requests no write permissions.
   workflow_run:
     workflows: [CI]
     types: [completed]

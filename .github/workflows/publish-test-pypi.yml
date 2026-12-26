@@ -18,7 +18,7 @@ jobs:
           [[ "$REF_TYPE" == tag && "$TAG" == v* ]] || { echo "::error::Select a v-prefixed Git tag"; exit 1; }
   ci:
     needs: verify
-    uses: ./.github/workflows/ci.yml
+    uses: $/.github/workflows/ci.yml
   build:
     name: Validate release distributions
     runs-on: ubuntu-latest

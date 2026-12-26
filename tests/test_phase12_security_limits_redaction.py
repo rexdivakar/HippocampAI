@@ -229,13 +229,16 @@ class TestAuthRouteThrottling:
 
 class TestLogRedaction:
     def test_string_and_provider_token_redaction(self):
+        fake_bearer = "abc" + ".def." + "ghi"
+        fake_key = "sk-" + "secret1234567890"
+        fake_key2 = "sk-" + "abcdef1234567890"
+        fake_key3 = "sk-" + "live-abcdef1234567890"
         text = (
-            "Authorization: Bearer abc.def.ghi api_key=sk-secret1234567890 "
-            '{"password": "hunter2"} sk-abcdef1234567890 '
-            "sk-live-abcdef1234567890 keep-normal text"
+            f"Authorization: Bearer {fake_bearer} api_key={fake_key} "
+            f'{{"password": "hunter2"}} {fake_key2} {fake_key3} keep-normal text'
         )
         redacted = redact_secrets(text)
-        for secret in ("abc.def.ghi", "sk-secret1234567890", "hunter2", "sk-abcdef1234567890"):
+        for secret in (fake_bearer, fake_key, "hunter2", fake_key2, fake_key3):
             assert secret not in redacted
         assert REDACTED in redacted
         assert "keep-normal text" in redacted

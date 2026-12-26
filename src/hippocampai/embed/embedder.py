@@ -8,6 +8,8 @@ from weakref import WeakValueDictionary
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
+from hippocampai.utils.model_loading import load_model_local_first
+
 logger = logging.getLogger(__name__)
 
 
@@ -25,10 +27,10 @@ class Embedder:
         self.batch_size = batch_size
         self.dimension = dimension
 
-        # Load model
-        # Note: quantization is handled by SentenceTransformer internally
-        # or can be done during inference, not during model loading
-        self.model = SentenceTransformer(model_name)
+        # Load model. Prefer the local snapshot when already cached; this
+        # avoids repeated Hub metadata requests on sentence-transformers 5.x.
+        # Quantization is handled by SentenceTransformer internally/inference.
+        self.model = load_model_local_first(SentenceTransformer, model_name)
 
         if quantized:
             logger.info("Quantized mode enabled - embeddings will use lower precision")

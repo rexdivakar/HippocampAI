@@ -22,6 +22,7 @@ class RuleResponse(BaseModel):
     confidence: float
     success_rate: float
     active: bool
+    quarantined: bool = False
 
 
 class ExtractRequest(BaseModel):
@@ -66,6 +67,7 @@ def list_rules(
             confidence=r.confidence,
             success_rate=r.success_rate,
             active=r.active,
+            quarantined=r.quarantined,
         )
         for r in rules
     ]
@@ -96,6 +98,7 @@ def extract_rules(
             confidence=r.confidence,
             success_rate=r.success_rate,
             active=r.active,
+            quarantined=r.quarantined,
         )
         for r in rules
     ]
@@ -149,6 +152,48 @@ def update_rule_effectiveness(
         "success_rate": rule.success_rate,
         "updated_at": rule.updated_at.isoformat(),
     }
+
+
+@router.post("/rules/{rule_id}/quarantine")
+def quarantine_rule(
+    rule_id: str,
+    http_request: Request,
+    client: MemoryClient = Depends(get_memory_client),
+) -> dict[str, Any]:
+    """Quarantine a procedural rule so it can no longer be injected."""
+    if not client.config.enable_procedural_memory:
+        raise HTTPException(status_code=400, detail="Procedural memory is disabled")
+    existing = client.procedural.get_rule(rule_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    actor = authenticated_owner(http_request, write=True)
+    if actor is not None and str(existing.user_id) != actor:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    rule = client.procedural.quarantine_rule(rule_id)
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    return {"id": rule.id, "quarantined": rule.quarantined, "active": rule.active}
+
+
+@router.post("/rules/{rule_id}/release")
+def release_rule(
+    rule_id: str,
+    http_request: Request,
+    client: MemoryClient = Depends(get_memory_client),
+) -> dict[str, Any]:
+    """Release a quarantined rule back through normal trust thresholds."""
+    if not client.config.enable_procedural_memory:
+        raise HTTPException(status_code=400, detail="Procedural memory is disabled")
+    existing = client.procedural.get_rule(rule_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    actor = authenticated_owner(http_request, write=True)
+    if actor is not None and str(existing.user_id) != actor:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    rule = client.procedural.release_rule(rule_id)
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    return {"id": rule.id, "quarantined": rule.quarantined, "active": rule.active}
 
 
 @router.post("/consolidate")

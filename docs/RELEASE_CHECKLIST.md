@@ -16,7 +16,7 @@ items complete unless the referenced command/run actually produced evidence.
 ## 2. Unit/integration/security gates
 - [ ] Full local unit suite with disposable local Qdrant:
       `pytest tests/ -m "not integration and not benchmark" --timeout=60 -q`.
-- [ ] CI Python 3.10/3.11/3.12 matrix, integration tests, lint/type checks, build
+- [ ] CI Python 3.11/3.12 matrix, integration tests, blocking lint/mypy, build
       package, security scans (Semgrep/Trivy/CodeQL), SBOM upload, and
       standalone/core-compose job are green on the release commit.
 - [ ] Verify disposable test resources are cleaned: local Qdrant stopped/deleted,
@@ -36,12 +36,21 @@ items complete unless the referenced command/run actually produced evidence.
 
 ## 4. Configuration and security review
 - [ ] No default secrets in deployed environment (`POSTGRES_PASSWORD`,
-      `MCP_AUTH_TOKEN` for non-loopback remote MCP, API keys).
+      `REDIS_PASSWORD`, `QDRANT_API_KEY`, `FLOWER_PASSWORD`,
+      `GRAFANA_ADMIN_PASSWORD`, `MCP_AUTH_TOKEN` for non-loopback remote MCP,
+      API keys); compose binds host ports to loopback by default.
 - [ ] `LLM_PROVIDER=none` works for memory write/read without LLM.
 - [ ] Cloud provider consent (`ALLOW_CLOUD`) and explicit fallback provider
       reviewed; circuit breaker settings tuned.
 - [ ] Authentication/admin/tenant ownership tests pass; request body limits and
       login throttling configured.
+
+## 4b. Telemetry export
+- [ ] Confirm `mypy src --ignore-missing-imports`, `pip-audit`, Trivy and Gitleaks
+      are blocking with only documented unfixed allowlist entries.
+- [ ] If external observability is required, configure
+      `OTEL_EXPORTER_OTLP_ENDPOINT`/headers or Langfuse keys and verify an explicit
+      `client.export_telemetry_otlp()` / `export_telemetry_langfuse()` call.
 
 ## 5. Benchmarks and claims
 - [ ] Only cite benchmarks from a pinned commit with reproducible artifacts,

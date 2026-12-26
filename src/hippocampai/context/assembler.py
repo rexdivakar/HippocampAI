@@ -380,8 +380,8 @@ class ContextAssembler:
         query: str,
     ) -> tuple[list[SelectedItem], list[DroppedItem]]:
         """Fit memories to token budget."""
-        selected = []
-        dropped = []
+        selected: list[SelectedItem] = []
+        dropped: list[DroppedItem] = []
         current_tokens = 0
 
         for result, score in scored:

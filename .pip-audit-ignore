@@ -1,0 +1,6 @@
+# Accepted unfixed upstream advisories (no fix version published yet).
+# Fixed findings were remediated by dependency upgrades and are intentionally
+# NOT ignored here; new findings fail the blocking security gate.
+CVE-2026-80047
+PYSEC-2025-217
+PYSEC-2026-4174

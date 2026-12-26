@@ -135,7 +135,7 @@ class RetentionManager:
         if not policy.enabled:
             return {"status": "skipped", "reason": "policy disabled"}
 
-        stats = {
+        stats: dict[str, Any] = {
             "deleted_count": 0,
             "archived_count": 0,
             "by_severity": {},
@@ -231,7 +231,7 @@ class RetentionManager:
             ("older", None),
         ]
 
-        report = {
+        report: dict[str, Any] = {
             "tenant_id": tenant_id,
             "policy": policy.model_dump(),
             "counts": {},

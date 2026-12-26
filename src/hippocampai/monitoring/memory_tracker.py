@@ -235,7 +235,7 @@ class MemoryTracker:
             import redis
 
             redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
-            client = redis.from_url(redis_url)
+            client = redis.from_url(redis_url)  # type: ignore[no-untyped-call]
 
             # Store in user-specific list with expiry
             key = f"hippocampai:events:{event.user_id}"

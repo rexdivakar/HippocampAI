@@ -279,6 +279,9 @@ class BackgroundTaskManager:
     async def _run_job_with_heartbeat(self, job: Any) -> tuple[Any, bool]:
         """Execute a job while refreshing its lease; returns (result, lease_lost)."""
         lease_kwargs = self._lease_kwargs(job)
+        job_queue = self.job_queue
+        if job_queue is None:
+            raise RuntimeError("Durable job queue is not configured")
         exec_task = asyncio.create_task(self._execute_durable_job(job.job_type, job.payload))
         if not lease_kwargs:
             try:
@@ -293,7 +296,7 @@ class BackgroundTaskManager:
                 done, _ = await asyncio.wait({exec_task}, timeout=self.heartbeat_interval_seconds)
                 if done:
                     return exec_task.result(), False
-                heartbeat = await self.job_queue.heartbeat(
+                heartbeat = await job_queue.heartbeat(
                     job.id,
                     worker_id=lease_kwargs["worker_id"],
                     fencing_token=lease_kwargs["fencing_token"],
@@ -315,14 +318,17 @@ class BackgroundTaskManager:
 
     async def _durable_one(self, job: Any) -> dict[str, Any]:
         lease_kwargs = self._lease_kwargs(job)
+        job_queue = self.job_queue
+        if job_queue is None:
+            raise RuntimeError("Durable job queue is not configured")
         self._active_jobs.add(job.id)
         try:
             try:
                 result, lease_lost = await self._run_job_with_heartbeat(job)
             except asyncio.CancelledError:
-                if lease_kwargs and hasattr(self.job_queue, "release_lease"):
+                if lease_kwargs and hasattr(job_queue, "release_lease"):
                     try:
-                        await asyncio.shield(self.job_queue.release_lease(job.id, **lease_kwargs))
+                        await asyncio.shield(job_queue.release_lease(job.id, **lease_kwargs))
                     except Exception as release_exc:  # noqa: BLE001
                         logger.warning(
                             "Could not release lease for durable job %s: %s",
@@ -332,20 +338,20 @@ class BackgroundTaskManager:
                 raise
             except Exception as exc:  # noqa: BLE001
                 logger.error("Durable job %s (%s) failed: %s", job.id, job.job_type, exc)
-                await self.job_queue.fail(job.id, str(exc), **lease_kwargs)
-                updated = await self.job_queue.get_job(job.id)
+                await job_queue.fail(job.id, str(exc), **lease_kwargs)
+                updated = await job_queue.get_job(job.id)
                 return updated.to_dict() if updated else {"id": job.id, "status": "failed"}
             if lease_lost:
-                current = await self.job_queue.get_job(job.id)
+                current = await job_queue.get_job(job.id)
                 if current is not None:
                     return current.to_dict()
                 return {"id": job.id, "status": "lease_lost"}
-            updated = await self.job_queue.complete(job.id, result, **lease_kwargs)
+            updated = await job_queue.complete(job.id, result, **lease_kwargs)
             if updated is None:
                 logger.warning(
                     "Stale fencing token for durable job %s; completion discarded", job.id
                 )
-                current = await self.job_queue.get_job(job.id)
+                current = await job_queue.get_job(job.id)
                 if current is not None:
                     return current.to_dict()
                 return {"id": job.id, "status": "lease_lost"}

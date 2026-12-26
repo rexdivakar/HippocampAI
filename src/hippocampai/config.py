@@ -88,9 +88,7 @@ class Config(BaseSettings):
     postgres_port: int = Field(default=5432, validation_alias="POSTGRES_PORT")
     postgres_db: str = Field(default="hippocampai", validation_alias="POSTGRES_DB")
     postgres_user: str = Field(default="hippocampai", validation_alias="POSTGRES_USER")
-    postgres_password: str = Field(
-        default="hippocampai_secret", validation_alias="POSTGRES_PASSWORD"
-    )
+    postgres_password: str = Field(default="", validation_alias="POSTGRES_PASSWORD")
 
     # HNSW tuning
     hnsw_m: int = Field(default=48, validation_alias="HNSW_M")
@@ -141,6 +139,13 @@ class Config(BaseSettings):
         default=0, ge=0, validation_alias="RETRIEVAL_MAX_PER_SESSION"
     )
     retrieval_max_per_type: int = Field(default=0, ge=0, validation_alias="RETRIEVAL_MAX_PER_TYPE")
+    rerank_max_candidates: int = Field(
+        default=100, ge=0, validation_alias="RERANK_MAX_CANDIDATES"
+    )
+    bm25_max_tenants: int = Field(default=32, ge=1, validation_alias="BM25_MAX_TENANTS")
+    bm25_rebuild_page_size: int = Field(
+        default=1000, ge=1, validation_alias="BM25_REBUILD_PAGE_SIZE"
+    )
 
     # Scoring weights (must sum to ~1.0)
     weight_sim: float = Field(default=0.55, validation_alias="WEIGHT_SIM")

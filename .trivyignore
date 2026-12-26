@@ -1,0 +1,5 @@
+# Accepted unfixed upstream advisory (no FixedVersion available yet).
+# All fixed HIGH/CRITICAL findings were remediated by dependency upgrades
+# (sentence-transformers>=5.6, transformers>=5.25, filelock/dnspython upgrades,
+# Python>=3.11 baseline) or are blocking gates.
+CVE-2026-80047

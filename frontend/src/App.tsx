@@ -101,7 +101,7 @@ function App() {
     localStorage.getItem('user_id') || null
   );
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(
-    !!localStorage.getItem('auth_token')
+    !!localStorage.getItem('user_id')
   );
 
   // Initialize WebSocket connection when authenticated
@@ -112,17 +112,19 @@ function App() {
 
   useEffect(() => {
     // Check authentication on mount
-    const token = localStorage.getItem('auth_token');
     const storedUserId = localStorage.getItem('user_id');
-
-    if (token && storedUserId) {
+    if (storedUserId) {
       setIsAuthenticated(true);
       setUserId(storedUserId);
     }
   }, []);
 
-  const handleLogin = (token: string, userId: string) => {
-    localStorage.setItem('auth_token', token);
+  const handleLogin = (token: string | null, userId: string) => {
+    if (token) {
+      localStorage.setItem('auth_token', token);
+    } else {
+      localStorage.removeItem('auth_token');
+    }
     localStorage.setItem('user_id', userId);
     setIsAuthenticated(true);
     setUserId(userId);

@@ -267,6 +267,9 @@ class MemoryClient:
             half_lives=self.config.get_half_lives(),
             max_per_session=self.config.retrieval_max_per_session,
             max_per_type=self.config.retrieval_max_per_type,
+            rerank_max_candidates=self.config.rerank_max_candidates,
+            bm25_max_tenants=self.config.bm25_max_tenants,
+            bm25_rebuild_page_size=self.config.bm25_rebuild_page_size,
             # graph_retriever and feedback_manager are wired after their initialization below
         )
 
@@ -1425,6 +1428,54 @@ class MemoryClient:
         )
         return invocations
 
+    def export_telemetry_otlp(
+        self,
+        endpoint: Optional[str] = None,
+        headers: Optional[dict[str, str]] = None,
+        *,
+        include_llm_invocations: bool = True,
+        timeout: float = 10.0,
+    ) -> Any:
+        """Export memory traces (and LLM invocations) to an OTLP/HTTP endpoint."""
+        from hippocampai.telemetry_export import export_otlp
+
+        invocations = (
+            self.telemetry.export_llm_invocations() if include_llm_invocations else None
+        )
+        return export_otlp(
+            self.telemetry.export_traces(),
+            invocations,
+            endpoint=endpoint,
+            headers=headers,
+            timeout=timeout,
+            service_version=getattr(self.config, "version", None)
+            or getattr(self.config, "embed_model_version", None),
+        )
+
+    def export_telemetry_langfuse(
+        self,
+        host: Optional[str] = None,
+        public_key: Optional[str] = None,
+        secret_key: Optional[str] = None,
+        *,
+        include_llm_invocations: bool = True,
+        timeout: float = 10.0,
+    ) -> Any:
+        """Export memory and LLM telemetry to Langfuse's OTLP endpoint."""
+        from hippocampai.telemetry_export import export_langfuse
+
+        invocations = (
+            self.telemetry.export_llm_invocations() if include_llm_invocations else None
+        )
+        return export_langfuse(
+            self.telemetry.export_traces(),
+            invocations,
+            host=host,
+            public_key=public_key,
+            secret_key=secret_key,
+            timeout=timeout,
+        )
+
     def get_memory_statistics(self, user_id: str) -> dict[str, Any]:
         """Get memory size and usage statistics for a user.
 
@@ -1648,7 +1699,9 @@ class MemoryClient:
                 ):
                     raise RuntimeError(f"Qdrant did not update memory {memory_id}")
                 if text is not None:
-                    self.retriever.update_in_corpus(memory_id, memory.text, collection)
+                    self.retriever.update_in_corpus(
+                        memory_id, memory.text, collection, user_id=memory.user_id
+                    )
             except Exception as exc:
                 if coordinator is not None and durable_operation_id is not None:
                     coordinator.fail(durable_operation_id, str(exc), retryable=True)
@@ -1909,13 +1962,16 @@ class MemoryClient:
                         deleted_memory = Memory(**memory_data["payload"])
                     except Exception:
                         deleted_memory = None
+                    delete_owner = (
+                        deleted_memory.user_id
+                        if deleted_memory is not None
+                        else str(memory_data["payload"].get("user_id") or "unknown")
+                    )
                     durable_operation_id: Optional[str] = None
                     if coordinator is not None:
                         if deleted_memory is not None:
-                            delete_owner = deleted_memory.user_id
                             delete_memory_dump = deleted_memory.model_dump(mode="json")
                         else:
-                            delete_owner = str(memory_data["payload"].get("user_id") or "unknown")
                             delete_memory_dump = memory_data["payload"]
                         delete_payload = {
                             "memory": delete_memory_dump,
@@ -1934,7 +1990,9 @@ class MemoryClient:
                         durable_operation_id = record.operation_id
                     try:
                         self.qdrant.delete(collection_name=coll, ids=[memory_id])
-                        self.retriever.remove_from_corpus([memory_id], coll)
+                        self.retriever.remove_from_corpus(
+                            [memory_id], coll, user_id=delete_owner
+                        )
                     except Exception as exc:
                         if coordinator is not None and durable_operation_id is not None:
                             coordinator.fail(durable_operation_id, str(exc), retryable=True)
@@ -2116,7 +2174,9 @@ class MemoryClient:
                 if not collection:
                     raise ValueError("Delete replay payload missing collection")
                 self.qdrant.delete(collection_name=collection, ids=[record.memory_id])
-                self.retriever.remove_from_corpus([record.memory_id], collection)
+                self.retriever.remove_from_corpus(
+                    [record.memory_id], collection, user_id=record.user_id
+                )
                 kv_store = getattr(self, "kv_store", None)
                 if kv_store is not None:
                     try:

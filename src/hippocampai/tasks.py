@@ -58,6 +58,11 @@ def get_service() -> MemoryManagementService:
             embedder=embedder,
             reranker=reranker,
             redis_store=redis_store,
+            retrieval_max_per_session=config.retrieval_max_per_session,
+            retrieval_max_per_type=config.retrieval_max_per_type,
+            rerank_max_candidates=config.rerank_max_candidates,
+            bm25_max_tenants=config.bm25_max_tenants,
+            bm25_rebuild_page_size=config.bm25_rebuild_page_size,
         )
 
     return cast(MemoryManagementService, _services["memory_service"])

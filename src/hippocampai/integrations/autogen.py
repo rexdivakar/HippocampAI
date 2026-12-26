@@ -100,7 +100,7 @@ def register_memory_tools(
     def recall(query: str, k: int = 5) -> list[dict[str, Any]]:
         return memory.recall(query=query, k=k)
 
-    tools = {
+    tools: dict[str, Callable[..., Any]] = {
         f"{name_prefix}remember": remember,
         f"{name_prefix}recall": recall,
     }

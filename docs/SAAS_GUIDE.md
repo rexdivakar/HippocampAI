@@ -25,7 +25,7 @@ Last Updated: 2026-02-11
 
 HippocampAI supports two operational modes:
 
-- **Local Mode** (`USER_AUTH_ENABLED=false`) - No authentication, ideal for development and self-hosted deployments
+- **Local Mode** (`USER_AUTH_ENABLED=false`) - No authentication for trusted single-user SDK/local use; Docker Compose defaults to authenticated mode
 - **SaaS Mode** (`USER_AUTH_ENABLED=true`) - Full authentication, rate limiting, and multi-tenant support
 
 **Lightweight standalone storage defaults:** auth/accounts/audit metadata uses
@@ -71,13 +71,12 @@ docker-compose ps
 ```
 
 **Services Started:**
-- API Server: http://localhost:8000 (FastAPI with Swagger UI)
-- Admin Dashboard: http://localhost:3001
-- Flower (Celery): http://localhost:5555
-- Grafana: http://localhost:3000
-- Prometheus: http://localhost:9090
-- Qdrant: http://localhost:6333
-- Redis: port 6379
+- API Server: http://127.0.0.1:8000 (FastAPI with Swagger UI)
+- Admin Dashboard: http://127.0.0.1:3001
+- Flower (Celery): http://127.0.0.1:5555 (required password)
+- Grafana: http://127.0.0.1:3002 (required password)
+- Prometheus: http://127.0.0.1:9090
+- Qdrant/PostgreSQL/Redis: internal Compose network only (required secrets)
 
 ### 2. Verify PostgreSQL Schema
 

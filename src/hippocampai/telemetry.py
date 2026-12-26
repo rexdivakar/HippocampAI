@@ -42,6 +42,7 @@ class TraceEvent:
     span_id: str
     operation: OperationType
     timestamp: datetime
+    name: str = "event"
     duration_ms: Optional[float] = None
     metadata: dict[str, Any] = field(default_factory=dict)
     status: str = "success"  # success, error, skipped
@@ -127,6 +128,7 @@ class MemoryTelemetry:
             span_id=str(uuid4()),
             operation=trace.operation,
             timestamp=datetime.now(timezone.utc),
+            name=event_name,
             duration_ms=duration_ms,
             metadata=metadata,
             status=status,
@@ -253,6 +255,7 @@ class MemoryTelemetry:
                     "events": [
                         {
                             "span_id": event.span_id,
+                            "name": event.name,
                             "timestamp": event.timestamp.isoformat(),
                             "duration_ms": event.duration_ms,
                             "status": event.status,

@@ -181,6 +181,9 @@ class MemoryManagementService:
         enable_truth_maintenance: bool = True,
         retrieval_max_per_session: int = 0,
         retrieval_max_per_type: int = 0,
+        rerank_max_candidates: int = 100,
+        bm25_max_tenants: int = 32,
+        bm25_rebuild_page_size: int = 1000,
     ):
         """
         Initialize memory management service.
@@ -220,6 +223,9 @@ class MemoryManagementService:
             half_lives=half_lives,
             max_per_session=retrieval_max_per_session,
             max_per_type=retrieval_max_per_type,
+            rerank_max_candidates=rerank_max_candidates,
+            bm25_max_tenants=bm25_max_tenants,
+            bm25_rebuild_page_size=bm25_rebuild_page_size,
         )
 
         # Initialize deduplicator
@@ -403,19 +409,28 @@ class MemoryManagementService:
 
         return memory
 
-    async def _mark_bm25_dirty(self, user_id: str) -> None:
-        """Record the current timestamp in Redis so other workers know BM25 is stale.
+    async def _mark_bm25_dirty(self, user_id: str) -> int:
+        """Advance the tenant's monotonic BM25 write version in Redis.
 
-        Key: ``hippocampai:bm25_write_ts:{user_id}``
-        Value: Unix timestamp as a float string.
-
-        Any worker whose ``retriever._bm25_last_rebuild[user_id]`` predates this
-        value will call ``rebuild_bm25()`` before the next search.
+        Key: ``hippocampai:bm25_write_version:{user_id}``
+        Value: strictly increasing integer counter (not wall-clock time), so
+        clock skew and same-millisecond writes cannot leave a stale index
+        considered fresh on another worker.
         """
-        import time as _time
-
-        key = f"hippocampai:bm25_write_ts:{user_id}"
-        await self.redis.store.set(key, str(_time.time()))
+        key = f"hippocampai:bm25_write_version:{user_id}"
+        store = self.redis.store
+        incr = getattr(store, "incr", None)
+        if callable(incr):
+            return int(await incr(key))
+        # Fallback for legacy/custom cache backends without atomic INCR.
+        previous_raw = await store.get(key)
+        try:
+            previous = int(previous_raw) if previous_raw is not None else 0
+        except (TypeError, ValueError):
+            previous = 0
+        version = previous + 1
+        await store.set(key, str(version))
+        return version
 
     async def _store_and_cache_memory(self, memory: Memory, vector: np.ndarray) -> None:
         """Store memory in vector DB and cache."""
@@ -1016,7 +1031,9 @@ class MemoryManagementService:
 
             try:
                 self.qdrant.delete(collection_name=collection, ids=[memory_id])
-                self.retriever.remove_from_corpus([memory_id], collection)
+                self.retriever.remove_from_corpus(
+                    [memory_id], collection, user_id=memory.user_id
+                )
 
                 # Delete from Redis cache
                 await self.redis.delete_memory(memory_id)
@@ -1375,17 +1392,18 @@ class MemoryManagementService:
         tombstoned_ids = (
             coordinator.store.get_tombstone_ids(user_id) if coordinator is not None else set()
         )
+        truth_maintenance = getattr(self, "truth_maintenance", None)
         inactive_ids = (
-            self.truth_maintenance.get_inactive_memory_ids(user_id)
-            if getattr(self, "truth_maintenance", None) is not None
+            truth_maintenance.get_inactive_memory_ids(user_id)
+            if truth_maintenance is not None
             else set()
         )
         hidden_ids = tombstoned_ids | inactive_ids
-        bm25_ts_key = f"hippocampai:bm25_write_ts:{user_id}"
-        last_write_raw = await self.redis.store.get(bm25_ts_key)
-        last_write_ts = float(last_write_raw) if last_write_raw is not None else 0.0
+        bm25_version_key = f"hippocampai:bm25_write_version:{user_id}"
+        last_write_raw = await self.redis.store.get(bm25_version_key)
+        last_write_version = float(last_write_raw) if last_write_raw is not None else 0.0
         cache_key = self._generate_query_cache_key(
-            query, user_id, session_id, k, filters, custom_weights, str(last_write_ts)
+            query, user_id, session_id, k, filters, custom_weights, str(last_write_version)
         )
 
         cached_results = await self.redis.store.get(cache_key)
@@ -1422,15 +1440,19 @@ class MemoryManagementService:
         except Exception as metrics_err:  # noqa: BLE001
             logger.debug(f"Failed to track cache miss metrics: {metrics_err}")
 
-        if self.retriever.needs_bm25_rebuild(user_id, last_write_ts):
-            loop = asyncio.get_event_loop()
-            await loop.run_in_executor(None, self.retriever.rebuild_bm25, user_id)
-            logger.debug(f"BM25 rebuilt for user {user_id} (write_ts={last_write_ts:.3f})")
+        if self.retriever.needs_bm25_rebuild(user_id, last_write_version):
+            await asyncio.to_thread(
+                self.retriever.rebuild_bm25, user_id, last_write_version
+            )
+            logger.debug(
+                f"BM25 rebuilt for user {user_id} (write_version={last_write_version:.0f})"
+            )
 
         candidate_k = k
         if hidden_ids:
             candidate_k = min(k + len(hidden_ids), max(k, self.retriever.top_k_qdrant))
-        results = self.retriever.retrieve(
+        results = await asyncio.to_thread(
+            self.retriever.retrieve,
             query=query,
             user_id=user_id,
             session_id=session_id,
@@ -1830,7 +1852,9 @@ JSON:"""
                             self.qdrant.collection_facts, self.qdrant.collection_prefs
                         )
                     self.qdrant.delete(collection_name=collection, ids=[record.memory_id])
-                    self.retriever.remove_from_corpus([record.memory_id], collection)
+                    self.retriever.remove_from_corpus(
+                        [record.memory_id], collection, user_id=record.user_id
+                    )
                     await self.redis.delete_memory(record.memory_id)
                     await self._mark_bm25_dirty(record.user_id)
                     coordinator.complete(
@@ -2348,18 +2372,21 @@ JSON:"""
         except Exception as e:
             logger.error(f"Failed to update memory access for {memory.id}: {e}")
 
-    async def get_memory_temperature(self, memory_id: str) -> Optional[dict[str, Any]]:
+    async def get_memory_temperature(
+        self, memory_id: str, *, user_id: str
+    ) -> Optional[dict[str, Any]]:
         """
         Get temperature metrics for a memory.
 
         Args:
             memory_id: Memory identifier
+            user_id: Required tenant/owner identity; foreign memories look missing
 
         Returns:
-            Temperature metrics dictionary or None if memory not found
+            Temperature metrics dictionary or None if memory not found/owned
         """
         memory = await self.get_memory(memory_id, track_access=False)
-        if not memory:
+        if not memory or memory.user_id != user_id:
             return None
 
         temperature = self.lifecycle_manager.calculate_temperature(
@@ -2372,20 +2399,23 @@ JSON:"""
 
         return cast(Optional[dict[str, Any]], temperature.model_dump())
 
-    async def migrate_memory_tier(self, memory_id: str, target_tier: MemoryTier) -> bool:
+    async def migrate_memory_tier(
+        self, memory_id: str, target_tier: MemoryTier, *, user_id: str
+    ) -> bool:
         """
         Manually migrate a memory to a specific tier.
 
         Args:
             memory_id: Memory identifier
             target_tier: Target storage tier
+            user_id: Required tenant/owner identity; foreign memories fail
 
         Returns:
             True if migration successful
         """
         memory = await self.get_memory(memory_id, track_access=False)
-        if not memory:
-            logger.warning(f"Memory {memory_id} not found for tier migration")
+        if not memory or memory.user_id != user_id:
+            logger.warning(f"Memory {memory_id} not found/owned for tier migration")
             return False
 
         # Calculate current temperature

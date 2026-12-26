@@ -241,3 +241,13 @@ data/hippocampai_jobs.db*
 .codex/skills/
 .commandcode/skills/
 .opencode/skill/
+
+# Local runtime databases and DuckDB artifacts
+*.duckdb
+*.duckdb.wal
+*.db-wal
+*.db-shm
+
+# Local disposable Qdrant marker/snapshot artifacts
+.qdrant-initialized
+snapshots/

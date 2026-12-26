@@ -68,6 +68,19 @@ async def _audit_admin_event(
         logging.getLogger(__name__).warning("Failed to write admin audit event", exc_info=True)
 
 
+async def _disconnect_key_connections(key_id: UUID) -> None:
+    try:
+        from hippocampai.api.websocket import disconnect_api_key_connections
+
+        await disconnect_api_key_connections(key_id)
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "Could not disconnect Socket.IO clients for API key %s", key_id, exc_info=True
+        )
+
+
 # Authentication Endpoints
 
 
@@ -457,6 +470,7 @@ async def revoke_api_key(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"API key {key_id} not found",
         )
+    await _disconnect_key_connections(key_id)
 
 
 @router.delete(
@@ -483,6 +497,7 @@ async def delete_api_key(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"API key {key_id} not found",
         )
+    await _disconnect_key_connections(key_id)
 
 
 @router.post(
@@ -515,6 +530,7 @@ async def rotate_api_key(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"API key {key_id} not found",
         )
+    await _disconnect_key_connections(key_id)
     return key_response
 
 

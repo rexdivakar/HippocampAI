@@ -183,6 +183,20 @@ class LocalRedisKVStore:
         """No-op: local cache lifetime is the process lifetime."""
         return None
 
+    async def incr(self, key: str) -> int:
+        """Atomically increment a numeric counter key and return its new value."""
+        self._purge(key)
+        raw = self._values.get(key)
+        current = 0
+        if raw is not None:
+            try:
+                current = int(json.loads(raw)) if isinstance(raw, str) else int(raw)
+            except (TypeError, ValueError):
+                current = 0
+        updated = current + 1
+        self._set_raw(key, updated, None)
+        return updated
+
     async def set(self, key: str, value: Any, ttl_seconds: Optional[int] = None) -> None:
         serialized = json.dumps(value, default=_json_serializer)
         self._set_raw(key, serialized, ttl_seconds)

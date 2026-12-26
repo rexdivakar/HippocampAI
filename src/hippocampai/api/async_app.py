@@ -11,12 +11,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from hippocampai.adapters.factory import create_llm
-from hippocampai.api.middleware import require_admin
+from hippocampai.api.middleware import is_admin_request, require_admin
 from hippocampai.api.tenant_scope import (
+    authenticated_owner,
     deny_global_cleanup,
     owned_memory_ids,
     require_batch_create_users,
     require_memory_owner,
+    require_owner,
     require_query_user,
     require_read_user,
     require_write_user,
@@ -47,10 +49,14 @@ PrometheusMiddleware: Any = None
 get_metrics: Any = None
 try:
     from hippocampai.monitoring.prometheus_metrics import (
-        PrometheusMiddleware,
-        get_metrics,
+        PrometheusMiddleware as _PrometheusMiddleware,
+    )
+    from hippocampai.monitoring.prometheus_metrics import (
+        get_metrics as _prom_get_metrics,
     )
 
+    PrometheusMiddleware = _PrometheusMiddleware
+    get_metrics = _prom_get_metrics
     PROMETHEUS_AVAILABLE = True
 except ImportError:
     logger.warning("Prometheus client not available - metrics disabled")
@@ -162,6 +168,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         lifecycle_store=lifecycle_store,
         retrieval_max_per_session=config.retrieval_max_per_session,
         retrieval_max_per_type=config.retrieval_max_per_type,
+        rerank_max_candidates=config.rerank_max_candidates,
+        bm25_max_tenants=config.bm25_max_tenants,
+        bm25_rebuild_page_size=config.bm25_rebuild_page_size,
     )
     if mutation_store is not None:
         try:
@@ -417,6 +426,7 @@ except ImportError as e:
 # app on the async/standalone API surface (tenant scope is enforced globally by
 # AuthMiddleware and by route-level ownership checks where path-only IDs exist).
 for _module_name, _router_name in (
+    ("auth_routes", "router"),
     ("context_routes", "router"),
     ("feedback_routes", "router"),
     ("bitemporal_routes", "router"),
@@ -2288,27 +2298,53 @@ class AccessPatternsRequest(BaseModel):
     user_id: str
 
 
+async def _resolve_monitoring_user(
+    request: Request, supplied_user_id: Optional[str]
+) -> Optional[str]:
+    """Resolve monitoring tenant from auth principal; global access is admin-only."""
+    actor = authenticated_owner(request, write=False)
+    if actor is not None:
+        if supplied_user_id is None:
+            if await is_admin_request(request):
+                return None
+            return actor
+        if str(supplied_user_id) == actor or await is_admin_request(request):
+            return str(supplied_user_id)
+        require_owner(actor, supplied_user_id)
+    return str(supplied_user_id) if supplied_user_id is not None else None
+
+
+async def _check_monitoring_memory_owner(
+    service: MemoryManagementService,
+    memory_id: str,
+    effective_user_id: Optional[str],
+) -> None:
+    if effective_user_id is None:
+        return
+    memory = await service.get_memory(memory_id, track_access=False)
+    if memory is not None and memory.user_id != effective_user_id:
+        raise HTTPException(status_code=404, detail="Memory not found")
+
+
 @app.get("/v1/monitoring/events")
 async def get_memory_events(
     memory_id: Optional[str] = None,
     user_id: Optional[str] = None,
     event_type: Optional[str] = None,
     limit: int = 100,
+    http_request: Request = None,  # type: ignore[assignment]
+    service: MemoryManagementService = Depends(get_service),
 ) -> dict[str, Any]:
-    """Get memory lifecycle events.
-
-    Returns list of events showing what's happening with memories on the backend:
-    - Creation, updates, deletions
-    - Searches and retrievals
-    - Consolidations and deduplication
-    - Health checks and conflict detection
-    """
+    """Get tenant-scoped memory lifecycle events (global only for admins)."""
     try:
         from hippocampai.monitoring.memory_tracker import (
             MemoryEventType,
             get_tracker,
         )
 
+        effective_user_id = await _resolve_monitoring_user(http_request, user_id)
+        if memory_id:
+            await _check_monitoring_memory_owner(service, memory_id, effective_user_id)
         tracker = get_tracker()
 
         # Convert string event_type to enum if provided
@@ -2324,7 +2360,7 @@ async def get_memory_events(
 
         events = tracker.get_memory_events(
             memory_id=memory_id,
-            user_id=user_id,
+            user_id=effective_user_id,
             event_type=event_type_enum,
             limit=limit,
         )
@@ -2341,42 +2377,42 @@ async def get_memory_events(
 
 
 @app.post("/v1/monitoring/stats")
-async def get_memory_stats(request: MemoryStatsRequest) -> dict[str, Any]:
-    """Get comprehensive memory statistics for a user.
-
-    Returns:
-    - Total events by type
-    - Success rates
-    - Most accessed memories
-    - Average operation durations
-    """
+async def get_memory_stats(
+    request: MemoryStatsRequest,
+    http_request: Request = None,  # type: ignore[assignment]
+) -> dict[str, Any]:
+    """Get comprehensive memory statistics for a tenant."""
     try:
         from hippocampai.monitoring.memory_tracker import get_tracker
 
+        effective_user_id = await _resolve_monitoring_user(http_request, request.user_id)
         tracker = get_tracker()
-        stats: dict[str, Any] = tracker.get_memory_stats(user_id=request.user_id)
+        stats: dict[str, Any] = tracker.get_memory_stats(user_id=effective_user_id)
 
         return stats
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting memory stats: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/v1/monitoring/access-pattern")
-async def get_access_pattern(request: AccessPatternRequest) -> dict[str, Any]:
-    """Get access pattern for a specific memory.
-
-    Returns:
-    - Access count and frequency
-    - Last and first access times
-    - Search hits vs direct retrievals
-    - Access sources
-    """
+async def get_access_pattern(
+    request: AccessPatternRequest,
+    http_request: Request = None,  # type: ignore[assignment]
+    service: MemoryManagementService = Depends(get_service),
+) -> dict[str, Any]:
+    """Get access pattern for a tenant-owned memory."""
     try:
         from hippocampai.monitoring.memory_tracker import get_tracker
 
+        effective_user_id = await _resolve_monitoring_user(http_request, request.user_id)
+        await _check_monitoring_memory_owner(service, request.memory_id, effective_user_id)
         tracker = get_tracker()
-        pattern = tracker.get_access_pattern(memory_id=request.memory_id, user_id=request.user_id)
+        pattern = tracker.get_access_pattern(
+            memory_id=request.memory_id, user_id=effective_user_id
+        )
 
         if not pattern:
             raise HTTPException(
@@ -2394,65 +2430,57 @@ async def get_access_pattern(request: AccessPatternRequest) -> dict[str, Any]:
 
 
 @app.post("/v1/monitoring/access-patterns")
-async def get_all_access_patterns(request: AccessPatternsRequest) -> dict[str, Any]:
-    """Get all access patterns for a user.
-
-    Returns list of all memories with their access statistics.
-
-    Security Warning:
-        This endpoint requires authenticated user context. In production:
-        1. Implement authentication middleware (JWT, OAuth2, etc.)
-        2. Verify the authenticated user matches request.user_id
-        3. Or only return data for the authenticated user
-        4. Consider role-based access for admin users
-
-    Args:
-        request: AccessPatternsRequest with authenticated user_id
-
-    Returns:
-        Dictionary containing user_id, total_memories, and access patterns
-    """
+async def get_all_access_patterns(
+    request: AccessPatternsRequest,
+    http_request: Request = None,  # type: ignore[assignment]
+) -> dict[str, Any]:
+    """Get all access patterns for the authenticated tenant."""
     try:
         from hippocampai.monitoring.memory_tracker import get_tracker
 
+        effective_user_id = await _resolve_monitoring_user(http_request, request.user_id)
         tracker = get_tracker()
-        patterns = tracker.get_all_access_patterns(user_id=request.user_id)
+        patterns = tracker.get_all_access_patterns(user_id=effective_user_id)
 
         return {
-            "user_id": request.user_id,
+            "user_id": effective_user_id,
             "total_memories": len(patterns),
             "patterns": [p.model_dump() for p in patterns],
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting access patterns: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/v1/monitoring/health-history")
-async def get_health_history(request: HealthHistoryRequest) -> dict[str, Any]:
-    """Get health history for a specific memory.
-
-    Returns snapshots of memory health over time:
-    - Health scores
-    - Staleness and freshness scores
-    - Detected issues
-    """
+async def get_health_history(
+    request: HealthHistoryRequest,
+    http_request: Request = None,  # type: ignore[assignment]
+    service: MemoryManagementService = Depends(get_service),
+) -> dict[str, Any]:
+    """Get tenant-owned memory health history."""
     try:
         from hippocampai.monitoring.memory_tracker import get_tracker
 
+        effective_user_id = await _resolve_monitoring_user(http_request, request.user_id)
+        await _check_monitoring_memory_owner(service, request.memory_id, effective_user_id)
         tracker = get_tracker()
         history = tracker.get_health_history(
             memory_id=request.memory_id,
-            user_id=request.user_id,
+            user_id=effective_user_id,
             limit=request.limit,
         )
 
         return {
             "memory_id": request.memory_id,
-            "user_id": request.user_id,
+            "user_id": effective_user_id,
             "total_snapshots": len(history),
             "history": [h.model_dump() for h in history],
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting health history: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -2465,19 +2493,22 @@ async def get_health_history(request: HealthHistoryRequest) -> dict[str, Any]:
 
 @app.get("/v1/lifecycle/temperature/{memory_id}")
 async def get_memory_temperature(
-    memory_id: str, service: MemoryManagementService = Depends(get_service)
+    memory_id: str,
+    http_request: Request = None,  # type: ignore[assignment]
+    service: MemoryManagementService = Depends(get_service),
 ) -> dict[str, Any]:
     """
-    Get temperature metrics for a specific memory.
-
-    Returns lifecycle information including:
-    - Current tier (hot/warm/cold/archived/hibernated)
-    - Temperature score (0-100)
-    - Access frequency and recency
-    - Recommended tier based on access patterns
+    Get temperature metrics for a specific memory owned by the authenticated user.
     """
     try:
-        temperature = await service.get_memory_temperature(memory_id)
+        memory = await service.get_memory(memory_id, track_access=False)
+        if not memory:
+            raise HTTPException(status_code=404, detail="Memory not found")
+        actor = authenticated_owner(http_request, write=False)
+        owner = actor or memory.user_id
+        if actor is not None:
+            require_memory_owner(actor, memory)
+        temperature = await service.get_memory_temperature(memory_id, user_id=owner)
         if not temperature:
             raise HTTPException(status_code=404, detail="Memory not found")
         return temperature
@@ -2501,17 +2532,11 @@ class TierMigrationRequest(BaseModel):
 @app.post("/v1/lifecycle/migrate")
 async def migrate_memory_tier(
     request: TierMigrationRequest,
+    http_request: Request = None,  # type: ignore[assignment]
     service: MemoryManagementService = Depends(get_service),
 ) -> dict[str, Any]:
     """
-    Manually migrate a memory to a specific storage tier.
-
-    Tiers:
-    - hot: Frequently accessed, cached in Redis + Vector DB
-    - warm: Occasionally accessed, in Vector DB
-    - cold: Rarely accessed, in Vector DB
-    - archived: Very old, compressed in Vector DB
-    - hibernated: Extremely old, highly compressed
+    Manually migrate an owned memory to a specific storage tier.
     """
     try:
         # Validate tier
@@ -2523,8 +2548,16 @@ async def migrate_memory_tier(
                 detail=f"Invalid tier. Must be one of: {[t.value for t in MemoryTier]}",
             )
 
-        # Perform migration
-        success = await service.migrate_memory_tier(request.memory_id, target_tier)
+        memory = await service.get_memory(request.memory_id, track_access=False)
+        if not memory:
+            raise HTTPException(status_code=404, detail="Memory not found")
+        actor = authenticated_owner(http_request, write=True)
+        if actor is not None:
+            require_memory_owner(actor, memory)
+        owner = actor or memory.user_id
+        success = await service.migrate_memory_tier(
+            request.memory_id, target_tier, user_id=owner
+        )
         if not success:
             raise HTTPException(status_code=404, detail="Memory not found")
 
@@ -2548,20 +2581,21 @@ class TierStatsRequest(BaseModel):
 
 @app.post("/v1/lifecycle/stats")
 async def get_tier_statistics(
-    request: TierStatsRequest, service: MemoryManagementService = Depends(get_service)
+    request: TierStatsRequest,
+    http_request: Request = None,  # type: ignore[assignment]
+    service: MemoryManagementService = Depends(get_service),
 ) -> dict[str, Any]:
     """
-    Get statistics about memory tiers for a user.
-
-    Returns:
-    - Total memories and size
-    - Distribution across tiers
-    - Average temperature per tier
-    - Lifecycle configuration
+    Get statistics about memory tiers for the authenticated user.
     """
     try:
+        actor = authenticated_owner(http_request, write=False)
+        if actor is not None:
+            require_owner(actor, request.user_id)
         stats: dict[str, Any] = await service.get_tier_statistics(request.user_id)
         return stats
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting tier statistics: {e}")
         raise HTTPException(status_code=500, detail=str(e))

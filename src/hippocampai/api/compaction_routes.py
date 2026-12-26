@@ -264,7 +264,7 @@ async def preview_compaction(
         total_chars = sum(len(m.get("text", "")) for m in memories)
 
         # Group by type
-        by_type = {}
+        by_type: dict[str, int] = {}
         for m in memories:
             t = m.get("type", "unknown")
             by_type[t] = by_type.get(t, 0) + 1

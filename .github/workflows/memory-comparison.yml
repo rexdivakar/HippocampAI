@@ -303,13 +303,18 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: comparison-report
           path: ${{ runner.temp }}/comparison-public
       - name: Update comparison-results branch
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          gh auth setup-git
           # A slow old research run must not replace newer main measurements.
           current_main=$(git ls-remote origin refs/heads/main | cut -f1)
           if [ "$current_main" != "$GITHUB_SHA" ]; then

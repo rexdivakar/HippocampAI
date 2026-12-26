@@ -180,13 +180,24 @@ def _check_session_exists(unique_id: str) -> bool:
 
 
 @router.post("/signup", response_model=SignupResponse)
-async def signup(request: SignupRequest) -> SignupResponse:
+async def signup(
+    request: SignupRequest,
+    http_request: Request = None,  # type: ignore[assignment]
+) -> SignupResponse:
     """
-    Create a new user session.
+    Create a new local/legacy session lookup entry.
 
-    Generates a unique user_id that can be used for authentication.
-    No password required - session ID is the credential.
+    Disabled when user authentication is enabled: production users/credentials
+    must be created by an administrator rather than anonymous signup.
     """
+    auth_enabled = os.getenv("USER_AUTH_ENABLED", "false").lower() == "true" or bool(
+        getattr(getattr(getattr(http_request, "app", None), "state", None), "user_auth_enabled", False)
+    )
+    if auth_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="Anonymous session signup is disabled when authentication is enabled",
+        )
     # Generate unique session ID
     session_id = str(uuid4())
     user_id = f"user_{session_id[:8]}"
@@ -297,6 +308,37 @@ async def validate_session(
 
     # Get the actual user_id from Qdrant
     actual_user_id = _get_user_id_from_session(unique_id)
+    auth_service = getattr(
+        getattr(getattr(http_request, "app", None), "state", None), "auth_service", None
+    )
+    if auth_service is not None:
+        if not request.api_key:
+            if limiter is not None and attempt_key is not None:
+                await limiter.record_failure(attempt_key)
+            return ValidateSessionResponse(
+                valid=False,
+                user_id=unique_id,
+                message="API key is required.",
+            )
+        key_data = await auth_service.validate_api_key(request.api_key)
+        if not key_data:
+            if limiter is not None and attempt_key is not None:
+                await limiter.record_failure(attempt_key)
+            return ValidateSessionResponse(
+                valid=False,
+                user_id=unique_id,
+                message="Invalid API key.",
+            )
+        key_user_id = str(key_data["user_id"])
+        if actual_user_id is not None and actual_user_id != key_user_id:
+            if limiter is not None and attempt_key is not None:
+                await limiter.record_failure(attempt_key)
+            return ValidateSessionResponse(
+                valid=False,
+                user_id=unique_id,
+                message="Session does not belong to this API key.",
+            )
+        actual_user_id = key_user_id
 
     if not actual_user_id:
         if limiter is not None and attempt_key is not None:
@@ -308,9 +350,9 @@ async def validate_session(
             message="Invalid session. ID not found in system.",
         )
 
-    # Optional API key validation
+    # Optional API key validation (legacy env allowlist mode)
     api_key_required = os.getenv("API_KEY_REQUIRED", "false").lower() == "true"
-    if api_key_required and request.api_key:
+    if api_key_required and request.api_key and auth_service is None:
         valid_keys = os.getenv("VALID_API_KEYS", "").split(",")
         if request.api_key not in valid_keys:
             if limiter is not None and attempt_key is not None:
