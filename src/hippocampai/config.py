@@ -61,6 +61,12 @@ class Config(BaseSettings):
     jobs_max_concurrency: int = Field(
         default=1, gt=0, le=100, validation_alias="JOBS_MAX_CONCURRENCY"
     )
+    reconciliation_interval_seconds: int = Field(
+        default=300, gt=0, validation_alias="RECONCILIATION_INTERVAL_SECONDS"
+    )
+    retention_policy_interval_seconds: int = Field(
+        default=3600, gt=0, validation_alias="RETENTION_POLICY_INTERVAL_SECONDS"
+    )
 
     # Security: request body limits and login/session-validation throttling.
     max_request_body_bytes: int = Field(

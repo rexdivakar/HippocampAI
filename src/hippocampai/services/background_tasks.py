@@ -43,6 +43,8 @@ class BackgroundTaskManager:
         lease_seconds: float = 300.0,
         heartbeat_interval_seconds: Optional[float] = None,
         max_concurrent_jobs: int = 1,
+        reconciliation_interval_seconds: int = 300,
+        retention_policy_interval_seconds: int = 3600,
     ):
         """
         Initialize background task manager.
@@ -78,6 +80,8 @@ class BackgroundTaskManager:
             heartbeat_interval_seconds = min(max(0.05, self.lease_seconds / 3.0), 30.0)
         self.heartbeat_interval_seconds = max(0.05, float(heartbeat_interval_seconds))
         self.max_concurrent_jobs = max(1, int(max_concurrent_jobs))
+        self.reconciliation_interval_seconds = max(1, int(reconciliation_interval_seconds))
+        self.retention_policy_interval_seconds = max(1, int(retention_policy_interval_seconds))
 
         self._tasks: list[asyncio.Task] = []
         self._worker_task: Optional[asyncio.Task] = None
@@ -153,6 +157,18 @@ class BackgroundTaskManager:
                 max(1, int(self.prospective_eval_interval_seconds)),
                 self.prospective_manager is not None,
             ),
+            (
+                "maintenance:reconciliation",
+                "reconcile_mutations",
+                self.reconciliation_interval_seconds,
+                self._reconciliation_enabled(),
+            ),
+            (
+                "maintenance:retention",
+                "retention_policies",
+                self.retention_policy_interval_seconds,
+                callable(getattr(self.service, "apply_retention_policies", None)),
+            ),
         ]
         for job_key, job_type, interval, enabled in registration:
             if enabled:
@@ -164,6 +180,17 @@ class BackgroundTaskManager:
                 )
             else:
                 await self.job_queue.deactivate_recurring(job_key)
+
+    def _reconciliation_enabled(self) -> bool:
+        """Whether the configured service has durable mutation coordination enabled."""
+        checker = getattr(self.service, "consistency_status", None)
+        if callable(checker):
+            try:
+                return bool(checker().get("enabled"))
+            except Exception:  # noqa: BLE001
+                logger.warning("Could not inspect mutation consistency status", exc_info=True)
+                return False
+        return callable(getattr(self.service, "reconcile_pending_mutations", None))
 
     async def stop(self) -> None:
         """Stop all background tasks."""
@@ -201,6 +228,28 @@ class BackgroundTaskManager:
             return {"status": "skipped", "reason": "per-user_execution_required"}
         if job_type == "prospective_evaluation":
             return await self._run_prospective_evaluation()
+        if job_type == "reconcile_mutations":
+            reconcile_fn = getattr(self.service, "reconcile_pending_mutations", None)
+            if not callable(reconcile_fn):
+                raise ValueError("Mutation reconciliation is not available on this service")
+            limit = max(1, min(int(payload.get("limit", 100)), 1000))
+            result = await reconcile_fn(limit=limit)
+            if payload.get("purge_orphans"):
+                orphan_fn = getattr(self.service, "reconcile_orphan_memories", None)
+                if callable(orphan_fn):
+                    result["orphans"] = orphan_fn(
+                        user_id=payload.get("user_id"),
+                        limit=max(1, min(int(payload.get("orphan_limit", 10000)), 100000)),
+                    )
+            return result
+        if job_type == "retention_policies":
+            apply_fn = getattr(self.service, "apply_retention_policies", None)
+            if not callable(apply_fn):
+                raise ValueError("Retention policy execution is not available on this service")
+            return await apply_fn(
+                user_id=payload.get("user_id"),
+                dry_run=bool(payload.get("dry_run", False)),
+            )
         raise ValueError(f"Unknown durable job type: {job_type}")
 
     def _lease_kwargs(self, job: Any) -> dict[str, Any]:
@@ -575,6 +624,8 @@ class BackgroundTaskManager:
                 "lease_seconds": self.lease_seconds,
                 "heartbeat_interval_seconds": self.heartbeat_interval_seconds,
                 "max_concurrent_jobs": self.max_concurrent_jobs,
+                "reconciliation_interval_seconds": self.reconciliation_interval_seconds,
+                "retention_policy_interval_seconds": self.retention_policy_interval_seconds,
                 "active_jobs": len(self._active_jobs),
             },
         }
