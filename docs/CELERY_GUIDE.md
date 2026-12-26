@@ -236,7 +236,7 @@ EXPIRATION_INTERVAL_HOURS=1              # Memory expiration check interval
 # Monitoring
 FLOWER_PORT=5555
 FLOWER_USER=admin
-FLOWER_PASSWORD=admin
+FLOWER_PASSWORD=<strong-password>
 ```
 
 ### Optimal Configuration Presets
@@ -602,7 +602,7 @@ curl -X POST http://localhost:5555/api/task/revoke/{task_id}
 ```bash
 FLOWER_PORT=5555
 FLOWER_USER=admin
-FLOWER_PASSWORD=admin
+FLOWER_PASSWORD=<strong-password>
 FLOWER_URL_PREFIX=/flower
 ```
 

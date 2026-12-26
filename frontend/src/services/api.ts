@@ -30,6 +30,7 @@ import type {
   BackgroundJob,
   BackgroundJobsResponse,
   ConsistencyStatus,
+  ObservabilityOverview,
 } from '../types';
 
 // Retry configuration
@@ -882,6 +883,13 @@ class APIClient {
     const response = await this.v1Client.post<BackgroundJob>(
       `/v1/background/jobs/${encodeURIComponent(jobId)}/requeue`
     );
+    return response.data;
+  }
+
+  async getObservabilityOverview(userId: string): Promise<ObservabilityOverview> {
+    const response = await this.client.get<ObservabilityOverview>('/observability/overview', {
+      params: { user_id: userId },
+    });
     return response.data;
   }
 

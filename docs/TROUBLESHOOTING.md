@@ -1012,7 +1012,7 @@ A: Yes! Apache 2.0 license allows commercial use.
 
 **Q: What's the difference between local and remote mode?**
 A:
-- **Local mode**: Direct connection to Qdrant/Redis (5-15ms latency)
+- **Local mode**: Direct connection to Qdrant/Redis (avoids HTTP/network round trips; measure latency on your workload)
 - **Remote mode**: HTTP API connection (20-50ms latency)
 
 Use local for single applications, remote for microservices.
@@ -1063,7 +1063,7 @@ A:
 ---
 
 **Q: Can I use HippocampAI without Redis?**
-A: Yes, but performance will be significantly slower (50-100x for repeated queries).
+A: Yes; repeated queries may incur more work without identical caching. Measure the impact on your workload rather than relying on a fixed multiplier.
 
 ---
 

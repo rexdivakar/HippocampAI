@@ -1,10 +1,12 @@
 """Memory importer for restore and migration."""
 
 import gzip
+import inspect
 import json
 import logging
 import time
-from typing import TYPE_CHECKING, Iterator, Optional
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Iterator, Optional
 from uuid import uuid4
 
 from hippocampai.portability.formats import (
@@ -13,6 +15,7 @@ from hippocampai.portability.formats import (
     ImportStats,
     MemoryRecord,
 )
+from hippocampai.utils.time import parse_iso_datetime
 
 if TYPE_CHECKING:
     from hippocampai.client import MemoryClient
@@ -97,9 +100,11 @@ class MemoryImporter:
             records = list(self._read_records(file_path, options))
             stats.total_records = len(records)
 
-            # Process in batches
+            # Process in batches. Each rollback entry records the action, the
+            # affected memory id, its owner, and the pre-import snapshot (for
+            # replace/merge) so rollback can restore rather than drop records.
             batch = []
-            created_for_rollback: list[tuple[str, str, str]] = []
+            created_for_rollback: list[tuple[str, str, str, Optional[dict[str, Any]]]] = []
             try:
                 for record in records:
                     # Remap user if specified
@@ -127,15 +132,22 @@ class MemoryImporter:
                     self._import_batch(batch, options, stats, created_for_rollback)
             except Exception:
                 if options.rollback_on_error:
-                    for created_id, owner, action in reversed(created_for_rollback):
+                    for action, memory_id, owner, snapshot in reversed(created_for_rollback):
                         try:
-                            self.client.delete_memory(created_id, user_id=owner)
+                            if action == "imported":
+                                deleted = self.client.delete_memory(memory_id, user_id=owner)
+                                if deleted is False:
+                                    raise RuntimeError("delete_memory returned False")
+                            else:
+                                self._restore_snapshot(snapshot, owner)
                             if action == "imported":
                                 stats.imported_memories = max(0, stats.imported_memories - 1)
                             elif action == "replaced":
                                 stats.replaced_memories = max(0, stats.replaced_memories - 1)
+                            elif action == "merged":
+                                stats.merged_memories = max(0, stats.merged_memories - 1)
                         except Exception as rollback_exc:  # noqa: BLE001
-                            stats.errors.append(f"Rollback failed for {created_id}: {rollback_exc}")
+                            stats.errors.append(f"Rollback failed for {memory_id}: {rollback_exc}")
                     stats.errors.append(
                         f"Rolled back {len(created_for_rollback)} records after failure (best effort)"
                     )
@@ -256,39 +268,170 @@ class MemoryImporter:
         records: list[MemoryRecord],
         options: ImportOptions,
         stats: ImportStats,
-        created_for_rollback: Optional[list[tuple[str, str, str]]] = None,
+        created_for_rollback: Optional[list[tuple[str, str, str, Optional[dict[str, Any]]]]] = None,
     ) -> None:
         """Import a batch of records."""
         for record in records:
             try:
-                result, created_id = self._import_record(record, options, stats)
+                result, created_id, snapshot = self._import_record(record, options, stats)
                 if result == "imported":
                     stats.imported_memories += 1
                     if created_id and created_for_rollback is not None:
-                        created_for_rollback.append((created_id, record.user_id, result))
+                        created_for_rollback.append((result, created_id, record.user_id, None))
                 elif result == "skipped":
                     stats.skipped_memories += 1
                 elif result == "merged":
                     stats.merged_memories += 1
+                    if created_id and created_for_rollback is not None:
+                        created_for_rollback.append((result, created_id, record.user_id, snapshot))
                 elif result == "replaced":
                     stats.replaced_memories += 1
                     if created_id and created_for_rollback is not None:
-                        created_for_rollback.append((created_id, record.user_id, result))
+                        created_for_rollback.append((result, created_id, record.user_id, snapshot))
             except Exception as e:
                 stats.failed_memories += 1
                 stats.errors.append(f"Failed to import {record.id}: {e}")
                 if options.rollback_on_error:
                     raise
 
+    @staticmethod
+    def _snapshot_memory(existing: Any) -> Optional[dict[str, Any]]:
+        """Capture a JSON-safe snapshot of an existing record for rollback."""
+        if existing is None:
+            return None
+        if hasattr(existing, "model_dump"):
+            data = existing.model_dump(mode="json")
+            return data if isinstance(data, dict) else None
+        if isinstance(existing, dict):
+            return dict(existing)
+        if hasattr(existing, "__dict__"):
+            return dict(existing.__dict__)
+        return None
+
+    @staticmethod
+    def _call_with_supported_kwargs(fn: Any, kwargs: dict[str, Any]) -> Any:
+        """Call ``fn`` keeping only keyword arguments its signature accepts."""
+        try:
+            signature = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return fn(**kwargs)
+        parameters = signature.parameters
+        if any(
+            parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
+        ):
+            return fn(**kwargs)
+        filtered = {key: value for key, value in kwargs.items() if key in parameters}
+        return fn(**filtered)
+
+    def _remember_target(self) -> Any:
+        """Prefer the private field-preserving path on MemoryClient."""
+        target = getattr(self.client, "_remember_record", None)
+        return target if callable(target) else self.client.remember
+
+    def _update_target(self) -> Any:
+        """Prefer the private metadata-replacing update path on MemoryClient."""
+        target = getattr(self.client, "_update_memory_record", None)
+        return target if callable(target) else self.client.update_memory
+
+    @staticmethod
+    def _parse_record_datetime(value: Any) -> Optional[datetime]:
+        if isinstance(value, datetime):
+            return value
+        if not value:
+            return None
+        try:
+            return parse_iso_datetime(str(value))
+        except (TypeError, ValueError):
+            return None
+
+    def _optional_remember_kwargs(
+        self,
+        record: MemoryRecord,
+        options: ImportOptions,
+    ) -> dict[str, Any]:
+        """Fields the target client supports for faithful record restoration."""
+        optional: dict[str, Any] = {
+            "metadata": dict(record.metadata or {}),
+            "confidence": record.confidence,
+        }
+        if options.preserve_timestamps:
+            created_at = self._parse_record_datetime(record.created_at)
+            updated_at = self._parse_record_datetime(record.updated_at)
+            if created_at is not None:
+                optional["created_at"] = created_at
+            if updated_at is not None:
+                optional["updated_at"] = updated_at
+        if options.preserve_ids:
+            optional["memory_id"] = record.id
+        return {key: value for key, value in optional.items() if value is not None}
+
+    def _restore_snapshot(self, snapshot: Optional[dict[str, Any]], owner: str) -> None:
+        """Restore a pre-import memory snapshot after a failed import batch."""
+        if not snapshot:
+            raise RuntimeError("Missing pre-import snapshot for rollback")
+        memory_id = str(snapshot.get("id") or "")
+        if not memory_id:
+            raise RuntimeError("Snapshot is missing memory id")
+        snapshot_owner = str(snapshot.get("user_id") or owner)
+        existing: Any = None
+        try:
+            existing = self.client.get_memory(memory_id)
+        except Exception:  # noqa: BLE001 - missing/deleted record falls through to re-create
+            existing = None
+        if existing is not None:
+            updated = self._call_with_supported_kwargs(
+                self._update_target(),
+                {
+                    "memory_id": memory_id,
+                    "text": snapshot.get("text"),
+                    "importance": snapshot.get("importance"),
+                    "tags": list(snapshot.get("tags") or []),
+                    "metadata": dict(snapshot.get("metadata") or {}),
+                    "confidence": snapshot.get("confidence"),
+                    "raise_on_error": True,
+                    "replace_metadata": True,
+                },
+            )
+            if updated is None:
+                raise RuntimeError(f"Could not restore memory {memory_id}")
+            return
+
+        content = str(snapshot.get("text") or "")
+        if not content:
+            raise RuntimeError(f"Snapshot for {memory_id} has no text")
+        remember_kwargs: dict[str, Any] = {
+            "text": content,
+            "user_id": snapshot_owner,
+            "session_id": snapshot.get("session_id"),
+            "type": str(snapshot.get("type") or "fact"),
+            "importance": snapshot.get("importance"),
+            "tags": list(snapshot.get("tags") or []),
+        }
+        optional: dict[str, Any] = {
+            "metadata": dict(snapshot.get("metadata") or {}),
+            "confidence": snapshot.get("confidence"),
+            "memory_id": memory_id,
+        }
+        created_at = self._parse_record_datetime(snapshot.get("created_at"))
+        updated_at = self._parse_record_datetime(snapshot.get("updated_at"))
+        if created_at is not None:
+            optional["created_at"] = created_at
+        if updated_at is not None:
+            optional["updated_at"] = updated_at
+        for key, value in optional.items():
+            if value is not None:
+                remember_kwargs[key] = value
+        self._call_with_supported_kwargs(self._remember_target(), remember_kwargs)
+
     def _import_record(
         self,
         record: MemoryRecord,
         options: ImportOptions,
         stats: ImportStats,
-    ) -> tuple[str, Optional[str]]:
-        """Import a single record and return (action, created_memory_id)."""
+    ) -> tuple[str, Optional[str], Optional[dict[str, Any]]]:
+        """Import a single record and return (action, memory_id, rollback_snapshot)."""
         if options.dry_run:
-            return "imported", None
+            return "imported", None, None
 
         # Check for existing memory with same ID
         existing = None
@@ -300,36 +443,72 @@ class MemoryImporter:
                 existing = None
 
         if existing:
+            snapshot = self._snapshot_memory(existing)
             if options.merge_strategy == "skip":
-                return "skipped", None
-            elif options.merge_strategy == "replace":
-                self.client.delete_memory(record.id, record.user_id)
-            elif options.merge_strategy == "merge":
-                # Merge metadata and update
-                merged_metadata = {**existing.metadata, **record.metadata}
-                self.client.update_memory(
-                    memory_id=record.id,
-                    text=record.text,
-                    importance=max(existing.importance, record.importance),
-                    tags=list(set(existing.tags + record.tags)),
-                    metadata=merged_metadata,
+                return "skipped", None, None
+            if options.merge_strategy == "replace":
+                updated = self._call_with_supported_kwargs(
+                    self._update_target(),
+                    {
+                        "memory_id": record.id,
+                        "text": record.text,
+                        "importance": record.importance,
+                        "tags": list(record.tags),
+                        "metadata": dict(record.metadata or {}),
+                        "confidence": record.confidence,
+                        "raise_on_error": True,
+                        "replace_metadata": True,
+                    },
                 )
-                return "merged", record.id
+                if updated is None:
+                    raise RuntimeError(f"Could not replace existing memory {record.id}")
+                return "replaced", record.id, snapshot
+            if options.merge_strategy != "merge":
+                raise ValueError(f"Unknown merge_strategy: {options.merge_strategy!r}")
+            # Merge metadata and update in place while preserving the original id.
+            old_metadata = getattr(existing, "metadata", None)
+            old_importance = getattr(existing, "importance", record.importance)
+            old_tags = getattr(existing, "tags", None)
+            if not isinstance(old_metadata, dict):
+                old_metadata = snapshot.get("metadata", {}) if snapshot else {}
+            if not isinstance(old_importance, (int, float)):
+                old_importance = record.importance
+            if not isinstance(old_tags, list):
+                old_tags = snapshot.get("tags", []) if snapshot else []
+            merged_metadata = {**old_metadata, **record.metadata}
+            updated = self._call_with_supported_kwargs(
+                self._update_target(),
+                {
+                    "memory_id": record.id,
+                    "text": record.text,
+                    "importance": max(float(old_importance), record.importance),
+                    "tags": list(set([str(tag) for tag in old_tags] + list(record.tags))),
+                    "metadata": merged_metadata,
+                    "confidence": record.confidence,
+                    "raise_on_error": True,
+                    "replace_metadata": True,
+                },
+            )
+            if updated is None:
+                raise RuntimeError(f"Could not merge existing memory {record.id}")
+            return "merged", record.id, snapshot
 
         # Check for duplicates by content
         if options.skip_duplicates:
             results = self.client.recall(record.text, user_id=record.user_id, k=1)
             if results and results[0].score > 0.95:
-                return "skipped", None
+                return "skipped", None, None
 
-        # Import the memory
-        created = self.client.remember(
-            text=record.text,
-            user_id=record.user_id,
-            session_id=record.session_id,
-            type=record.type,
-            importance=record.importance,
-            tags=record.tags,
-        )
+        # Import the memory, preserving supported fields when the client allows.
+        remember_kwargs: dict[str, Any] = {
+            "text": record.text,
+            "user_id": record.user_id,
+            "session_id": record.session_id,
+            "type": record.type,
+            "importance": record.importance,
+            "tags": list(record.tags),
+        }
+        remember_kwargs.update(self._optional_remember_kwargs(record, options))
+        created = self._call_with_supported_kwargs(self._remember_target(), remember_kwargs)
         created_id = str(getattr(created, "id", record.id))
-        return ("imported" if not existing else "replaced"), created_id
+        return "imported", created_id, None

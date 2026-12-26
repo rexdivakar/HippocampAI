@@ -94,10 +94,10 @@ done
 echo -e "\n${YELLOW}Checking default admin user...${NC}"
 ADMIN_COUNT=$(PGPASSWORD="$POSTGRES_PASSWORD" psql -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" -d "$POSTGRES_DB" -t -c "SELECT COUNT(*) FROM users WHERE email = 'admin@hippocampai.com' AND is_admin = true;" 2>/dev/null | xargs)
 
-if [ "$ADMIN_COUNT" -eq 1 ]; then
-    echo -e "  ${GREEN}✓${NC} Admin user exists (admin@hippocampai.com)"
+if [ "$ADMIN_COUNT" -ge 1 ]; then
+    echo -e "  ${GREEN}✓${NC} Admin user exists"
 else
-    echo -e "  ${RED}✗${NC} Admin user not found"
+    echo -e "  ${YELLOW}!${NC} No admin user seeded; run scripts/init_admin.py with ADMIN_PASSWORD"
 fi
 
 # Count records

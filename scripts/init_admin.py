@@ -53,6 +53,10 @@ async def main() -> None:
     from hippocampai.auth.db import create_db_pool
 
     db_type = os.environ.get("DB_TYPE", "sqlite").strip().lower()
+    pg_password = os.environ.get("POSTGRES_PASSWORD")
+    if db_type == "postgres" and not pg_password:
+        print("ERROR: POSTGRES_PASSWORD is required when DB_TYPE=postgres.")
+        sys.exit(1)
     hashed: str = bcrypt.hashpw(password.encode(), bcrypt.gensalt(12)).decode()
 
     try:
@@ -62,7 +66,7 @@ async def main() -> None:
             pg_port=int(os.environ.get("POSTGRES_PORT", "5432")),
             pg_database=os.environ.get("POSTGRES_DB", "hippocampai"),
             pg_user=os.environ.get("POSTGRES_USER", "hippocampai"),
-            pg_password=os.environ["POSTGRES_PASSWORD"],
+            pg_password=pg_password,
             sqlite_path=os.environ.get("SQLITE_PATH", "data/hippocampai_auth.db"),
         )
     except Exception as exc:

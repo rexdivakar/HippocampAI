@@ -10,6 +10,11 @@ Examples:
     # LongMemEval, retrieval metrics only, first 50 samples:
     python -m bench.eval.run_eval --dataset longmemeval --path ./lme_s.json \\
         --no-qa --max-samples 50
+
+    # MemoryAgentBench local export (JSON/JSONL/Parquet), one sub-dataset:
+    python -m bench.eval.run_eval --dataset memoryagentbench \\
+        --path ./mab_conflict_resolution.jsonl \\
+        --source factconsolidation_sh_6k --max-samples 1
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from bench.eval.datasets import load_dataset
+from bench.eval.engines import ENGINES
 from bench.eval.harness import EvalConfig, EvalHarness
 from bench.eval.judge import build_default_judge
 
@@ -31,6 +37,14 @@ def _build_client() -> Any:
 
     # The answer/grade provider is separate; never send every ingested turn to it.
     return MemoryClient(config=Config(), llm_provider="none", allow_cloud=False)
+
+
+def _build_engine(name: str) -> Any:
+    if name == "hippocampai":
+        return _build_client()
+    from bench.eval.engines import build_engine
+
+    return build_engine(name)
 
 
 def _build_judge() -> Optional[Any]:
@@ -49,9 +63,28 @@ def _build_judge() -> Optional[Any]:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="HippocampAI retrieval-quality evaluation")
     parser.add_argument(
-        "--dataset", default="synthetic", choices=["synthetic", "locomo", "longmemeval"]
+        "--dataset",
+        default="synthetic",
+        choices=["synthetic", "locomo", "longmemeval", "memoryagentbench"],
+    )
+    parser.add_argument(
+        "--engine",
+        default="hippocampai",
+        choices=sorted(ENGINES),
+        help="Engine adapter from bench.eval.engines (default: hippocampai)",
     )
     parser.add_argument("--path", default=None, help="Path to the benchmark JSON file")
+    parser.add_argument(
+        "--source",
+        default=None,
+        help="Optional MemoryAgentBench sub-dataset/source filter",
+    )
+    parser.add_argument(
+        "--chunk-chars",
+        type=int,
+        default=1200,
+        help="MemoryAgentBench context chunk size in characters (default: 1200)",
+    )
     parser.add_argument("--k", type=int, default=10, help="Top-k for retrieval")
     parser.add_argument("--max-samples", type=int, default=None)
     parser.add_argument("--max-questions-per-sample", type=int, default=None)
@@ -72,8 +105,15 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.k <= 0:
         parser.error("--k must be positive")
-    dataset = load_dataset(args.dataset, args.path)
-    client = _build_client()
+    if args.chunk_chars <= 0:
+        parser.error("--chunk-chars must be positive")
+    dataset = load_dataset(
+        args.dataset,
+        args.path,
+        source=args.source,
+        chunk_chars=args.chunk_chars,
+    )
+    client = _build_engine(args.engine)
     judge = None if args.no_qa else _build_judge()
     if not args.no_qa and judge is None:
         print(

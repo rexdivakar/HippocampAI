@@ -8,7 +8,7 @@ import time
 import weakref
 from contextlib import AsyncExitStack
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional, cast
+from typing import Any, Callable, Optional, cast
 
 import numpy as np
 
@@ -296,8 +296,21 @@ class MemoryManagementService:
             state_store=lifecycle_store,
         )
 
+        # Optional callbacks let the API process clean derived state owned by
+        # separate MemoryClient instances (graph/session/prospective/version).
+        self._artifact_cleanup_callbacks: list[
+            Callable[[str, Optional[Memory], Optional[str]], None]
+        ] = []
+
         # Query cache TTL (60 seconds)
         self.query_cache_ttl = 60
+
+    def register_artifact_cleanup(
+        self, callback: Callable[[str, Optional[Memory], Optional[str]], None]
+    ) -> None:
+        """Register a best-effort cleanup hook invoked after a memory delete."""
+        if callback not in self._artifact_cleanup_callbacks:
+            self._artifact_cleanup_callbacks.append(callback)
 
     def _generate_query_cache_key(
         self,
@@ -1073,6 +1086,16 @@ class MemoryManagementService:
                 logger.warning(
                     "Provenance cleanup failed for memory %s: %s", memory_id, provenance_err
                 )
+
+            for callback in list(self._artifact_cleanup_callbacks):
+                try:
+                    callback(memory_id, memory, memory.user_id)
+                except Exception as cleanup_err:  # noqa: BLE001
+                    logger.warning(
+                        "Registered artifact cleanup failed for memory %s: %s",
+                        memory_id,
+                        cleanup_err,
+                    )
 
             logger.info(f"Deleted memory {memory_id}")
             return True

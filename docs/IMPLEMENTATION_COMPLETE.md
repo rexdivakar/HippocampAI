@@ -1,4 +1,8 @@
-# ✅ Implementation Complete: Unified Testing & Simplified API
+# Historical Implementation Note: Unified Testing & Simplified API
+
+> Historical snapshot from an earlier phase; test counts and completion claims
+> below are not current release gates. See [`ENGINEERING_PROGRESS.md`](ENGINEERING_PROGRESS.md)
+> and [`GAP_REGISTER.md`](GAP_REGISTER.md).
 
 ## Summary
 

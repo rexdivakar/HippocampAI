@@ -19,6 +19,7 @@ Run:
     python scripts/e2e_test.py
 """
 
+import os
 import sys
 import time
 import uuid
@@ -36,6 +37,9 @@ FRONTEND    = "http://localhost:81"
 ADMIN_UI    = "http://localhost:3001"
 REDIS_PORT  = 6379
 TIMEOUT     = 30
+FLOWER_USER = os.getenv("FLOWER_USER", "admin")
+FLOWER_PASSWORD = os.getenv("FLOWER_PASSWORD")
+FLOWER_AUTH = (FLOWER_USER, FLOWER_PASSWORD) if FLOWER_PASSWORD else None
 
 USER_ID = f"e2e_{uuid.uuid4().hex[:8]}"
 PASS = "✅ PASS"
@@ -871,23 +875,26 @@ if exp_id:
 # ════════════════════════════════════════════════════════════════════════════
 section("27. CELERY / FLOWER")
 
-try:
-    r = httpx.get(f"{FLOWER}/api/workers", timeout=10, auth=("admin", "changeme_in_production"))
-    if r.status_code == 200:
-        workers = r.json()
-        names = list(workers.keys())
-        check("Flower: workers registered",
-              len(names) > 0, f"{len(names)} worker(s): {names[:2]}")
-    else:
-        check("Flower /api/workers", False, f"HTTP {r.status_code}")
-except Exception as exc:
-    check("Flower /api/workers", False, str(exc))
+if FLOWER_AUTH is None:
+    check("Flower credentials", False, "set FLOWER_PASSWORD (and optionally FLOWER_USER)")
+else:
+    try:
+        r = httpx.get(f"{FLOWER}/api/workers", timeout=10, auth=FLOWER_AUTH)
+        if r.status_code == 200:
+            workers = r.json()
+            names = list(workers.keys())
+            check("Flower: workers registered",
+                  len(names) > 0, f"{len(names)} worker(s): {names[:2]}")
+        else:
+            check("Flower /api/workers", False, f"HTTP {r.status_code}")
+    except Exception as exc:
+        check("Flower /api/workers", False, str(exc))
 
-try:
-    r = httpx.get(f"{FLOWER}/api/tasks", timeout=10, auth=("admin", "changeme_in_production"))
-    check("Flower /api/tasks accessible", r.status_code == 200, f"HTTP {r.status_code}")
-except Exception as exc:
-    check("Flower /api/tasks", False, str(exc))
+    try:
+        r = httpx.get(f"{FLOWER}/api/tasks", timeout=10, auth=FLOWER_AUTH)
+        check("Flower /api/tasks accessible", r.status_code == 200, f"HTTP {r.status_code}")
+    except Exception as exc:
+        check("Flower /api/tasks", False, str(exc))
 
 
 # ════════════════════════════════════════════════════════════════════════════

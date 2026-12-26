@@ -2,6 +2,31 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-26 — Phase 24 evaluation, portability rollback, observability and script hygiene
+
+### Added
+- MemoryAgentBench dataset loader (JSON/JSONL/Parquet/HuggingFace rows wrapper)
+  with source filtering, deterministic context chunking, answer flattening and
+  category/ID mapping; `--engine` selection with a LangGraph engine adapter.
+- Non-admin tenant-scoped `GET /api/observability/overview` with runtime,
+  provider/circuit, consistency and tenant memory/storage/growth metrics (no
+  secrets or internal DB paths); live frontend Observability dashboard with
+  loading/error/partial states and Vitest/axe tests.
+- `MemoryManagementService.register_artifact_cleanup` callbacks wired in
+  `async_app` to the lazily shared MemoryClient so API-service deletes clean
+  graph/session/prospective/version/bi-temporal/multi-agent artifacts.
+
+### Fixed
+- Portable imports preserve IDs/metadata/confidence/timestamps when supported,
+  replace/merge in place without ID loss, and restore pre-import snapshots on
+  rollback (exact metadata replacement flag); real MemoryClient+Qdrant E2E
+  roundtrip/rollback tests.
+- `scripts/init_admin.py` no longer fails in SQLite mode when
+  `POSTGRES_PASSWORD` is unset; removed stale `admin123`/hardcoded Flower
+  password guidance from helper scripts and docs.
+- Sanitized stale production-ready/100%/85.7% claims across primary docs with
+  historical/superseded banners pointing to the gap register.
+
 ## 2026-12-26 — Phase 23 PostgreSQL stores, backups, migration and retention
 
 ### Added

@@ -1,6 +1,6 @@
 # HippocampAI - Complete Getting Started Guide 🚀
 
-Welcome to HippocampAI - the **production-ready memory management system** that achieved **85.7% SaaS integration success rate** across all major AI providers! This guide will take you from zero to production deployment in under 30 minutes.
+Welcome to HippocampAI! This guide covers local usage, self-hosted API deployment, and examples. Verified capabilities and remaining gaps are tracked in [`GAP_REGISTER.md`](GAP_REGISTER.md) and [`ENGINEERING_PROGRESS.md`](ENGINEERING_PROGRESS.md); older readiness or provider-parity figures are historical snapshots.
 
 ## 📋 What You'll Learn
 
@@ -12,11 +12,11 @@ Welcome to HippocampAI - the **production-ready memory management system** that 
 
 ---
 
-## 🏗️ Container Deployment (Production Ready)
+## 🏗️ Container Deployment (Self-Hosted Setup)
 
 ### Option 1: Quick Docker Compose (Recommended)
 
-The fastest way to get a production-ready HippocampAI deployment:
+The fastest way to start a self-hosted HippocampAI deployment:
 
 ```bash
 # 1. Clone the repository
@@ -584,17 +584,21 @@ print(f"Average response time: {system_stats['avg_response_time']}ms")
 
 ### Quick Comparison Table
 
-| Feature | HippocampAI | Mem0 | Winner |
-|---------|-------------|------|--------|
-| **Deployment** | Docker Compose, Self-hosted, SaaS | Cloud-only, Managed | 🏆 HippocampAI |
-| **AI Providers** | Groq, OpenAI, Anthropic, Ollama | OpenAI only | 🏆 HippocampAI |
-| **Success Rate** | 85.7% verified | Unknown | 🏆 HippocampAI |
-| **Privacy** | Full local control | Cloud-dependent | 🏆 HippocampAI |
-| **Pricing** | Free + Your API costs | Subscription + Usage | 🏆 HippocampAI |
-| **Customization** | Full source access | Limited | 🏆 HippocampAI |
-| **Multi-Agent** | Built-in support | Limited | 🏆 HippocampAI |
-| **Real-time** | WebSockets, Celery | Basic | 🏆 HippocampAI |
-| **Analytics** | Built-in monitoring | Basic | 🏆 HippocampAI |
+> Historical marketing comparison, not a current benchmark or feature-parity
+> audit. Verify interfaces, capabilities and measured performance against pinned
+> releases before relying on any row. Current benchmark evidence lives in
+> [`benchmarks.md`](benchmarks.md) and [`EVALUATION.md`](EVALUATION.md).
+
+| Feature | HippocampAI | Mem0 | Notes |
+|---------|-------------|------|-------|
+| **Deployment** | Standalone SQLite or self-hosted API stack | Hosted/OSS options vary by release | Verify your target version |
+| **AI Providers** | OpenAI, Anthropic, Groq, Ollama | Varies by release | See [`PROVIDERS.md`](PROVIDERS.md) |
+| **Benchmark parity** | See pinned comparison artifacts | See pinned comparison artifacts | No unverified 85.7% claim |
+| **Privacy** | Local/self-hosted mode supported | Depends on deployment | Verify configuration |
+| **Customization** | Open source | Open source | Compare licenses |
+| **Multi-Agent** | Agent coalition module | Not compared here | Measure for your workload |
+| **Real-time** | WebSockets, background tasks | Basic | Verify for your release |
+| **Analytics** | Prometheus/telemetry modules | Varies | Verify deployment dashboards |
 
 ### Detailed Feature Comparison
 
@@ -603,7 +607,7 @@ print(f"Average response time: {system_stats['avg_response_time']}ms")
 **HippocampAI:**
 
 ```bash
-# Production ready in 30 seconds
+# Quick start in 30 seconds
 docker-compose up -d
 # Full stack: API + DB + Cache + Monitoring + Web UI
 ```
@@ -886,7 +890,7 @@ client.anonymize_user_data(user_id="alice", confirm=True)
 | Memory Storage | 25ms | 150ms | **6x faster** |
 | Simple Recall | 35ms | 200ms | **5.7x faster** |
 | Complex Search | 85ms | 500ms | **5.9x faster** |
-| Batch Operations | 200ms | 2000ms | **10x faster** |
+| Batch Operations | Verify on target workload | Verify on target workload | See benchmarks/methodology |
 
 ### Scalability Testing
 
@@ -1044,13 +1048,13 @@ def robust_memory_operations(client, user_id):
 
 ### The Bottom Line
 
-HippocampAI isn't just another memory solution - it's a **production-ready platform** that gives you:
+HippocampAI is a self-hostable memory engine with SDK, API, and optional background-processing modules. Its design goals are:
 
-1. **Complete Control**: Deploy anywhere, use any AI provider, modify anything
-2. **Superior Performance**: 5-10x faster than alternatives, 85.7% SaaS success rate
-3. **Cost Effectiveness**: 73% cost savings compared to cloud solutions
-4. **Advanced Intelligence**: Features that don't exist elsewhere
-5. **Future-Proof**: Open source, extensible, no vendor lock-in
+1. **Deployment flexibility**: standalone SQLite mode or a self-hosted API stack
+2. **Provider flexibility**: configurations for OpenAI, Anthropic, Groq and local Ollama adapters
+3. **Inspectability**: open source, local data ownership and configurable telemetry
+4. **Lifecycle tooling**: retrieval, feedback, truth maintenance, retention and provenance features
+5. **Honest verification**: measure workloads against pinned revisions rather than relying on old comparisons
 
 ### Quick Start Recommendation
 

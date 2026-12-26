@@ -1,10 +1,12 @@
 # HippocampAI Project Overview
 
+> **Historical snapshot:** figures and claims below refer to an earlier
+> release line and have not been re-validated. See [`GAP_REGISTER.md`](GAP_REGISTER.md)
+> and [`ENGINEERING_PROGRESS.md`](ENGINEERING_PROGRESS.md) for current verified status.
+
 ## What is HippocampAI?
 
-HippocampAI is a **production-ready memory management system** that provides intelligent, persistent memory for AI applications. Think of it as a "digital hippocampus" that remembers, organizes, and intelligently retrieves information across user sessions.
-
-**Latest Achievement (V0.2.5)**: Enterprise-ready memory engine with 85.7% SaaS integration success rate across all major AI providers, production-ready infrastructure, and comprehensive advanced intelligence features.
+HippocampAI is a persistent memory management system for AI applications. It provides storage and intelligent retrieval of user preferences, facts, and context across sessions.
 
 ---
 
@@ -102,7 +104,7 @@ client = MemoryClient()  # Auto-connects to local Qdrant
 ```
 
 **Use Case**: Development, testing, small applications
-**Latency**: 5-15ms
+**Latency**: Deployment-dependent (measure on your workload)
 **Setup Time**: 5 minutes
 
 ### 2. **Production Docker Compose**
@@ -145,7 +147,7 @@ client = MemoryClient(
 ```
 
 **Use Case**: Enterprise applications, managed AI services
-**Success Rate**: 85.7% across all providers
+**Provider parity**: tracked by release and environment; see PROVIDERS.md and GAP_REGISTER.md.
 **Providers**: Groq, OpenAI, Anthropic, Ollama
 
 ---
@@ -250,7 +252,7 @@ insights = client.get_cross_session_insights(user_id="alice")
 - **Memory Operations**: 1000+ ops/second
 - **Search Latency**: < 50ms for hybrid retrieval
 - **Storage Efficiency**: Automatic deduplication saves ~30% space
-- **Uptime**: 99.9% with Docker Compose deployment
+- **Uptime**: No unverified SLA claim; depends on deployment, backups and monitoring
 - **Error Handling**: Comprehensive retry logic and fallback mechanisms
 
 ---
@@ -465,13 +467,14 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for detailed guidelines.
 
 ## 🎉 Success Story
 
-**Version 0.2.5 Achievement**: Starting from a basic memory system, HippocampAI has evolved into a comprehensive enterprise memory engine with:
+**Historical Version 0.2.5 snapshot**: this page may summarize early features, but current verified evidence is maintained in [`ENGINEERING_PROGRESS.md`](ENGINEERING_PROGRESS.md) and [`GAP_REGISTER.md`](GAP_REGISTER.md). Highlights still present in the current architecture include:
 
-- ✅ **85.7% SaaS integration success rate** across all major providers
-- ✅ **Universal API compatibility** - same code works with any provider
-- ✅ **Enterprise-grade deployment** with Docker Compose and monitoring
-- ✅ **Comprehensive intelligence features** - fact extraction, clustering, insights
-- ✅ **Production reliability** - error handling, retry logic, persistence
-- ✅ **Developer-friendly** - 15+ examples, 27+ documentation files
+- Modular provider adapters with explicit fallback/resilience configuration
+- SDK plus self-hosted REST/Socket.IO API surfaces
+- Docker Compose deployment templates with health checks and migration wiring
+- Memory lifecycle features: fact extraction, clustering, insights, provenance and forgetting
+- Error handling, persistence and monitoring instrumentation with documented limitations
+- Developer examples and documentation — validate any claim against your pinned release
 
-HippocampAI demonstrates how open-source projects can achieve enterprise-grade reliability while maintaining simplicity and flexibility.
+Remaining validation gaps (Docker runtime, live provider parity, licensed benchmark
+runs and coverage targets) are tracked explicitly in the gap register.

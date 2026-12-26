@@ -2,7 +2,7 @@
 
 ## Overview
 
-HippocampAI is a **production-ready autonomous memory engine** designed for LLM agents with enterprise-grade features:
+HippocampAI is a **persistent autonomous memory engine** designed for LLM agents with optional self-hosted platform services. For verified capabilities and remaining gaps, see [`GAP_REGISTER.md`](GAP_REGISTER.md) and [`ENGINEERING_PROGRESS.md`](ENGINEERING_PROGRESS.md).
 
 - **Type-Safe Architecture** - Comprehensive type safety with Pylance/MyPy support
 - **Hybrid Retrieval** - Combines semantic, BM25, and reranking for optimal recall
@@ -391,7 +391,7 @@ All Users
 Local Mode                 Remote Mode
 ├── mode="local"           ├── mode="remote"
 ├── Direct connection      ├── HTTP connection
-├── 5-15ms latency         ├── 20-50ms latency
+├── No HTTP/network hop    ├── HTTP/network overhead
 └── Python only            └── Python + any language via API
 ```
 
@@ -888,8 +888,8 @@ pip install hippocampai
 
 | Aspect | Mode 1 (Library) | Mode 2 (API) |
 |--------|------------------|--------------|
-| Latency | ~5-15ms | ~20-50ms (+ network) |
-| Throughput | ~100-200 ops/sec | ~50-100 ops/sec |
+| Latency | Deployment-dependent; avoids HTTP/network hop | Deployment-dependent; adds HTTP/network overhead |
+| Throughput | Measure on target hardware | Measure on target hardware |
 | Language Support | Python only | Any language |
 | Deployment | Single process | Separate server |
 | Scaling | Vertical only | Horizontal + Vertical |

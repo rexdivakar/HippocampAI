@@ -6,11 +6,13 @@
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Documentation](https://img.shields.io/badge/docs-comprehensive-brightgreen.svg)](docs/)
 
-**HippocampAI** is a production-ready, enterprise-grade memory engine that transforms how AI systems remember, reason, and learn from interactions. It provides persistent, intelligent memory capabilities that enable AI agents to maintain context across sessions, understand user preferences, detect behavioral patterns, and deliver truly personalized experiences.
+**HippocampAI** is a persistent memory engine for AI systems, agents, and applications. It provides storage, hybrid retrieval, lifecycle management, and optional self-hosted platform services so AI systems can maintain context across sessions.
+
+> **Validation status:** deployment readiness is tracked in [`docs/GAP_REGISTER.md`](docs/GAP_REGISTER.md) and [`docs/ENGINEERING_PROGRESS.md`](docs/ENGINEERING_PROGRESS.md). Docker runtime validation, licensed benchmark leaderboard runs, live provider parity, and formal coverage targets remain incomplete; do not treat older readiness reports as current proof.
 
 > **The name "HippocampAI"** draws inspiration from the hippocampus - the brain region responsible for memory formation and retrieval - reflecting our mission to give AI systems human-like memory capabilities.
 
-**Current Release:** v0.6.0 (2026-08-06) LLM usage tracing release: per-invocation and per-attempt telemetry, retry and fallback visibility, provider-neutral metadata, opt-in cost estimation, sanitized errors, usage reporting APIs, and corrected retry behavior across all supported LLM providers.
+**Current Release:** v0.6.1 (2026-12-26) — PostgreSQL metadata stores/migrations/retention, portable restore/rollback, MemoryAgentBench loader/LangGraph adapter, safe observability overview + live dashboard, and documentation status cleanup. See [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -182,7 +184,7 @@ Open-source, no-LLM **evidence retrieval** comparison against Mem0 OSS, LangGrap
 | Feature | Description | Learn More |
 |---------|-------------|------------|
 | **Intelligent Memory** | Hybrid search, importance scoring, semantic clustering | [Features Guide](docs/FEATURES.md) |
-| **High Performance** | 50-100x faster with Redis caching, 500-1000+ RPS | [Performance](docs/ARCHITECTURE.md#performance) |
+| **Performance Tooling** | Configurable caching, hybrid retrieval and reproducible benchmarks; measure your deployment | [Benchmarks](docs/benchmarks.md) |
 | **Advanced Search** | Vector + BM25 + reranking, temporal queries | [Search Guide](docs/FEATURES.md#hybrid-retrieval) |
 | **Analytics** | Pattern detection, habit tracking, behavioral insights | [Analytics](docs/FEATURES.md#cross-session-insights) |
 | **AI Integration** | Works with OpenAI, Anthropic, Groq, Ollama, local models | [Providers](docs/PROVIDERS.md) |
@@ -223,14 +225,14 @@ Open-source, no-LLM **evidence retrieval** comparison against Mem0 OSS, LangGrap
 - **Temporal Reasoning**: Native time-based queries and narratives
 
 ### vs. Other Memory Platforms
-- **5-100x Faster**: Redis caching, optimized retrieval
+- **Configurable Performance**: caching, hybrid retrieval and benchmark tooling (see measured benchmarks; no unverified speedup claim)
 - **Deployment Flexibility**: Local, self-hosted, or SaaS
 - **Full Control**: Complete source access and customization
 
 ### vs. Building In-House
 - **Ready in Minutes**: `pip install hippocampai`
 - **102+ Methods**: Complete API covering all use cases
-- **Production-Tested**: Battle-tested in real applications
+- **Tested in CI and Locally**: documented test matrix and gap register; validate fitness for your deployment
 
 [See detailed comparison →](docs/COMPETITIVE_ADVANTAGES.md)
 
@@ -552,14 +554,12 @@ npm run dev  # Development server on port 5173
 
 ## Performance
 
-| Metric | Performance |
-|--------|-------------|
-| **Query Speed** | 50-100x faster with caching |
-| **Throughput** | 500-1000+ requests/second |
-| **Latency** | 1-2ms (cached), 5-15ms (uncached) |
-| **Availability** | 99.9% uptime |
-
-[See benchmarks →](docs/ARCHITECTURE.md#performance-benchmarks)
+No unverified throughput, latency or availability SLA is claimed here.
+Pinned measurements and methodology are published from isolated CI runs and
+depend on hardware, embedding/reranker models, indexing, cache hit rate and
+dataset; see [Benchmarks](docs/benchmarks.md) and
+[Evaluation](docs/EVALUATION.md). Measure your own representative workload and
+check [GAP_REGISTER.md](docs/GAP_REGISTER.md) for open performance targets.
 
 ---
 
