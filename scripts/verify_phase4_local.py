@@ -185,11 +185,11 @@ def main() -> int:
         # Fresh migration through the CLI, then seed admin.
         rc, migrated = _run_cli(["--json", "migrate"])
         check(
-            rc == 0 and migrated["current"] == "0002" and migrated["initialized"],
+            rc == 0 and migrated["current"] == "0003" and migrated["initialized"],
             "CLI migrate initializes fresh SQLite metadata DB",
         )
         rc, status = _run_cli(["--json", "status"])
-        check(rc == 0 and status["applied"] == ["0001", "0002"], "CLI status reports baseline")
+        check(rc == 0 and status["applied"] == ["0001", "0002", "0003"], "CLI status reports baseline")
         admin_id, admin_key = _seed_admin()
         headers = {"Authorization": f"Bearer {admin_key}"}
 
@@ -330,7 +330,7 @@ def main() -> int:
             ["--sqlite-path", COPY_DB, "--json", "rollback", "--allow-destructive"]
         )
         check(
-            rc == 0 and rolled["rolled_back"] == ["0002", "0001"], "CLI destructive rollback works on copy"
+            rc == 0 and rolled["rolled_back"] == ["0003", "0002", "0001"], "CLI destructive rollback works on copy"
         )
         rc, status = _run_cli(["--sqlite-path", COPY_DB, "--json", "status"])
         check(rc == 0 and status["initialized"] is False, "rollback leaves uninitialized copy")

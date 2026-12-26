@@ -7,6 +7,7 @@ from hippocampai.consistency.errors import (
     TombstonedMemoryError,
     VersionConflictError,
 )
+from hippocampai.consistency.lifecycle_store import LifecycleStateStore
 from hippocampai.consistency.store import (
     MutationRecord,
     MutationStore,
@@ -18,6 +19,7 @@ from hippocampai.consistency.store import (
 __all__ = [
     "ConsistencyError",
     "IdempotencyConflictError",
+    "LifecycleStateStore",
     "MemoryMutationCoordinator",
     "MutationRecord",
     "MutationStore",
