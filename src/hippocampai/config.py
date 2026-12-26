@@ -53,6 +53,14 @@ class Config(BaseSettings):
         default="data/hippocampai_jobs.db", validation_alias="JOBS_SQLITE_PATH"
     )
     jobs_poll_seconds: float = Field(default=1.0, gt=0, validation_alias="JOBS_POLL_SECONDS")
+    jobs_worker_id: Optional[str] = Field(default=None, validation_alias="JOBS_WORKER_ID")
+    jobs_lease_seconds: float = Field(default=300.0, gt=0, validation_alias="JOBS_LEASE_SECONDS")
+    jobs_heartbeat_seconds: Optional[float] = Field(
+        default=None, gt=0, validation_alias="JOBS_HEARTBEAT_SECONDS"
+    )
+    jobs_max_concurrency: int = Field(
+        default=1, gt=0, le=100, validation_alias="JOBS_MAX_CONCURRENCY"
+    )
 
     # PostgreSQL (used when DB_TYPE=postgres)
     postgres_host: str = Field(default="localhost", validation_alias="POSTGRES_HOST")

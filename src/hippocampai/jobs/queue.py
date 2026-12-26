@@ -1,8 +1,8 @@
 """Durable SQLite-backed background job queue.
 
 Used by the standalone/local runtime so maintenance jobs survive restarts without
-Redis or Celery. This queue assumes a single local worker process; distributed
-deployments can continue to use Celery/RQ workers.
+Redis or Celery. Lease/fencing support allows multiple SQLite workers to claim
+jobs safely; distributed deployments can continue to use Celery/RQ workers.
 """
 
 from __future__ import annotations
@@ -504,6 +504,40 @@ class SQLiteJobQueue:
             )
             await self._conn.commit()
             return int(cursor.rowcount or 0)
+
+    async def release_lease(
+        self,
+        job_id: str,
+        *,
+        worker_id: Optional[str] = None,
+        fencing_token: Optional[int] = None,
+        now: Optional[datetime] = None,
+    ) -> Optional[JobRecord]:
+        """Release a running job's lease immediately for graceful worker shutdown."""
+        async with self._lock:
+            await self._ensure_connected()
+            row = await self._fetch_one("SELECT * FROM background_jobs WHERE id = ?", (job_id,))
+            if row is None or row["status"] != "running":
+                return None
+            if worker_id is not None and row["lease_owner"] not in (None, worker_id):
+                return None
+            if fencing_token is not None and int(row["fencing_token"] or 0) != int(fencing_token):
+                return None
+            now_iso = _iso(now or _utcnow())
+            await self._conn.execute(
+                """
+                UPDATE background_jobs
+                SET status = 'pending', run_at = ?, started_at = NULL,
+                    lease_owner = NULL, lease_expires_at = NULL,
+                    attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
+                    updated_at = ?
+                WHERE id = ? AND status = 'running' AND fencing_token = ?
+                """,
+                (now_iso, now_iso, job_id, int(row["fencing_token"] or 0)),
+            )
+            await self._conn.commit()
+            updated = await self._fetch_one("SELECT * FROM background_jobs WHERE id = ?", (job_id,))
+            return self._row_to_job(updated) if updated is not None else None
 
     async def move_to_dead_letter(
         self, job_id: str, reason: str = "manual", now: Optional[datetime] = None

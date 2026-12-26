@@ -1,6 +1,6 @@
 # Gap register against ChatGPT production-hardening review
 
-Baseline verified on `main` at `2a2f849` (Phase 1–9 merged through PR #75; Phase 10 PR [#76](https://github.com/rexdivakar/HippocampAI/pull/76) open).
+Baseline verified on `main` at `7fc1c71` (Phase 1–10 merged through PR #76; Phase 11 PR pending).
 Status values: **FIXED/VERIFIED** (implemented and locally tested), **PARTIAL**
 (existing/implemented path with material gaps), **OPEN** (not implemented or
 not validated). Evidence points to tests/docs/PRs; no claim is made for
@@ -22,7 +22,7 @@ unexecuted checks. Severity reflects production risk/scope impact.
 | ARCH-3 | High | `compose.core.yml` omitted DB/profile env, so API ignored PostgreSQL/Redis expectations | `compose.core.yml`, `docker-compose.yml` | **FIXED/VERIFIED** config/YAML checks: explicit distributed profile, PG/Redis env; docker-compose defaults aligned | Compose runtime up/core-compose CI still must validate on PR |
 | ARCH-4 | High | Packaging extras drift (`all` missed SaaS/MCP/heavy extras) and undeclared direct imports | `pyproject.toml`, `uv.lock` | **FIXED/VERIFIED**: numpy/networkx direct deps; `all` superset of saas + mcp/parquet/postgres/rq/croniter/duckdb/alembic/sqlalchemy; lightweight extras added; wheel/sdist built and metadata inspected | Framework extras (LangChain/LlamaIndex/CrewAI/AutoGen/PydanticAI) intentionally remain documented-install rather than locked extras; fresh install test of each extra not run |
 | ARCH-5 | Medium | CLI/package entrypoints pointed at legacy `api.app` | `pyproject.toml`, `cli/main.py` | **FIXED/VERIFIED**: `hippocampai-api` → async_app; `hippocampai-metadata` added; CLI `api` lazy-imports async_app | Legacy `api.app` still exists for compatibility; docs/scripts referencing it need cleanup |
-| ARCH-6 | High | Local cache is unbounded in memory; durable jobs lack multi-worker leases/dead-letter admin | `storage/local_store.py`, `jobs/queue.py`, `config.py`, `api/async_app.py` | **PARTIAL/FIXED Phase 10 slice**: LocalRedisKVStore/LocalMemoryKVStore enforce TTL + LRU entry/byte limits, oversized skip, stats, config/factory wiring; SQLiteJobQueue lease_owner/lease_expires_at/fencing_token auto-migration, claim leases, heartbeat, fenced complete/fail, lease-aware expired recovery, dead-letter move/list/requeue; new tests 7 + local script 10 checks | BackgroundTaskManager still uses legacy claim/recover without lease args; dead-letter admin REST/MCP endpoints, distributed Celery/RQ integration, worker concurrency/backpressure limits remain OPEN |
+| ARCH-6 | High | Local cache is unbounded in memory; durable jobs lack multi-worker leases/dead-letter admin | `storage/local_store.py`, `jobs/queue.py`, `services/background_tasks.py`, `config.py`, `api/async_app.py` | **PARTIAL/FIXED Phase 10+11 slices**: bounded LRU/TTL cache; SQLiteJobQueue lease columns/auto-migration, claim leases, heartbeat, fenced complete/fail, expired lease recovery, dead-letter move/list/requeue; Phase 11 `BackgroundTaskManager` claims with worker identity/lease, heartbeats active jobs, fencing tokens on complete/fail, cancels on lease loss, graceful-stop lease release, `max_concurrent_jobs` backpressure, lease-aware startup recovery, admin dead-letter REST list/move/requeue; Phase 10 tests 7 + script 10, Phase 11 tests 8 + script 8 | Distributed Celery/RQ worker parity, MCP job-admin parity, job retention/backup coordination, live PG/Celery validation and broader worker observability remain OPEN |
 | ARCH-7 | Medium | No capability-detection contract for optional backends | deployment/config | **PARTIAL**: profile validation + backend name/status endpoints expose cache/job mode | No unified capability matrix endpoint; missing feature detection for vector/embedding/workers |
 | ARCH-8 | Low | Stale Alembic migration files remain parallel to new migration runner | `alembic.ini`, `alembic/**`, `saas` extras | **OPEN**: replacement `hippocampai-metadata` runner implemented and tested on SQLite | Reconcile/remove/deprecate Alembic files without discarding contributor history; test against live PostgreSQL and add incremental migration example |
 | ARCH-9 | Low | Legacy `api.app` lacks lifespan SQLite/cache/job init | `api/app.py` | **PARTIAL/OPEN**: documented gap; compose/Dockerfile point at async_app | Retire or bridge legacy app; update USER_GUIDE/scripts |
@@ -75,12 +75,27 @@ unexecuted checks. Severity reflects production risk/scope impact.
 | QUAL-1 | Medium | Dead legacy modules and duplicate/stale docs | repo | **PARTIAL**: 3 unused modules removed (PR #65); new gap/deployment docs added | Continue verified cleanup (duplicate memory-health, stale docs); do not remove public APIs without analysis |
 | CI-1 | High | CI must validate standalone/distributed/migration/rollback/wheel | workflows | **PARTIAL**: existing CI matrix, integration, core-compose, security, comparison and build workflows; Phase 4 local tests cover migration/rollback/profile/wheel; compose config validated locally without Docker | Docker-compose runtime + standalone/distributed deployment jobs and migration/rollback/package-install checks not yet added to CI |
 | ACC-1 | High | Acceptance gates | all | **PARTIAL**: zero known cross-tenant leakage in current tests, auth bypass tests pass, core starts without PG/Redis and basic memory works without LLM (local E2E), existing enterprise config preserved; CI checks pending on Phase 4 PR | Deleted-memory resurfacing graph/summary paths, migration/crash loss guarantees, coverage targets (core >90%, overall >85%) unmeasured; performance targets unmet as noted |
-| DEL-1 | Medium | Required deliverables | docs | **PARTIAL**: baseline, gap register, security baseline, architecture docs/tracker, deployment/migration/backup docs, Phase 5 forgetting/truth/retention docs, Phase 6 feedback/context/consolidation docs, Phase 7 provider/API parity docs, Phase 8 mutation consistency docs, Phase 9 lifecycle persistence docs, Phase 10 infra hardening docs, benchmark baseline/artifacts, dependency audit, PR links in tracker | Formal ADRs per decision, updated README/CHANGELOG for final release, remaining risks tracked in this register |
+| DEL-1 | Medium | Required deliverables | docs | **PARTIAL**: baseline, gap register, security baseline, architecture docs/tracker, deployment/migration/backup docs, Phase 5 forgetting/truth/retention docs, Phase 6 feedback/context/consolidation docs, Phase 7 provider/API parity docs, Phase 8 mutation consistency docs, Phase 9 lifecycle persistence docs, Phase 10 infra hardening docs, Phase 11 background worker docs, benchmark baseline/artifacts, dependency audit, PR links in tracker | Formal ADRs per decision, updated README/CHANGELOG for final release, remaining risks tracked in this register |
 
-## Immediate priorities after Phase 4
+## Immediate priorities after Phase 11
 
-1. Reconcile legacy Alembic and legacy `api.app`; validate PostgreSQL migration runner and backups against a disposable PostgreSQL server.
-2. Add bounded local cache limits and multi-worker-safe job leases/dead-letter handling (or enforce Celery/RQ for distributed).
-3. Implement transactional outbox/reconciliation and end-to-end forgetting lineage tests across caches/graphs/summaries/backups.
-4. Add CI jobs for Docker standalone+distributed E2E, migration/rollback, wheel fresh-install extras, and security/SSRF/poisoning regressions.
-5. Then continue roadmap phases 5–9 (retention/truth/forgetting intelligence, retrieval optimization, providers/SDK/MCP, frontend, final benchmarks/release).
+1. Wire API-service lifecycle state (TMS/session/feedback/versioning) and add
+   scheduled lease-fenced reconciliation/retention jobs plus retention REST
+   endpoints; keep SDK/REST/MCP parity and ownership checks consistent.
+2. Harden security boundaries further: request body size limits, log
+   redaction tests, poisoning/quarantine/procedural trust gates, MCP remote
+   auth/scopes, and login/token rate limiting.
+3. Optimize and evaluate retrieval: FTS5/sparse/adaptive routing/adaptive top-K,
+   diversity/multi-hop budgets, candidate concurrency/backpressure, and
+   stage-level latency/cache metrics with matched benchmark runs.
+4. Complete providers and observability: streaming/circuit-breaker/fallback
+   policy, provider cost accounting, OTel/Langfuse/correlation IDs/retrieval
+   stage metrics, and the memory inspection frontend.
+5. Distributed/operational parity: Celery/RQ worker leases or explicit
+   distributed-only enforcement, PostgreSQL outbox/lifecycle adapters with live
+   migration/backup validation, outbox/tombstone/job retention and backup
+   coordination, and stale Alembic/legacy `api.app` reconciliation.
+6. Expand benchmarks and release gates: LongMemEval/LoCoMo/retention/
+   contradiction/tenant/crash/concurrency/cost suites, plus CI standalone and
+   distributed E2E, migration/rollback, fresh wheel install, security/SBOM and
+   coverage gates, updated README/CHANGELOG/ADRs.
