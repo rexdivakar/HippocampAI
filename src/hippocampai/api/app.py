@@ -259,6 +259,7 @@ class GetMemoriesRequest(BaseModel):
     user_id: str
     filters: Optional[dict[str, Any]] = None
     limit: int = 100
+    offset: int = 0
 
 
 class ExpireMemoriesRequest(BaseModel):
@@ -519,6 +520,7 @@ def get_memories(
             user_id=request.user_id,
             filters=request.filters,
             limit=request.limit,
+            offset=request.offset,
         )
         return memories
     except Exception as e:

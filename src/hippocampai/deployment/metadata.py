@@ -17,7 +17,7 @@ import shutil
 import sqlite3
 import tempfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -709,6 +709,62 @@ def backup_metadata(
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     os.chmod(manifest_path, 0o600)
     return {**manifest, "backup_dir": str(out), "manifest": str(manifest_path)}
+
+
+def cleanup_metadata_backups(
+    backup_root: str | Path,
+    *,
+    max_backups: int = 5,
+    older_than_days: Optional[int] = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Delete expired/excess SQLite metadata backup directories safely.
+
+    Only directories containing a valid ``hippocampai-metadata-backup`` manifest
+    are considered; unrelated files/directories under the root are ignored.
+    """
+    root = Path(backup_root).expanduser()
+    if max_backups < 0 or (older_than_days is not None and older_than_days < 0):
+        raise ValueError("max_backups and older_than_days must be >= 0")
+    if not root.exists() or not root.is_dir():
+        return {"root": str(root), "deleted": [], "kept": [], "dry_run": dry_run}
+    now = datetime.now(timezone.utc)
+    candidates: list[tuple[datetime, Path]] = []
+    for child in root.iterdir():
+        if child.is_symlink() or not child.is_dir():
+            continue
+        manifest_path = child / "manifest.json"
+        if not manifest_path.is_file():
+            continue
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if manifest.get("kind") != "hippocampai-metadata-backup":
+                continue
+            created_at = datetime.fromisoformat(str(manifest["created_at"]))
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+        except Exception:  # noqa: BLE001
+            continue
+        candidates.append((created_at, child))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    kept: list[str] = []
+    deleted: list[str] = []
+    for index, (created_at, path) in enumerate(candidates):
+        expired = older_than_days is not None and (now - created_at) > timedelta(
+            days=older_than_days
+        )
+        if index >= max_backups or expired:
+            deleted.append(str(path))
+            if not dry_run:
+                shutil.rmtree(path)
+        else:
+            kept.append(str(path))
+    return {
+        "root": str(root),
+        "deleted": deleted,
+        "kept": kept,
+        "dry_run": dry_run,
+    }
 
 
 def restore_metadata(

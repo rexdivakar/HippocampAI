@@ -36,6 +36,12 @@ python -m hippocampai.deployment --json backup --output /backups/hippocampai-met
 # Restore only after verification; overwrite requires explicit --force
 python -m hippocampai.deployment --json restore /backups/hippocampai-metadata-20261225 --force
 
+# Prune expired/excess backup directories safely (dry-run first)
+python -m hippocampai.deployment --json cleanup-backups /backups \
+  --max-backups 7 --older-than-days 30 --dry-run
+python -m hippocampai.deployment --json cleanup-backups /backups \
+  --max-backups 7 --older-than-days 30
+
 # Destructive rollback is gated and should only target disposable/backed-up DBs
 python -m hippocampai.deployment --json rollback --allow-destructive
 ```
@@ -46,9 +52,22 @@ and creates timestamped `.pre-restore-*` copies when `--force` overwrites an
 existing DB. Restore refuses stale/corrupt checksums, unsafe manifest filenames,
 and WAL/SHM stale state. PostgreSQL metadata backups use `pg_dump`/WAL archiving;
 Qdrant memory records still require Qdrant snapshots/backup tooling. Delete
-cached/local Redis data only as disposable cache state. See
+cached/local Redis data only as disposable cache state. Backup cleanup only
+touches directories containing a valid `hippocampai-metadata-backup` manifest
+and skips symlinks/unrelated paths. See
 [`PHASE4_DEPLOYMENT_PACKAGING.md`](PHASE4_DEPLOYMENT_PACKAGING.md) for profile
 and migration details.
+
+Qdrant collection snapshots are whole-collection backups and are not
+tenant-scoped; a snapshot taken before a deletion can resurrect forgotten
+content. `MemoryClient.forget_memory(...)` purges collection snapshots by
+default, and operators can purge explicitly through the admin-only
+`POST /api/consistency/snapshots/purge` route (or
+`MemoryClient.purge_snapshots(collection=None)`). Use `purge_snapshots=False`
+only when snapshot lifecycle is managed by a separate retention system.
+`MemoryExporter.forget_from_export(path, user_id=..., memory_ids=...)` can
+atomically redact forgotten records from existing JSON/JSONL/CSV/Parquet export
+files.
 
 ## Overview
 

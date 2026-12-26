@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -97,10 +97,12 @@ def get_consolidation_run(run_id: str) -> Optional[ConsolidationRun]:
     return None
 
 
-def get_user_consolidation_runs(user_id: str, limit: int = 50) -> list[ConsolidationRun]:
+def get_user_consolidation_runs(
+    user_id: str, limit: int = 50, offset: int = 0
+) -> list[ConsolidationRun]:
     """Get consolidation runs for a user from database."""
     db = get_db()
-    runs_data = db.get_user_runs(user_id, limit=limit)
+    runs_data = db.get_user_runs(user_id, limit=limit, offset=offset)
     return [ConsolidationRun(**run_data) for run_data in runs_data]
 
 
@@ -138,14 +140,15 @@ async def get_consolidation_status(user_id: str = Depends(get_current_user)) -> 
 @router.get("/runs", response_model=list[ConsolidationRunSummary])
 async def get_consolidation_runs(
     user_id: str = Depends(get_current_user),
-    limit: int = Query(50, ge=1, le=100),
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[ConsolidationRunSummary]:
     """
     Get consolidation run history for the current user.
 
     Returns list of past sleep/dream cycles with statistics.
     """
-    runs = get_user_consolidation_runs(user_id, limit=limit)
+    runs = get_user_consolidation_runs(user_id, limit=limit, offset=offset)
     return [ConsolidationRunSummary(**run.dict()) for run in runs]
 
 

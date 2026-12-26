@@ -386,7 +386,7 @@ export function PoliciesPage({ userId }: PoliciesPageProps) {
         <div className="space-y-3">
           {memories.slice(0, 5).map((memory: Memory) => {
             // Determine which policy was applied (mock logic)
-            let appliedPolicy = policies[0];
+            let appliedPolicy;
             if (memory.importance >= 7) appliedPolicy = policies[0];
             else if (memory.text.toLowerCase().includes('prefer')) appliedPolicy = policies[1];
             else if (memory.tags.some((tag: string) => tag.toLowerCase().includes('event')))

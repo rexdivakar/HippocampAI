@@ -3,12 +3,17 @@
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Optional, cast
+from http import HTTPStatus
+from typing import Annotated, Any, AsyncIterator, Optional, cast
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from hippocampai.adapters.factory import create_llm
 from hippocampai.api.middleware import is_admin_request, require_admin
@@ -171,6 +176,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         rerank_max_candidates=config.rerank_max_candidates,
         bm25_max_tenants=config.bm25_max_tenants,
         bm25_rebuild_page_size=config.bm25_rebuild_page_size,
+        retrieval_search_workers=config.retrieval_search_workers,
     )
     if mutation_store is not None:
         try:
@@ -341,6 +347,52 @@ app = FastAPI(
     version="0.6.1",
     lifespan=lifespan,
 )
+
+
+def _error_payload(request: Request, status_code: int, detail: Any) -> dict[str, Any]:
+    """Standard error envelope while preserving FastAPI's detail contract."""
+    message = detail if isinstance(detail, str) else str(detail)
+    error = None
+    if isinstance(detail, dict):
+        error = detail.get("error")
+        message = str(detail.get("message") or detail.get("error") or detail)
+    if not error:
+        try:
+            error = HTTPStatus(status_code).phrase
+        except ValueError:
+            error = "Error"
+    return {
+        "detail": detail,
+        "error": error,
+        "message": message,
+        "request_id": getattr(request.state, "request_id", None),
+    }
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _standard_http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=jsonable_encoder(_error_payload(request, exc.status_code, exc.detail)),
+        headers=getattr(exc, "headers", None),
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def _standard_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    errors = exc.errors()
+    return JSONResponse(
+        status_code=422,
+        content=jsonable_encoder(
+            {
+                "detail": errors,
+                "error": "Validation Error",
+                "message": "Request validation failed",
+                "request_id": getattr(request.state, "request_id", None),
+            }
+        ),
+    )
+
 
 _config = get_config()
 app.add_middleware(
@@ -519,6 +571,17 @@ async def _audit_event(
         logger.warning("Failed to write audit event %s: %s", action, exc)
 
 
+async def _forget_audit_resource(resource_id: str) -> None:
+    """Redact content retained in prior audit events for a forgotten resource."""
+    audit_logger = getattr(app.state, "audit_logger", None)
+    if audit_logger is None or not hasattr(audit_logger, "forget_resource"):
+        return
+    try:
+        await audit_logger.forget_resource(resource_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to redact audit events for %s: %s", resource_id, exc)
+
+
 async def _require_owned_read(
     request: Request, service: MemoryManagementService = Depends(get_service)
 ) -> None:
@@ -624,7 +687,8 @@ class MemoryDelete(BaseModel):
 class MemoryQuery(BaseModel):
     user_id: str
     filters: Optional[dict[str, Any]] = None
-    limit: int = Field(default=100, le=1000)
+    limit: int = Field(default=100, ge=1, le=1000)
+    offset: int = Field(default=0, ge=0)
     # Advanced filtering
     memory_type: Optional[str] = None
     tags: Optional[list[str]] = None
@@ -836,6 +900,7 @@ async def query_memories(
             user_id=request.user_id,
             filters=request.filters,
             limit=request.limit,
+            offset=request.offset,
             memory_type=request.memory_type,
             tags=request.tags,
             importance_min=request.importance_min,
@@ -911,6 +976,9 @@ async def batch_delete_memories(
     """Batch delete multiple memories."""
     try:
         results = await service.batch_delete_memories(request.memory_ids, request.user_id)
+        for memory_id, was_deleted in results.items():
+            if was_deleted:
+                await _forget_audit_resource(memory_id)
         await _audit_event(
             "memory_bulk_delete",
             f"Batch delete requested for {len(request.memory_ids)} memories",
@@ -1227,6 +1295,7 @@ async def delete_memory(
         )
         if not deleted:
             raise HTTPException(status_code=404, detail="Memory not found or unauthorized")
+        await _forget_audit_resource(memory_id)
         await _audit_event(
             "memory_delete",
             f"Memory deleted: {memory_id}",
@@ -1271,11 +1340,18 @@ async def get_background_status(
 @app.get("/v1/background/jobs", dependencies=[Depends(require_admin)])
 async def list_background_jobs(
     status: Optional[str] = None,
-    limit: int = 50,
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> dict[str, Any]:
     """List durable background jobs and queue stats (admin only)."""
     if _job_queue is None:
-        return {"durable_jobs": False, "jobs": [], "stats": None}
+        return {
+            "durable_jobs": False,
+            "jobs": [],
+            "stats": None,
+            "limit": limit,
+            "offset": offset,
+        }
     from hippocampai.jobs.queue import JobStatus
 
     status_filter: Optional[JobStatus] = None
@@ -1287,21 +1363,29 @@ async def list_background_jobs(
                 status_code=400,
                 detail=f"Invalid job status. Choose: {[s.value for s in JobStatus]}",
             ) from exc
-    jobs = await _job_queue.list_jobs(status=status_filter, limit=max(1, min(limit, 500)))
+    fetch_limit = max(1, min(limit + offset, 500))
+    jobs = await _job_queue.list_jobs(status=status_filter, limit=fetch_limit)
+    page = jobs[offset : offset + limit]
     return {
         "durable_jobs": True,
-        "jobs": [job.to_dict() for job in jobs],
+        "jobs": [job.to_dict() for job in page],
+        "limit": limit,
+        "offset": offset,
         "stats": await _job_queue.stats(),
     }
 
 
 @app.get("/v1/background/jobs/dead-letter", dependencies=[Depends(require_admin)])
-async def list_background_dead_letters(limit: int = 100) -> dict[str, Any]:
+async def list_background_dead_letters(
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> dict[str, Any]:
     """List failed and dead-letter background jobs for operator triage (admin only)."""
     if _job_queue is None:
         return {"durable_jobs": False, "jobs": []}
-    jobs = await _job_queue.list_dead_letters(limit=max(1, min(limit, 500)))
-    return {"durable_jobs": True, "jobs": [job.to_dict() for job in jobs]}
+    jobs = await _job_queue.list_dead_letters(limit=max(1, min(limit + offset, 500)))
+    page = jobs[offset : offset + limit]
+    return {"durable_jobs": True, "jobs": [job.to_dict() for job in page]}
 
 
 @app.post("/v1/background/jobs/{job_id}/dead-letter", dependencies=[Depends(require_admin)])
@@ -1444,6 +1528,7 @@ async def legacy_get_memories(
         user_id=request.user_id,
         filters=request.filters,
         limit=request.limit,
+        offset=request.offset,
         memory_type=request.memory_type,
         tags=request.tags,
         importance_min=request.importance_min,
@@ -1515,6 +1600,7 @@ async def legacy_delete_memory(
         )
         if not deleted:
             raise HTTPException(status_code=404, detail="Memory not found or unauthorized")
+        await _forget_audit_resource(request.memory_id)
         return {"success": True, "memory_id": request.memory_id}
     except HTTPException:
         raise
@@ -2331,7 +2417,8 @@ async def get_memory_events(
     memory_id: Optional[str] = None,
     user_id: Optional[str] = None,
     event_type: Optional[str] = None,
-    limit: int = 100,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
     http_request: Request = None,  # type: ignore[assignment]
     service: MemoryManagementService = Depends(get_service),
 ) -> dict[str, Any]:
@@ -2363,10 +2450,13 @@ async def get_memory_events(
             user_id=effective_user_id,
             event_type=event_type_enum,
             limit=limit,
+            offset=offset,
         )
 
         return {
             "total": len(events),
+            "limit": limit,
+            "offset": offset,
             "events": [e.model_dump() for e in events],
         }
     except HTTPException:
@@ -2410,9 +2500,7 @@ async def get_access_pattern(
         effective_user_id = await _resolve_monitoring_user(http_request, request.user_id)
         await _check_monitoring_memory_owner(service, request.memory_id, effective_user_id)
         tracker = get_tracker()
-        pattern = tracker.get_access_pattern(
-            memory_id=request.memory_id, user_id=effective_user_id
-        )
+        pattern = tracker.get_access_pattern(memory_id=request.memory_id, user_id=effective_user_id)
 
         if not pattern:
             raise HTTPException(
@@ -2555,9 +2643,7 @@ async def migrate_memory_tier(
         if actor is not None:
             require_memory_owner(actor, memory)
         owner = actor or memory.user_id
-        success = await service.migrate_memory_tier(
-            request.memory_id, target_tier, user_id=owner
-        )
+        success = await service.migrate_memory_tier(request.memory_id, target_tier, user_id=owner)
         if not success:
             raise HTTPException(status_code=404, detail="Memory not found")
 

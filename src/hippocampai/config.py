@@ -146,6 +146,9 @@ class Config(BaseSettings):
     bm25_rebuild_page_size: int = Field(
         default=1000, ge=1, validation_alias="BM25_REBUILD_PAGE_SIZE"
     )
+    retrieval_search_workers: int = Field(
+        default=2, ge=1, le=8, validation_alias="RETRIEVAL_SEARCH_WORKERS"
+    )
 
     # Scoring weights (must sum to ~1.0)
     weight_sim: float = Field(default=0.55, validation_alias="WEIGHT_SIM")

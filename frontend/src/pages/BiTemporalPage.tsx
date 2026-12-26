@@ -63,6 +63,7 @@ export function BiTemporalPage({ userId }: BiTemporalPageProps) {
   // Load facts when filters change (debounced)
   useEffect(() => {
     loadFacts();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId, includeSuperseded, debouncedEntityFilter, debouncedPropertyFilter]);
 
   // Cleanup on unmount

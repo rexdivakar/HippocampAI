@@ -281,6 +281,7 @@ class MemoryTracker:
         user_id: Optional[str] = None,
         event_type: Optional[MemoryEventType] = None,
         limit: int = 100,
+        offset: int = 0,
     ) -> list[MemoryEvent]:
         """
         Get memory events with optional filtering.
@@ -307,8 +308,8 @@ class MemoryTracker:
 
         # Sort by timestamp (newest first)
         filtered.sort(key=lambda e: e.timestamp, reverse=True)
-
-        return filtered[:limit]
+        start = max(0, int(offset))
+        return filtered[start : start + max(0, int(limit))]
 
     def get_access_pattern(self, memory_id: str, user_id: str) -> Optional[MemoryAccessPattern]:
         """Get access pattern for a specific memory."""

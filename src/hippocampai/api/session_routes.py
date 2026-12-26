@@ -3,7 +3,7 @@
 import logging
 import os
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -88,6 +88,8 @@ async def list_sessions(
     request: Request,
     user_id: str = Query(..., description="User ID to list sessions for"),
     include_deleted: bool = Query(False, description="Include soft-deleted sessions (admin only)"),
+    limit: Annotated[Optional[int], Query(ge=1, le=1000)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[SessionResponse]:
     """List all sessions for a user."""
     actor = authenticated_owner(request, write=False)
@@ -97,6 +99,7 @@ async def list_sessions(
         raise HTTPException(status_code=403, detail="Admin access required")
     store = get_user_store()
     sessions = store.get_user_sessions(user_id, include_deleted=include_deleted)
+    sessions = sessions[offset : offset + limit] if limit is not None else sessions[offset:]
 
     return [
         SessionResponse(

@@ -218,6 +218,7 @@ class LocalBackend(BaseBackend):
         min_importance: Optional[float] = None,
         after: Optional[datetime] = None,
         before: Optional[datetime] = None,
+        offset: int = 0,
     ) -> list[Memory]:
         """Get memories using MemoryClient."""
         # Build filters for MemoryClient
@@ -229,10 +230,15 @@ class LocalBackend(BaseBackend):
         if min_importance is not None:
             client_filters["min_importance"] = min_importance
 
-        memories: list[Memory] = self._client.get_memories(
+        if after is not None:
+            client_filters["created_after"] = after
+        if before is not None:
+            client_filters["created_before"] = before
+        memories: list[Memory] = self._client.get_memories_paginated(
             user_id=user_id,
             filters=client_filters,
             limit=limit,
+            offset=offset,
         )
         return memories
 

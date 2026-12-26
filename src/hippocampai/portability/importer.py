@@ -99,30 +99,47 @@ class MemoryImporter:
 
             # Process in batches
             batch = []
-            for record in records:
-                # Remap user if specified
-                if options.remap_user_id:
-                    record.user_id = options.remap_user_id
-                elif user_id:
-                    record.user_id = user_id
+            created_for_rollback: list[tuple[str, str, str]] = []
+            try:
+                for record in records:
+                    # Remap user if specified
+                    if options.remap_user_id:
+                        record.user_id = options.remap_user_id
+                    elif user_id:
+                        record.user_id = user_id
 
-                # Remap namespace if specified
-                if options.remap_namespace:
-                    record.namespace = options.remap_namespace
+                    # Remap namespace if specified
+                    if options.remap_namespace:
+                        record.namespace = options.remap_namespace
 
-                # Generate new ID if not preserving
-                if not options.preserve_ids:
-                    record.id = str(uuid4())
+                    # Generate new ID if not preserving
+                    if not options.preserve_ids:
+                        record.id = str(uuid4())
 
-                batch.append(record)
+                    batch.append(record)
 
-                if len(batch) >= options.batch_size:
-                    self._import_batch(batch, options, stats)
-                    batch = []
+                    if len(batch) >= options.batch_size:
+                        self._import_batch(batch, options, stats, created_for_rollback)
+                        batch = []
 
-            # Import remaining
-            if batch:
-                self._import_batch(batch, options, stats)
+                # Import remaining
+                if batch:
+                    self._import_batch(batch, options, stats, created_for_rollback)
+            except Exception:
+                if options.rollback_on_error:
+                    for created_id, owner, action in reversed(created_for_rollback):
+                        try:
+                            self.client.delete_memory(created_id, user_id=owner)
+                            if action == "imported":
+                                stats.imported_memories = max(0, stats.imported_memories - 1)
+                            elif action == "replaced":
+                                stats.replaced_memories = max(0, stats.replaced_memories - 1)
+                        except Exception as rollback_exc:  # noqa: BLE001
+                            stats.errors.append(f"Rollback failed for {created_id}: {rollback_exc}")
+                    stats.errors.append(
+                        f"Rolled back {len(created_for_rollback)} records after failure (best effort)"
+                    )
+                raise
 
             stats.duration_seconds = time.time() - start_time
             logger.info(
@@ -190,9 +207,9 @@ class MemoryImporter:
             raise ImportError("pyarrow required for Parquet import: pip install pyarrow")
 
         table = pq.read_table(file_path)
-        df = table.to_pandas()
-
-        for _, row in df.iterrows():
+        for row in table.to_pylist():
+            tags = row.get("tags")
+            metadata = row.get("metadata")
             yield MemoryRecord(
                 id=row["id"],
                 text=row["text"],
@@ -200,12 +217,14 @@ class MemoryImporter:
                 type=row["type"],
                 importance=float(row["importance"]),
                 confidence=float(row["confidence"]),
-                tags=json.loads(row["tags"]) if row["tags"] else [],
+                tags=json.loads(tags) if isinstance(tags, str) and tags else (tags or []),
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
-                session_id=row.get("session_id"),
-                namespace=row.get("namespace"),
-                metadata=json.loads(row["metadata"]) if row.get("metadata") else {},
+                session_id=row.get("session_id") or None,
+                namespace=row.get("namespace") or None,
+                metadata=json.loads(metadata)
+                if isinstance(metadata, str) and metadata
+                else (metadata or {}),
             )
 
     def _read_csv(self, file_path: str) -> Iterator[MemoryRecord]:
@@ -237,36 +256,39 @@ class MemoryImporter:
         records: list[MemoryRecord],
         options: ImportOptions,
         stats: ImportStats,
+        created_for_rollback: Optional[list[tuple[str, str, str]]] = None,
     ) -> None:
         """Import a batch of records."""
         for record in records:
             try:
-                result = self._import_record(record, options, stats)
+                result, created_id = self._import_record(record, options, stats)
                 if result == "imported":
                     stats.imported_memories += 1
+                    if created_id and created_for_rollback is not None:
+                        created_for_rollback.append((created_id, record.user_id, result))
                 elif result == "skipped":
                     stats.skipped_memories += 1
                 elif result == "merged":
                     stats.merged_memories += 1
                 elif result == "replaced":
                     stats.replaced_memories += 1
+                    if created_id and created_for_rollback is not None:
+                        created_for_rollback.append((created_id, record.user_id, result))
             except Exception as e:
                 stats.failed_memories += 1
                 stats.errors.append(f"Failed to import {record.id}: {e}")
+                if options.rollback_on_error:
+                    raise
 
     def _import_record(
         self,
         record: MemoryRecord,
         options: ImportOptions,
         stats: ImportStats,
-    ) -> str:
-        """Import a single record.
-
-        Returns:
-            Action taken: imported, skipped, merged, replaced
-        """
+    ) -> tuple[str, Optional[str]]:
+        """Import a single record and return (action, created_memory_id)."""
         if options.dry_run:
-            return "imported"
+            return "imported", None
 
         # Check for existing memory with same ID
         existing = None
@@ -279,7 +301,7 @@ class MemoryImporter:
 
         if existing:
             if options.merge_strategy == "skip":
-                return "skipped"
+                return "skipped", None
             elif options.merge_strategy == "replace":
                 self.client.delete_memory(record.id, record.user_id)
             elif options.merge_strategy == "merge":
@@ -292,16 +314,16 @@ class MemoryImporter:
                     tags=list(set(existing.tags + record.tags)),
                     metadata=merged_metadata,
                 )
-                return "merged"
+                return "merged", record.id
 
         # Check for duplicates by content
         if options.skip_duplicates:
             results = self.client.recall(record.text, user_id=record.user_id, k=1)
             if results and results[0].score > 0.95:
-                return "skipped"
+                return "skipped", None
 
         # Import the memory
-        self.client.remember(
+        created = self.client.remember(
             text=record.text,
             user_id=record.user_id,
             session_id=record.session_id,
@@ -309,5 +331,5 @@ class MemoryImporter:
             importance=record.importance,
             tags=record.tags,
         )
-
-        return "imported" if not existing else "replaced"
+        created_id = str(getattr(created, "id", record.id))
+        return ("imported" if not existing else "replaced"), created_id

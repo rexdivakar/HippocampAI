@@ -193,8 +193,16 @@ class MemoryMutationCoordinator:
     def get_tombstone(self, memory_id: str) -> Optional[TombstoneRecord]:
         return self.store.get_tombstone(memory_id)
 
-    def list_tombstones(self, user_id: Optional[str] = None) -> list[dict[str, Any]]:
-        return [item.to_dict() for item in self.store.list_tombstones(user_id)]
+    def list_tombstones(
+        self,
+        user_id: Optional[str] = None,
+        limit: int = 1000,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        return [
+            item.to_dict()
+            for item in self.store.list_tombstones(user_id, limit=limit, offset=offset)
+        ]
 
     def list_operations(
         self,
@@ -203,11 +211,16 @@ class MemoryMutationCoordinator:
         user_id: Optional[str] = None,
         memory_id: Optional[str] = None,
         limit: int = 100,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         return [
             record.to_dict()
             for record in self.store.list_operations(
-                status=status, user_id=user_id, memory_id=memory_id, limit=limit
+                status=status,
+                user_id=user_id,
+                memory_id=memory_id,
+                limit=limit,
+                offset=offset,
             )
         ]
 

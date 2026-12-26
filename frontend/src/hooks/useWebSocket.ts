@@ -22,6 +22,9 @@ interface UseWebSocketReturn {
 export function useWebSocket(options: UseWebSocketOptions = {}): UseWebSocketReturn {
   const { userId, spaceIds = [], agentIds = [], autoConnect = true } = options;
 
+  const spaceIdsKey = spaceIds.join(',');
+  const agentIdsKey = agentIds.join(',');
+
   const [connected, setConnected] = useState(false);
   const socketRef = useRef<Socket | null>(null);
   const handlersRef = useRef<Map<string, (data: any) => void>>(new Map());
@@ -56,13 +59,13 @@ export function useWebSocket(options: UseWebSocketOptions = {}): UseWebSocketRet
         socket.emit('subscribe_user', { user_id: userId });
       }
 
-      // Subscribe to spaces
-      spaceIds.forEach((spaceId) => {
+      // Subscribe to spaces/agents from stable comma-separated keys.
+      const initialSpaceIds = spaceIdsKey ? spaceIdsKey.split(',') : [];
+      const initialAgentIds = agentIdsKey ? agentIdsKey.split(',') : [];
+      initialSpaceIds.forEach((spaceId) => {
         socket.emit('subscribe_space', { space_id: spaceId });
       });
-
-      // Subscribe to agents
-      agentIds.forEach((agentId) => {
+      initialAgentIds.forEach((agentId) => {
         socket.emit('subscribe_agent', { agent_id: agentId });
       });
     });
@@ -99,7 +102,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}): UseWebSocketRet
     return () => {
       socket.disconnect();
     };
-  }, [autoConnect, userId, spaceIds.join(','), agentIds.join(',')]);
+  }, [autoConnect, userId, spaceIdsKey, agentIdsKey]);
 
   const subscribe = useCallback((type: 'user' | 'space' | 'agent', id: string) => {
     if (!socketRef.current) return;

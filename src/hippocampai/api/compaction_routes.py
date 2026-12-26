@@ -4,7 +4,7 @@ import logging
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -52,12 +52,13 @@ class CompactionHistoryStore:
             self._history[entry.user_id] = deque(maxlen=self.MAX_ENTRIES_PER_USER)
         self._history[entry.user_id].appendleft(entry)
 
-    def get(self, user_id: str, limit: int = 20) -> list[CompactionHistoryEntry]:
+    def get(self, user_id: str, limit: int = 20, offset: int = 0) -> list[CompactionHistoryEntry]:
         """Get compaction history for a user."""
         if user_id not in self._history:
             return []
         entries = list(self._history[user_id])
-        return entries[:limit]
+        start = max(0, int(offset))
+        return entries[start : start + max(0, int(limit))]
 
     def add_from_result(self, result: Any) -> None:
         """Add a compaction history entry from a CompactionResult."""
@@ -319,14 +320,15 @@ async def get_compactable_types() -> dict:
 @router.get("/history")
 async def get_compaction_history(
     user_id: str = Query(..., description="User ID"),
-    limit: int = Query(20, ge=1, le=100),
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[dict[str, Any]]:
     """Get compaction history for a user.
 
     Returns a list of past compaction operations with their results.
     History is stored in-memory and will be cleared on server restart.
     """
-    entries = _compaction_history.get(user_id, limit)
+    entries = _compaction_history.get(user_id, limit, offset=offset)
 
     return [
         {

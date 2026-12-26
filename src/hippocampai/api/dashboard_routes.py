@@ -261,6 +261,7 @@ async def get_recent_activity(
     http_request: Request,
     client: MemoryClient = Depends(get_memory_client),
     limit: int = 20,
+    offset: int = 0,
 ) -> RecentActivity:
     """
     Get recent activity feed.
@@ -273,9 +274,12 @@ async def get_recent_activity(
     try:
         activities: list[ActivityItem] = []
 
-        # Get recent memories for the requesting user
-        memories = client.get_memories(user_id=user_id, limit=50)
-        recent_memories = sorted(memories, key=lambda m: m.created_at, reverse=True)[:limit]
+        # Get enough recent memories to cover the requested page plus sleep runs.
+        fetch_limit = max(50, limit + offset + 10)
+        memories = client.get_memories(user_id=user_id, limit=fetch_limit)
+        recent_memories = sorted(memories, key=lambda m: m.created_at, reverse=True)[
+            : limit + offset
+        ]
 
         for memory in recent_memories:
             activities.append(
@@ -313,11 +317,9 @@ async def get_recent_activity(
         except Exception as e:
             logger.warning(f"Could not get sleep runs for activity: {e}")
 
-        # Sort all activities by timestamp
+        # Sort all activities by timestamp, then apply pagination.
         activities.sort(key=lambda a: a.timestamp, reverse=True)
-
-        # Limit to requested number
-        activities = activities[:limit]
+        activities = activities[offset : offset + limit]
 
         return RecentActivity(activities=activities)
 

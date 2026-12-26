@@ -51,6 +51,7 @@ class ImportOptions:
     skip_duplicates: bool = True  # Skip exact duplicates
     recompute_embeddings: bool = False  # Recompute vectors on import
     decryption_key: Optional[str] = None  # Decrypt import file
+    rollback_on_error: bool = False  # Delete records created before a failed import
 
 
 @dataclass

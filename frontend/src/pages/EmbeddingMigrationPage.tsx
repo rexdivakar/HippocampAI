@@ -37,7 +37,6 @@ const statusIcons: Record<MigrationStatus, typeof CheckCircle> = {
   rolled_back: XCircle,
 };
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 export function EmbeddingMigrationPage({ userId: _userId }: EmbeddingMigrationPageProps) {
   const queryClient = useQueryClient();
   const [newModel, setNewModel] = useState('');

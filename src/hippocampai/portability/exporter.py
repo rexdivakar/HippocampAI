@@ -1,8 +1,10 @@
 """Memory exporter for backup and migration."""
 
+import csv
 import gzip
 import json
 import logging
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -201,6 +203,108 @@ class MemoryExporter:
                 logger.warning(f"Failed to get vector for {memory.id}: {e}")
 
         return record
+
+    def forget_from_export(
+        self,
+        file_path: str,
+        *,
+        user_id: Optional[str] = None,
+        memory_ids: Optional[list[str]] = None,
+    ) -> int:
+        """Remove matching records from an existing export file atomically.
+
+        Supports JSON, JSONL, CSV and Parquet exports (including gzip JSON/JSONL/CSV).
+        Returns the number of records removed.
+        """
+        if not user_id and not memory_ids:
+            raise ValueError("user_id or memory_ids is required to forget exported records")
+        forgotten_ids = {str(mid) for mid in (memory_ids or [])}
+        path = Path(file_path)
+        if not path.exists():
+            raise FileNotFoundError(str(path))
+        compressed = path.name.lower().endswith(".gz")
+        base_name = path.name[:-3] if compressed else path.name
+        suffix = Path(base_name).suffix.lower()
+        tmp_path = path.with_name(path.name + ".forget-tmp")
+
+        def should_remove(record: dict[str, Any]) -> bool:
+            if user_id is not None and str(record.get("user_id")) == str(user_id):
+                return True
+            return str(record.get("id")) in forgotten_ids
+
+        removed = 0
+        try:
+            if suffix == ".json":
+                with (
+                    gzip.open(path, "rt", encoding="utf-8")
+                    if compressed
+                    else open(path, encoding="utf-8")
+                ) as handle:
+                    data = json.load(handle)
+                memories = data.get("memories", [])
+                kept = [record for record in memories if not should_remove(record)]
+                removed = len(memories) - len(kept)
+                data["memories"] = kept
+                data["total_records"] = len(kept)
+                with (
+                    gzip.open(tmp_path, "wt", encoding="utf-8")
+                    if compressed
+                    else open(tmp_path, "w", encoding="utf-8")
+                ) as handle:
+                    json.dump(data, handle, indent=2, default=str)
+            elif suffix == ".jsonl":
+                opener = gzip.open if compressed else open
+                with opener(path, "rt", encoding="utf-8") as handle:
+                    lines = [line for line in handle if line.strip()]
+                kept_lines: list[str] = []
+                for index, line in enumerate(lines):
+                    record = json.loads(line)
+                    if index == 0 and "schema" in record:
+                        kept_lines.append(line if line.endswith("\n") else line + "\n")
+                        continue
+                    if should_remove(record):
+                        removed += 1
+                    else:
+                        kept_lines.append(line if line.endswith("\n") else line + "\n")
+                opener = gzip.open if compressed else open
+                with opener(tmp_path, "wt", encoding="utf-8") as handle:
+                    handle.writelines(kept_lines)
+            elif suffix == ".csv":
+                opener = gzip.open if compressed else open
+                with opener(path, "rt", encoding="utf-8", newline="") as handle:
+                    reader = csv.DictReader(handle)
+                    fieldnames = reader.fieldnames or []
+                    rows = list(reader)
+                kept_rows = [row for row in rows if not should_remove(row)]
+                removed = len(rows) - len(kept_rows)
+                opener = gzip.open if compressed else open
+                with opener(tmp_path, "wt", encoding="utf-8", newline="") as handle:
+                    writer = csv.DictWriter(handle, fieldnames=fieldnames)
+                    writer.writeheader()
+                    writer.writerows(kept_rows)
+            elif suffix == ".parquet":
+                import pyarrow as pa
+                import pyarrow.parquet as pq
+
+                table = pq.read_table(path)
+                rows = table.to_pylist()
+                kept_rows = [row for row in rows if not should_remove(row)]
+                removed = len(rows) - len(kept_rows)
+                pq.write_table(
+                    pa.Table.from_pylist(kept_rows, schema=table.schema),
+                    tmp_path,
+                    compression="snappy",
+                )
+            else:
+                raise ValueError(f"Unsupported export format for redaction: {file_path}")
+            os.replace(tmp_path, path)
+            if path.exists():
+                os.chmod(path, 0o600)
+            logger.info("Forgot %d records from export %s", removed, file_path)
+            return removed
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink()
 
     def _anonymize(self, text: str) -> str:
         """Basic PII anonymization."""

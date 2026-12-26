@@ -39,6 +39,8 @@ export function CopyableField({
           {value}
         </span>
         <button
+          type="button"
+          aria-label={copied ? 'Copied to clipboard' : 'Copy to clipboard'}
           onClick={handleCopy}
           className="flex-shrink-0 p-1 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded transition-colors relative group"
           title={copied ? 'Copied!' : 'Copy to clipboard'}
@@ -77,6 +79,8 @@ export function CopyableField({
           {value}
         </p>
         <button
+          type="button"
+          aria-label={copied ? 'Copied to clipboard' : 'Copy to clipboard'}
           onClick={handleCopy}
           className="flex-shrink-0 p-1.5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded transition-colors relative group"
           title={copied ? 'Copied!' : 'Copy to clipboard'}

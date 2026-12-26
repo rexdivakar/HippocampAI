@@ -350,6 +350,58 @@ class BiTemporalStore:
         valid_facts.sort(key=lambda f: f.system_time, reverse=True)
         return valid_facts[0]
 
+    def forget_memory(self, memory_id: str, user_id: Optional[str] = None) -> int:
+        """Delete bi-temporal fact versions linked to a forgotten memory."""
+        filters = {"user_id": user_id} if user_id else None
+        try:
+            points = self.qdrant.scroll_all(
+                collection_name=self.collection_name,
+                filters=filters,
+                page_size=1000,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Bi-temporal scroll failed during forget: %s", exc)
+            return 0
+        matching_ids: list[str] = []
+        for point in points:
+            payload = point.get("payload") or {}
+            metadata = payload.get("metadata") or {}
+            linked_lists = (
+                metadata.get("memory_ids"),
+                metadata.get("source_memory_ids"),
+                metadata.get("parent_memory_ids"),
+            )
+            linked = any(
+                isinstance(items, list) and memory_id in {str(item) for item in items}
+                for items in linked_lists
+            )
+            if (
+                str(metadata.get("memory_id")) == memory_id
+                or str(metadata.get("source_memory_id")) == memory_id
+                or str(payload.get("source")) == f"memory:{memory_id}"
+                or linked
+            ):
+                matching_ids.append(str(point["id"]))
+        if matching_ids:
+            self.qdrant.delete(collection_name=self.collection_name, ids=matching_ids)
+        return len(matching_ids)
+
+    def forget_user(self, user_id: str) -> int:
+        """Delete all bi-temporal fact versions belonging to a forgotten user."""
+        try:
+            points = self.qdrant.scroll_all(
+                collection_name=self.collection_name,
+                filters={"user_id": user_id},
+                page_size=1000,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Bi-temporal scroll failed during user forget: %s", exc)
+            return 0
+        ids = [str(point["id"]) for point in points]
+        if ids:
+            self.qdrant.delete(collection_name=self.collection_name, ids=ids)
+        return len(ids)
+
     def _build_query_filters(self, query: BiTemporalQuery) -> dict[str, Any]:
         """Build Qdrant filters from query parameters."""
         filters: dict[str, Any] = {"user_id": query.user_id}
