@@ -90,15 +90,17 @@ docker-compose ps
 
 **Note**: PostgreSQL schema is automatically initialized on first container start.
 
-### 3. Access Admin Dashboard
+### 3. Seed the First Admin and Access Admin Dashboard
 
-Open http://localhost:3001
+No default admin account or password is seeded by the schema. Create one with
+a strong password (minimum 12 characters) before signing in:
 
-**Default Admin Credentials:**
-- Email: `admin@hippocampai.com`
-- Password: `admin123`
+```bash
+DB_TYPE=postgres ADMIN_PASSWORD='<strong-password>' python scripts/init_admin.py
+```
 
-**IMPORTANT**: Change the default admin password in production!
+Then open http://localhost:3001 and sign in with `admin@hippocampai.com`
+(or the `ADMIN_EMAIL` you supplied).
 
 ### 4. Create Users and API Keys
 

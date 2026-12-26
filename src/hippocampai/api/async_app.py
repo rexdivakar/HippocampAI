@@ -186,6 +186,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         bm25_rebuild_page_size=config.bm25_rebuild_page_size,
         retrieval_search_workers=config.retrieval_search_workers,
     )
+    from hippocampai.api.deps import get_existing_memory_client
+
+    def _cleanup_shared_client_artifacts(
+        memory_id: str,
+        memory: Optional[Memory],
+        user_id: Optional[str],
+    ) -> None:
+        client = get_existing_memory_client()
+        if client is not None:
+            client.forget_memory_artifacts(memory_id, memory, user_id)
+
+    _service.register_artifact_cleanup(_cleanup_shared_client_artifacts)
+
     if mutation_store is not None:
         try:
             replayed = await _service.reconcile_pending_mutations(limit=100)
@@ -466,6 +479,14 @@ try:
     logger.info("Diagnostics routes registered successfully")
 except ImportError as e:
     logger.warning("Could not load diagnostics routes: %s", e)
+
+try:
+    from hippocampai.api.observability_routes import router as observability_router
+
+    app.include_router(observability_router)
+    logger.info("Observability overview routes registered successfully")
+except ImportError as e:
+    logger.warning("Could not load observability routes: %s", e)
 
 
 async def _audit_event(

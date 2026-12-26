@@ -22,6 +22,11 @@ def get_memory_client() -> MemoryClient:
     return _client
 
 
+def get_existing_memory_client() -> Optional[MemoryClient]:
+    """Return the shared client only if it has already been constructed."""
+    return _client
+
+
 # ============================================
 # Rate Limiting
 # ============================================

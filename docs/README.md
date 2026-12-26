@@ -1,6 +1,9 @@
 # HippocampAI Documentation
 
-Welcome to the comprehensive documentation for HippocampAI - the enterprise-grade memory engine for intelligent AI systems.
+Welcome to the documentation for HippocampAI. Current verified status and
+remaining gaps are tracked in [`GAP_REGISTER.md`](GAP_REGISTER.md) and
+[`ENGINEERING_PROGRESS.md`](ENGINEERING_PROGRESS.md); older guides may retain
+historical snapshots.
 
 **Last Updated**: 2026-02-11
 

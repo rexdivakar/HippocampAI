@@ -554,3 +554,73 @@ export interface ConsistencyStatus {
   tracked_entities?: number;
   [key: string]: unknown;
 }
+
+export interface ObservabilityOverview {
+  user_id: string;
+  deployment_profile: string;
+  database: {
+    type: string;
+    mutation_coordination: boolean;
+    lifecycle_state: boolean;
+  };
+  cache: {
+    backend: string;
+    max_entries: number;
+    max_bytes: number;
+  };
+  jobs: {
+    backend: string;
+    durable: boolean;
+    poll_seconds: number;
+    lease_seconds: number;
+    max_concurrency: number;
+    background_manager_attached: boolean;
+  };
+  llm: {
+    provider: string;
+    model: string;
+    fallback_provider?: string | null;
+    fallback_model?: string | null;
+    cloud_allowed: boolean;
+    circuit_breaker_enabled: boolean;
+    cost_estimation_enabled: boolean;
+  };
+  retrieval: {
+    top_k_qdrant: number;
+    top_k_final: number;
+    max_per_session: number;
+    max_per_type: number;
+    search_workers: number;
+  };
+  features: {
+    auth_enabled: boolean;
+    prometheus: boolean;
+    graph_retrieval: boolean;
+    truth_maintenance: boolean;
+    triggers: boolean;
+    prospective_memory: boolean;
+  };
+  consistency: {
+    enabled: boolean;
+    backend?: string;
+    operations_by_status?: Record<string, number>;
+    pending_operations?: number;
+    tombstones?: number;
+    entity_versions?: number;
+  };
+  tenant: {
+    total_memories: number;
+    active_memories: number;
+    archived_memories: number;
+    deleted_memories: number;
+    quarantined_memories: number;
+    total_characters: number;
+    total_estimated_tokens: number;
+    storage_bytes: number;
+    avg_memory_characters: number;
+    avg_memory_estimated_tokens: number;
+    by_type: Record<string, { count: number; chars: number; tokens: number }>;
+    created_by_day: Array<{ date: string; count: number }>;
+    errors: string[];
+  };
+}

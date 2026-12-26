@@ -91,25 +91,24 @@ if [ $? -eq 0 ]; then
         fi
     done
 
-    # Check default admin user
-    echo -e "\n${YELLOW}Checking default admin user...${NC}"
-    ADMIN_COUNT=$(PGPASSWORD="$POSTGRES_PASSWORD" psql -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" -d "$POSTGRES_DB" -t -c "SELECT COUNT(*) FROM users WHERE email = 'admin@hippocampai.com';" | xargs)
+    # Admin accounts are intentionally not seeded by the schema.
+    echo -e "\n${YELLOW}Checking admin user bootstrap...${NC}"
+    ADMIN_COUNT=$(PGPASSWORD="$POSTGRES_PASSWORD" psql -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" -d "$POSTGRES_DB" -t -c "SELECT COUNT(*) FROM users WHERE is_admin = true;" | xargs)
 
-    if [ "$ADMIN_COUNT" -eq 1 ]; then
-        echo -e "${GREEN}✓ Default admin user created${NC}"
-        echo -e "  Email: ${GREEN}admin@hippocampai.com${NC}"
-        echo -e "  Password: ${YELLOW}admin123${NC} (CHANGE THIS IN PRODUCTION!)"
+    if [ "$ADMIN_COUNT" -ge 1 ]; then
+        echo -e "${GREEN}✓ Admin user exists${NC}"
     else
-        echo -e "${RED}WARNING: Default admin user not found${NC}"
+        echo -e "${YELLOW}No admin user exists yet. Seed one with a strong password:${NC}"
+        echo "  DB_TYPE=postgres ADMIN_PASSWORD='<strong-password>' python scripts/init_admin.py"
     fi
 
     echo -e "\n${GREEN}========================================${NC}"
     echo -e "${GREEN}Schema initialization complete!${NC}"
     echo -e "${GREEN}========================================${NC}"
     echo -e "\nNext steps:"
-    echo "  1. Access admin UI: http://localhost:3001"
-    echo "  2. Login with admin@hippocampai.com / admin123"
-    echo "  3. Change the default admin password!"
+    echo "  1. Apply versioned metadata migrations: hippocampai-metadata --json migrate"
+    echo "  2. Seed admin: ADMIN_PASSWORD='<strong-password>' python scripts/init_admin.py"
+    echo "  3. Access admin UI: http://localhost:3001"
     echo "  4. Create users and API keys"
 
 else

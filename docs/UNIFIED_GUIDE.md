@@ -1,6 +1,7 @@
 # HippocampAI: Unified Guide - Testing, API, and Usage
 
-Complete guide for using, testing, and deploying HippocampAI - the enterprise-grade memory engine for intelligent AI systems.
+Guide for using, testing, and deploying HippocampAI. Check
+[`GAP_REGISTER.md`](GAP_REGISTER.md) for verified scope and remaining gaps.
 
 ## 📑 Table of Contents
 
@@ -320,7 +321,7 @@ HippocampAI/
 5. **🏢 Production-ready**: Battle-tested, well-documented
 6. **🆓 Open source**: No vendor lock-in
 
-**Choose HippocampAI for enterprise-grade memory management!** 🎉
+**Choose HippocampAI for open-source, self-hostable memory management.** 🎉
 
 ---
 

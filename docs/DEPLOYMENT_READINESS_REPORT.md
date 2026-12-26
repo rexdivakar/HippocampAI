@@ -1,22 +1,27 @@
-# HippocampAI Deployment Readiness Report
+# HippocampAI Deployment Readiness Report (HISTORICAL — NOT CURRENT VALIDATION)
 
-> **Historical snapshot (2026-02-11, version 0.3.0):** these readiness claims
-> were not re-validated against the current codebase and must not be treated as
-> proof of production readiness. See
-> [`ENGINEERING_PROGRESS.md`](ENGINEERING_PROGRESS.md),
+> **Superseded document.** Do not use this report for deployment approval. All
+> historical claims below are retained for audit history only; see the top
+> notice and current gap register for verified status.
+
+> **Historical snapshot (2026-02-11, version 0.3.0):** every readiness claim in
+> this document — including the 100% scores, parity counts and production
+> recommendation below — was produced for an earlier codebase and is retained
+> only as history. It is **not** current proof of production readiness and has
+> not been re-validated. Current verified state, tests and remaining gaps are
+> tracked in [`ENGINEERING_PROGRESS.md`](ENGINEERING_PROGRESS.md),
 > [`GAP_REGISTER.md`](GAP_REGISTER.md) and
-> [`PHASE4_DEPLOYMENT_PACKAGING.md`](PHASE4_DEPLOYMENT_PACKAGING.md) for the
-> current verified state, local test results and remaining gaps.
+> [`PHASE4_DEPLOYMENT_PACKAGING.md`](PHASE4_DEPLOYMENT_PACKAGING.md).
 
 **Date**: February 11, 2026
 **Version**: 0.3.0
-**Status**: ⚠️ **HISTORICAL / NOT CURRENT VALIDATION**
+**Status**: ❌ **HISTORICAL / SUPERSEDED — NOT CURRENT VALIDATION**
 
 ---
 
 ## Executive Summary
 
-HippocampAI has successfully passed all deployment readiness checks with a **100% pass rate** (20/20 checks). The project is production-ready with:
+Historical claim (not revalidated): an earlier automated check reported a **100% pass rate** (20/20 checks) and described the project as production-ready with:
 
 - ✅ Perfect code quality (all ruff checks passing)
 - ✅ 100% library-SaaS API integration parity
@@ -25,7 +30,7 @@ HippocampAI has successfully passed all deployment readiness checks with a **100
 - ✅ All dependencies properly configured
 - ✅ Monitoring and observability ready
 
-**Deployment Recommendation**: **APPROVED FOR PRODUCTION**
+**Historical Recommendation (superseded)**: APPROVED FOR PRODUCTION was recorded for the old release.
 
 ---
 
@@ -435,9 +440,10 @@ docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 **Approved By**: Automated Deployment Readiness Check
 **Date**: February 11, 2026
 **Score**: 100% (20/20 checks passed)
-**Status**: ✅ **APPROVED FOR PRODUCTION DEPLOYMENT**
+**Status**: ❌ **HISTORICAL ONLY — APPROVAL SUPERSEDED**
 
-**Recommendation**: The project is production-ready and can be deployed with confidence.
+**Recommendation**: None — use [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md) and
+[`GAP_REGISTER.md`](GAP_REGISTER.md) for current release decisions.
 
 ---
 

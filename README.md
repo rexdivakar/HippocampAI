@@ -6,7 +6,9 @@
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Documentation](https://img.shields.io/badge/docs-comprehensive-brightgreen.svg)](docs/)
 
-**HippocampAI** is a production-ready, enterprise-grade memory engine that transforms how AI systems remember, reason, and learn from interactions. It provides persistent, intelligent memory capabilities that enable AI agents to maintain context across sessions, understand user preferences, detect behavioral patterns, and deliver truly personalized experiences.
+**HippocampAI** is a persistent memory engine for AI systems, agents, and applications. It provides storage, hybrid retrieval, lifecycle management, and optional self-hosted platform services so AI systems can maintain context across sessions.
+
+> **Validation status:** deployment readiness is tracked in [`docs/GAP_REGISTER.md`](docs/GAP_REGISTER.md) and [`docs/ENGINEERING_PROGRESS.md`](docs/ENGINEERING_PROGRESS.md). Docker runtime validation, licensed benchmark leaderboard runs, live provider parity, and formal coverage targets remain incomplete; do not treat older readiness reports as current proof.
 
 > **The name "HippocampAI"** draws inspiration from the hippocampus - the brain region responsible for memory formation and retrieval - reflecting our mission to give AI systems human-like memory capabilities.
 

@@ -19,6 +19,8 @@ Registered engines (lazy-imported -- nothing breaks if the SDK isn't installed):
 - ``hippocampai`` -- the local HippocampAI ``MemoryClient`` (default)
 - ``mem0`` -- Mem0's ``Memory`` class via ``pip install mem0ai``
 - ``zep`` -- Zep Cloud via ``pip install zep-cloud`` (set ``ZEP_API_KEY``)
+- ``langgraph`` -- LangGraph in-memory semantic store via ``pip install
+  langgraph-checkpoint sentence-transformers``
 """
 
 from __future__ import annotations
@@ -44,9 +46,16 @@ def _build_zep() -> Any:
     return build_fn()
 
 
+def _build_langgraph() -> Any:
+    from bench.eval.engines.langgraph import build as build_fn
+
+    return build_fn()
+
+
 # Engine name -> zero-arg factory. Add a row to register a new engine.
 ENGINES: dict[str, Callable[[], Any]] = {
     "hippocampai": _build_hippocampai,
+    "langgraph": _build_langgraph,
     "mem0": _build_mem0,
     "zep": _build_zep,
 }

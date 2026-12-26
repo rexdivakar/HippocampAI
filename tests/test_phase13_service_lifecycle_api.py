@@ -433,3 +433,42 @@ class TestLifecycleRoutes:
         with pytest.raises(Exception) as foreign:
             await lifecycle_routes.get_lifecycle_retention_policy("p1", other_request, service)
         assert getattr(foreign.value, "status_code", None) == 404
+
+
+class TestServiceArtifactCleanupCallbacks:
+    @pytest.mark.asyncio
+    async def test_delete_notifies_registered_cleanup_hooks_best_effort(self, service):
+        created = await service.create_memory(
+            text="Alice stores a forgettable artifact", user_id="alice", importance=5.0
+        )
+        calls: list[tuple[str, str | None, str | None]] = []
+
+        def failing_hook(memory_id, memory, user_id):
+            raise RuntimeError("injected cleanup failure")
+
+        service.register_artifact_cleanup(
+            lambda memory_id, memory, user_id: calls.append(
+                (memory_id, getattr(memory, "user_id", None), user_id)
+            )
+        )
+        service.register_artifact_cleanup(
+            lambda memory_id, memory, user_id: calls.append(
+                (memory_id, getattr(memory, "user_id", None), user_id)
+            )
+        )
+        service.register_artifact_cleanup(failing_hook)
+        service.register_artifact_cleanup(
+            lambda memory_id, memory, user_id: calls.append(
+                ("after-failure", getattr(memory, "user_id", None), user_id)
+            )
+        )
+
+        assert await service.delete_memory(created.id, reason="deleted") is True
+        assert calls[:2] == [(created.id, "alice", "alice"), (created.id, "alice", "alice")]
+        assert calls[-1] == ("after-failure", "alice", "alice")
+        # Duplicate registration is idempotent.
+        hook_calls = [0]
+        hook = lambda *_: hook_calls.__setitem__(0, hook_calls[0] + 1)  # noqa: E731
+        service.register_artifact_cleanup(hook)
+        service.register_artifact_cleanup(hook)
+        assert service._artifact_cleanup_callbacks.count(hook) == 1

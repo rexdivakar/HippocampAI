@@ -560,11 +560,31 @@ class MemoryClient:
         agent_id: Optional[str],
         run_id: Optional[str],
         visibility: Optional[str],
+        *,
+        metadata: Optional[dict[str, Any]] = None,
+        confidence: Optional[float] = None,
+        created_at: Optional[datetime] = None,
+        updated_at: Optional[datetime] = None,
+        memory_id: Optional[str] = None,
     ) -> Memory:
         """Create and enrich initial memory object."""
         expires_at = None
         if ttl_days is not None:
             expires_at = datetime.now(timezone.utc) + timedelta(days=ttl_days)
+
+        extra: dict[str, Any] = {}
+        if metadata is not None:
+            extra["metadata"] = dict(metadata)
+        if confidence is not None:
+            extra["confidence"] = confidence
+        if created_at is not None:
+            extra["created_at"] = created_at
+        if updated_at is not None:
+            extra["updated_at"] = updated_at
+        if memory_id is not None:
+            if not str(memory_id).strip():
+                raise ValueError("memory_id must not be blank")
+            extra["id"] = str(memory_id)
 
         memory = Memory(
             text=text,
@@ -572,11 +592,12 @@ class MemoryClient:
             session_id=session_id,
             type=MemoryType(type),
             importance=(importance if importance is not None else self.scorer.score(text, type)),
-            tags=tags or [],
+            tags=list(tags or []),
             expires_at=expires_at,
             agent_id=agent_id,
             run_id=run_id,
             visibility=visibility or MemoryVisibility.PRIVATE.value,
+            **extra,
         )
 
         # Auto-enrich with semantic categorization
@@ -952,8 +973,49 @@ class MemoryClient:
         auto_resolve_conflicts: bool = False,
         resolution_strategy: str = "temporal",
     ) -> Memory:
+        """Store a memory. See ``_remember_record`` for full options."""
+        return self._remember_record(
+            text=text,
+            user_id=user_id,
+            session_id=session_id,
+            type=type,
+            importance=importance,
+            tags=tags,
+            ttl_days=ttl_days,
+            agent_id=agent_id,
+            run_id=run_id,
+            visibility=visibility,
+            auto_resolve_conflicts=auto_resolve_conflicts,
+            resolution_strategy=resolution_strategy,
+        )
+
+    def _remember_record(
+        self,
+        text: str,
+        user_id: str,
+        session_id: Optional[str] = None,
+        type: str = "fact",
+        importance: Optional[float] = None,
+        tags: Optional[list[str]] = None,
+        ttl_days: Optional[int] = None,
+        agent_id: Optional[str] = None,
+        run_id: Optional[str] = None,
+        visibility: Optional[str] = None,
+        auto_resolve_conflicts: bool = False,
+        resolution_strategy: str = "temporal",
+        *,
+        metadata: Optional[dict[str, Any]] = None,
+        confidence: Optional[float] = None,
+        created_at: Optional[datetime] = None,
+        updated_at: Optional[datetime] = None,
+        memory_id: Optional[str] = None,
+    ) -> Memory:
         """
         Store a memory with optional automatic conflict resolution.
+
+        The trailing keyword-only ``metadata``, ``confidence``, ``created_at``,
+        ``updated_at`` and ``memory_id`` arguments are used by portable
+        restore/import callers to preserve exported record fields.
 
         Args:
             text: Memory text content
@@ -1016,6 +1078,11 @@ class MemoryClient:
                 agent_id,
                 run_id,
                 visibility,
+                metadata=metadata,
+                confidence=confidence,
+                created_at=created_at,
+                updated_at=updated_at,
+                memory_id=memory_id,
             )
             logger.info(f"Enrichment completed for text '{memory.text[:50]}'")
             self.telemetry.add_event(trace_id, "semantic_enrichment", status="success")
@@ -1558,6 +1625,7 @@ class MemoryClient:
         expires_at: Optional[datetime],
         trace_id: str,
         confidence: Optional[float] = None,
+        replace_metadata: bool = False,
     ) -> Optional[list[float]]:
         """Apply updates to memory and return new vector if text changed."""
         vector = None
@@ -1574,7 +1642,10 @@ class MemoryClient:
         if tags is not None:
             memory.tags = tags
         if metadata is not None:
-            memory.metadata.update(metadata)
+            if replace_metadata:
+                memory.metadata = dict(metadata)
+            else:
+                memory.metadata.update(metadata)
         if expires_at is not None:
             memory.expires_at = expires_at
         if confidence is not None:
@@ -1633,10 +1704,36 @@ class MemoryClient:
         confidence: Optional[float] = None,
         raise_on_error: bool = False,
     ) -> Optional[Memory]:
+        """Update an existing memory. See ``_update_memory_record`` for options."""
+        return self._update_memory_record(
+            memory_id=memory_id,
+            text=text,
+            importance=importance,
+            tags=tags,
+            metadata=metadata,
+            expires_at=expires_at,
+            confidence=confidence,
+            raise_on_error=raise_on_error,
+        )
+
+    def _update_memory_record(
+        self,
+        memory_id: str,
+        text: Optional[str] = None,
+        importance: Optional[float] = None,
+        tags: Optional[list[str]] = None,
+        metadata: Optional[dict[str, Any]] = None,
+        expires_at: Optional[datetime] = None,
+        confidence: Optional[float] = None,
+        raise_on_error: bool = False,
+        *,
+        replace_metadata: bool = False,
+    ) -> Optional[Memory]:
         """Update an existing memory.
 
         Returns None if the memory does not exist. A failed update also returns None,
-        unless ``raise_on_error`` is set.
+        unless ``raise_on_error`` is set. ``replace_metadata`` replaces the metadata
+        dict instead of merging into it (used by portable restore/rollback).
         """
         trace_id = self.telemetry.start_trace(
             operation=OperationType.UPDATE,
@@ -1663,7 +1760,15 @@ class MemoryClient:
             memory = Memory(**memory_data["payload"])
             previous_snapshot = memory.model_dump(mode="json")
             vector = self._apply_memory_updates(
-                memory, text, importance, tags, metadata, expires_at, trace_id, confidence
+                memory,
+                text,
+                importance,
+                tags,
+                metadata,
+                expires_at,
+                trace_id,
+                confidence,
+                replace_metadata=replace_metadata,
             )
 
             durable_operation_id: Optional[str] = None
@@ -1820,6 +1925,24 @@ class MemoryClient:
             if raise_on_error:
                 raise
             return None
+
+    def forget_memory_artifacts(
+        self,
+        memory_id: str,
+        memory: Optional[Memory] = None,
+        user_id: Optional[str] = None,
+    ) -> None:
+        """Best-effort cleanup of derived state owned by this client instance.
+
+        Used by the self-hosted API service (which shares Qdrant/metadata with a
+        lazily constructed MemoryClient used by graph/session/prospective routes)
+        after a memory delete or tombstone.
+        """
+        self._forget_memory_artifacts(memory_id, memory, user_id)
+        try:
+            self.telemetry.forget_memory(memory_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Telemetry cleanup failed for deleted memory %s: %s", memory_id, exc)
 
     def _forget_memory_artifacts(
         self,

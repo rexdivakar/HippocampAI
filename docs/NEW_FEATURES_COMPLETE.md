@@ -1,6 +1,9 @@
 # HippocampAI - New Features Documentation
 
-This document covers the advanced features added to HippocampAI for enterprise-grade memory management.
+> Historical feature snapshot; validate current behavior against tests and the
+> gap register.
+
+This document covers advanced features added to HippocampAI for memory management.
 
 ## Table of Contents
 

@@ -1,6 +1,11 @@
 # Why We Built HippocampAI
 
-**The Story Behind the Enterprise-Grade Memory Engine for AI**
+> **Historical narrative:** performance, type-safety and test-pass figures in
+> this story describe an earlier snapshot and are not current release gates.
+> See [`GAP_REGISTER.md`](GAP_REGISTER.md) and
+> [`ENGINEERING_PROGRESS.md`](ENGINEERING_PROGRESS.md) for verified status.
+
+**The Story Behind the Memory Engine for AI**
 
 ---
 

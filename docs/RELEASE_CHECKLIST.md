@@ -51,6 +51,12 @@ items complete unless the referenced command/run actually produced evidence.
       reviewed; circuit breaker settings tuned.
 - [ ] Authentication/admin/tenant ownership tests pass; request body limits and
       login throttling configured.
+- [ ] Admin bootstrap uses explicit `scripts/init_admin.py` with strong
+      `ADMIN_PASSWORD`; no default `admin123` or hardcoded Flower password
+      appears in scripts/docs; Flower credentials come from environment.
+- [ ] Observability overview (`GET /api/observability/overview`) owner-scope and
+      secret/path exclusion tests pass; frontend ObservabilityPage Vitest/axe
+      checks pass.
 
 ## 4b. Telemetry export
 - [ ] Confirm `mypy src --ignore-missing-imports`, `pip-audit`, Trivy and Gitleaks
@@ -65,6 +71,8 @@ items complete unless the referenced command/run actually produced evidence.
       (Recall@5/Hit@5/MRR/nDCG, P50/P95/P99, throughput, storage amplification).
 - [ ] Run deterministic smoke baseline/eval on release candidate; do not publish
       superiority claims without matched reproducible runs.
+- [ ] MemoryAgentBench local loader/export smoke and engine-adapter selection
+      (`--engine`) checked when benchmark datasets are available.
 - [ ] Licensed LongMemEval/LoCoMo/MemoryAgentBench runs remain scheduled/blocked
       until datasets and environment are available.
 

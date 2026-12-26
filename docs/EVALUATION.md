@@ -31,11 +31,12 @@ answer). QA accuracy does not — it only needs the gold answer.
 ## Architecture
 
 ```
-datasets.py   EvalSample model + loaders (LOCOMO, LongMemEval, bundled synthetic)
+datasets.py   EvalSample model + loaders (LOCOMO, LongMemEval, MemoryAgentBench, bundled synthetic)
 metrics.py    recall@k, precision@k, MRR, nDCG
 judge.py      LLM-as-judge (answer-from-context, then grade) via provider adapters
 harness.py    ingest -> retrieve -> (answer -> judge) -> aggregate metrics + report
 run_eval.py   CLI entry point
+engines/      harness-compatible adapters for HippocampAI, Mem0 and Zep
 ```
 
 For each conversation the harness ingests every message under a fresh synthetic user,
@@ -81,12 +82,36 @@ python -m bench.eval.run_eval --dataset longmemeval --path ./longmemeval.json \
     --no-qa --max-samples 50
 ```
 
+### MemoryAgentBench local export (JSON, JSONL, or Parquet)
+
+MemoryAgentBench rows hold one long `context` plus parallel `questions`/`answers`
+lists. Download a split from HuggingFace (`ai-hyz/MemoryAgentBench`) to a local
+file, then evaluate with LLM-judged QA accuracy:
+
+```bash
+python -m bench.eval.run_eval --dataset memoryagentbench \
+    --path ./mab_conflict_resolution.jsonl \
+    --source factconsolidation_sh_6k \
+    --max-samples 1 --output reports/mab_factconsolidation
+```
+
+The loader chunks the context deterministically (paragraph-aware, default 1200
+characters; override with `--chunk-chars`) and ingests every chunk as a message.
+MemoryAgentBench does not annotate per-chunk evidence, so retrieval metrics are
+reported as unevaluated and QA accuracy is the primary signal. Rows are local
+only — the harness never downloads datasets. Use `--engine
+langgraph|mem0|zep` to run a matching engine adapter from `bench.eval.engines`
+(requires its optional SDK and credentials); the default is `hippocampai`.
+
 ### CLI options
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--dataset` | `synthetic` | `synthetic`, `locomo`, or `longmemeval` |
-| `--path` | — | Path to the benchmark JSON (required for locomo/longmemeval) |
+| `--dataset` | `synthetic` | `synthetic`, `locomo`, `longmemeval`, or `memoryagentbench` |
+| `--engine` | `hippocampai` | Engine adapter (`hippocampai`, `langgraph`, `mem0`, `zep`) |
+| `--path` | — | Path to the benchmark file (required for all but synthetic) |
+| `--source` | — | Optional MemoryAgentBench sub-dataset/source filter |
+| `--chunk-chars` | `1200` | MemoryAgentBench context chunk size in characters |
 | `--k` | `10` | Top-k for retrieval |
 | `--no-qa` | off | Skip LLM-judge QA; retrieval metrics only |
 | `--max-samples` | all | Limit number of conversations evaluated |
@@ -103,6 +128,9 @@ yourself and pass its path with `--path` (there is no auto-download). The bundle
 - **`LocomoDataset`** — reads LOCOMO's `conversation.session_N` turns and `qa` array.
 - **`LongMemEvalDataset`** — reads `haystack_sessions` plus `answer_session_ids` /
   per-turn `has_answer` flags for turn-level evidence. Session-only labels do not supply turn-level gold evidence. The loader preserves session dates and LOCOMO image captions.
+- **`MemoryAgentBenchDataset`** — reads HuggingFace-style JSON/JSONL/Parquet rows
+  (`context`, `questions`, `answers`, `metadata`), accepts JSON-encoded list/dict
+  cells, filters by `metadata.source`, and flattens multiple acceptable answers.
 - **`SyntheticDataset`** — a small worked example; a plumbing test, not a benchmark score.
 
 ### Caveat: LOCOMO category encoding

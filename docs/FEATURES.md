@@ -1,6 +1,10 @@
-# HippocampAI - Complete Feature Documentation
+# HippocampAI - Feature Documentation
 
-This document provides comprehensive documentation for all memory management features in HippocampAI, including core capabilities and advanced features.
+> **Historical feature catalogue:** examples and old test-count claims may not
+> reflect the current API or verified test matrix. Validate against your pinned
+> release and consult [`GAP_REGISTER.md`](GAP_REGISTER.md) for current status.
+
+This document describes memory management features in HippocampAI, including core capabilities and advanced features.
 
 ## Table of Contents
 

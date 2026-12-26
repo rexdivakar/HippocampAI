@@ -2,7 +2,7 @@
 
 ## Overview
 
-HippocampAI is a **production-ready autonomous memory engine** designed for LLM agents with enterprise-grade features:
+HippocampAI is a **persistent autonomous memory engine** designed for LLM agents with optional self-hosted platform services. For verified capabilities and remaining gaps, see [`GAP_REGISTER.md`](GAP_REGISTER.md) and [`ENGINEERING_PROGRESS.md`](ENGINEERING_PROGRESS.md).
 
 - **Type-Safe Architecture** - Comprehensive type safety with Pylance/MyPy support
 - **Hybrid Retrieval** - Combines semantic, BM25, and reranking for optimal recall

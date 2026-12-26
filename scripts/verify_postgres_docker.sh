@@ -86,10 +86,10 @@ done
 echo -e "\n${YELLOW}Checking default admin user...${NC}"
 ADMIN_COUNT=$(docker exec hippocampai-postgres psql -U hippocampai -d hippocampai -t -c "SELECT COUNT(*) FROM users WHERE email = 'admin@hippocampai.com' AND is_admin = true;" 2>/dev/null | xargs)
 
-if [ "$ADMIN_COUNT" -eq 1 ]; then
-    echo -e "  ${GREEN}✓${NC} Admin user exists (admin@hippocampai.com)"
+if [ "$ADMIN_COUNT" -ge 1 ]; then
+    echo -e "  ${GREEN}✓${NC} Admin user exists"
 else
-    echo -e "  ${RED}✗${NC} Admin user not found"
+    echo -e "  ${YELLOW}!${NC} No admin user seeded; run scripts/init_admin.py with ADMIN_PASSWORD"
 fi
 
 # Count records
@@ -107,9 +107,9 @@ if [ ${#MISSING_TABLES[@]} -eq 0 ]; then
     echo -e "${GREEN}========================================${NC}"
     echo -e "\nYour database is ready to use!"
     echo -e "\n${YELLOW}Quick Start:${NC}"
-    echo -e "  1. Access admin UI: http://localhost:3001"
-    echo -e "  2. Login: ${GREEN}admin@hippocampai.com${NC} / ${YELLOW}admin123${NC}"
-    echo -e "  3. ${RED}IMPORTANT:${NC} Change the default admin password!"
+    echo -e "  1. Apply metadata migrations: hippocampai-metadata --json migrate"
+    echo -e "  2. Seed admin: ADMIN_PASSWORD='<strong-password>' python scripts/init_admin.py"
+    echo -e "  3. Access admin UI: http://localhost:3001"
     exit 0
 else
     echo -e "${RED}✗ Schema verification failed!${NC}"
