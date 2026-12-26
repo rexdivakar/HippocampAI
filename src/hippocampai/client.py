@@ -10,6 +10,11 @@ import numpy as np
 from hippocampai.adapters.factory import create_llm
 from hippocampai.adapters.llm_base import BaseLLM
 from hippocampai.config import Config, get_config
+from hippocampai.consistency import (
+    MemoryMutationCoordinator,
+    MutationStore,
+    request_hash,
+)
 from hippocampai.embed.embedder import get_embedder
 from hippocampai.graph import RelationType
 from hippocampai.graph.knowledge_graph import KnowledgeGraph
@@ -213,6 +218,19 @@ class MemoryClient:
         )
 
         # Initialize components
+        self.mutation_coordinator: Optional[MemoryMutationCoordinator] = None
+        if getattr(self.config, "enable_mutation_coordination", True):
+            try:
+                self.mutation_coordinator = MemoryMutationCoordinator(
+                    MutationStore(self.config.sqlite_path)
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Mutation coordination unavailable for SQLite path %s: %s",
+                    self.config.sqlite_path,
+                    type(exc).__name__,
+                )
+
         self.qdrant = QdrantStore(
             url=self.config.qdrant_url,
             api_key=self.config.qdrant_api_key,
@@ -648,8 +666,43 @@ class MemoryClient:
                 return existing, None
 
         lock.ensure_held()
-        collection = self._store_memory_in_qdrant(memory, trace_id, vector)
-        self.retriever.add_to_corpus(memory.id, memory.text, collection, user_id=memory.user_id)
+        collection: str = memory.collection_name(
+            self.config.collection_facts, self.config.collection_prefs
+        )
+        coordinator = getattr(self, "mutation_coordinator", None)
+        durable_operation_id: Optional[str] = None
+        if coordinator is not None:
+            coordinator.ensure_not_tombstoned(memory.id)
+            payload = {
+                "memory": memory.model_dump(mode="json"),
+                "collection": collection,
+            }
+            record, _ = coordinator.begin(
+                user_id=memory.user_id,
+                memory_id=memory.id,
+                operation="create",
+                payload=payload,
+                request_digest=request_hash({"op": "create", **payload}),
+            )
+            durable_operation_id = record.operation_id
+        try:
+            collection = self._store_memory_in_qdrant(memory, trace_id, vector)
+            self.retriever.add_to_corpus(memory.id, memory.text, collection, user_id=memory.user_id)
+        except Exception as exc:
+            if coordinator is not None and durable_operation_id is not None:
+                coordinator.fail(durable_operation_id, str(exc), retryable=True)
+            raise
+        if coordinator is not None and durable_operation_id is not None:
+            coordinator.complete(
+                durable_operation_id,
+                result=memory.model_dump(mode="json"),
+                mark_version={
+                    "memory_id": memory.id,
+                    "user_id": memory.user_id,
+                    "create": True,
+                    "deleted": False,
+                },
+            )
         return memory, collection
 
     def _store_memory_in_qdrant(self, memory: Memory, trace_id: str, vector: np.ndarray) -> str:
@@ -1112,10 +1165,17 @@ class MemoryClient:
                 else SearchMode.HYBRID
             )
             candidate_k = k
+            coordinator = getattr(self, "mutation_coordinator", None)
+            tombstoned_ids = (
+                coordinator.store.get_tombstone_ids(user_id) if coordinator is not None else set()
+            )
             if self.truth_maintenance:
                 inactive_ids = self.truth_maintenance.get_inactive_memory_ids(user_id)
-                if inactive_ids:
-                    candidate_k = min(k + len(inactive_ids), max(k, self.config.top_k_qdrant))
+                excluded_count = len(inactive_ids) + len(tombstoned_ids)
+                if excluded_count:
+                    candidate_k = min(k + excluded_count, max(k, self.config.top_k_qdrant))
+            elif tombstoned_ids:
+                candidate_k = min(k + len(tombstoned_ids), max(k, self.config.top_k_qdrant))
             results = cast(
                 list[Any],
                 self.retriever.retrieve(
@@ -1127,6 +1187,11 @@ class MemoryClient:
                     search_mode=search_mode,
                 ),
             )
+            if tombstoned_ids:
+                results = cast(
+                    list[Any],
+                    [result for result in results if str(result.memory.id) not in tombstoned_ids],
+                )
             if self.truth_maintenance:
                 from hippocampai.pipeline.truth_maintenance import BeliefState
 
@@ -1142,8 +1207,9 @@ class MemoryClient:
                         )
                         is None
                         or belief.state == BeliefState.ACTIVE
-                    ][:k],
+                    ],
                 )
+            results = results[:k]
             self.telemetry.add_event(
                 trace_id, "hybrid_retrieval", status="success", results_count=len(results)
             )
@@ -1521,6 +1587,11 @@ class MemoryClient:
         )
 
         try:
+            coordinator = getattr(self, "mutation_coordinator", None)
+            if coordinator is not None and coordinator.is_tombstoned(memory_id):
+                logger.warning(f"Memory {memory_id} is durably deleted")
+                self.telemetry.end_trace(trace_id, status="error", result={"error": "not_found"})
+                return None
             # Find memory in collections
             memory_data, collection = self._find_memory_in_collections(
                 memory_id, trace_id, raise_on_error=raise_on_error
@@ -1537,25 +1608,71 @@ class MemoryClient:
                 memory, text, importance, tags, metadata, expires_at, trace_id, confidence
             )
 
+            durable_operation_id: Optional[str] = None
+            if coordinator is not None:
+                update_payload = {
+                    "memory": memory.model_dump(mode="json"),
+                    "collection": collection,
+                }
+                record, _ = coordinator.begin(
+                    user_id=memory.user_id,
+                    memory_id=memory_id,
+                    operation="update",
+                    payload=update_payload,
+                    request_digest=request_hash({"op": "update", **update_payload}),
+                )
+                durable_operation_id = record.operation_id
+
             # Update in Qdrant
             self.telemetry.add_event(trace_id, "update_vector_store", status="in_progress")
-            if vector is not None:
-                self.qdrant.upsert(
+            try:
+                if vector is not None:
+                    self.qdrant.upsert(
+                        collection_name=collection,
+                        id=memory_id,
+                        vector=np.array(vector),
+                        payload=memory.model_dump(mode="json"),
+                    )
+                elif not self.qdrant.update(
                     collection_name=collection,
                     id=memory_id,
-                    vector=np.array(vector),
                     payload=memory.model_dump(mode="json"),
-                )
-            elif not self.qdrant.update(
-                collection_name=collection,
-                id=memory_id,
-                payload=memory.model_dump(mode="json"),
-            ):
-                raise RuntimeError(f"Qdrant did not update memory {memory_id}")
-            if text is not None:
-                self.retriever.update_in_corpus(memory_id, memory.text, collection)
+                ):
+                    raise RuntimeError(f"Qdrant did not update memory {memory_id}")
+                if text is not None:
+                    self.retriever.update_in_corpus(memory_id, memory.text, collection)
+            except Exception as exc:
+                if coordinator is not None and durable_operation_id is not None:
+                    coordinator.fail(durable_operation_id, str(exc), retryable=True)
+                raise
             self.telemetry.add_event(trace_id, "update_vector_store", status="success")
             self.kv_store.set_memory(memory.id, memory.model_dump(mode="json"))
+            if coordinator is not None and durable_operation_id is not None:
+                if coordinator.is_tombstoned(memory_id):
+                    try:
+                        self.qdrant.delete(collection_name=collection, ids=[memory_id])
+                    except Exception as cleanup_exc:  # noqa: BLE001
+                        logger.warning(
+                            "Failed to remove stale upsert for %s: %s", memory_id, cleanup_exc
+                        )
+                    coordinator.store.compensate_operation(
+                        durable_operation_id, "tombstoned_during_update"
+                    )
+                    self.kv_store.delete_memory(memory_id)
+                    self.telemetry.end_trace(
+                        trace_id, status="error", result={"error": "not_found"}
+                    )
+                    return None
+                coordinator.complete(
+                    durable_operation_id,
+                    result=memory.model_dump(mode="json"),
+                    mark_version={
+                        "memory_id": memory.id,
+                        "user_id": memory.user_id,
+                        "create": False,
+                        "deleted": False,
+                    },
+                )
             if self.truth_maintenance:
                 self.truth_maintenance.update_memory_belief(
                     memory.id,
@@ -1734,6 +1851,21 @@ class MemoryClient:
         Returns False if the memory does not exist or belongs to someone other than
         ``user_id``. A failed delete also returns False, unless ``raise_on_error`` is set.
         """
+        return self._delete_memory(
+            memory_id,
+            user_id=user_id,
+            raise_on_error=raise_on_error,
+            reason="deleted",
+        )
+
+    def _delete_memory(
+        self,
+        memory_id: str,
+        user_id: Optional[str] = None,
+        raise_on_error: bool = False,
+        reason: str = "deleted",
+    ) -> bool:
+        """Delete implementation with an explicit durable tombstone reason."""
         # Start telemetry trace
         trace_id = self.telemetry.start_trace(
             operation=OperationType.DELETE,
@@ -1742,6 +1874,11 @@ class MemoryClient:
         )
 
         try:
+            coordinator = getattr(self, "mutation_coordinator", None)
+            if coordinator is not None and coordinator.is_tombstoned(memory_id):
+                logger.warning(f"Memory {memory_id} is already durably deleted")
+                self.telemetry.end_trace(trace_id, status="error", result={"error": "not_found"})
+                return False
             # Try both collections
             deleted = False
             deleted_memory: Optional[Memory] = None
@@ -1764,8 +1901,47 @@ class MemoryClient:
                         deleted_memory = Memory(**memory_data["payload"])
                     except Exception:
                         deleted_memory = None
-                    self.qdrant.delete(collection_name=coll, ids=[memory_id])
-                    self.retriever.remove_from_corpus([memory_id], coll)
+                    durable_operation_id: Optional[str] = None
+                    if coordinator is not None:
+                        if deleted_memory is not None:
+                            delete_owner = deleted_memory.user_id
+                            delete_memory_dump = deleted_memory.model_dump(mode="json")
+                        else:
+                            delete_owner = str(memory_data["payload"].get("user_id") or "unknown")
+                            delete_memory_dump = memory_data["payload"]
+                        delete_payload = {
+                            "memory": delete_memory_dump,
+                            "collection": coll,
+                            "reason": reason,
+                        }
+                        record, _ = coordinator.begin(
+                            user_id=delete_owner,
+                            memory_id=memory_id,
+                            operation="delete",
+                            payload=delete_payload,
+                            request_digest=request_hash({"op": "delete", **delete_payload}),
+                            tombstone_reason=reason,
+                            tombstone_metadata={"reason": reason},
+                        )
+                        durable_operation_id = record.operation_id
+                    try:
+                        self.qdrant.delete(collection_name=coll, ids=[memory_id])
+                        self.retriever.remove_from_corpus([memory_id], coll)
+                    except Exception as exc:
+                        if coordinator is not None and durable_operation_id is not None:
+                            coordinator.fail(durable_operation_id, str(exc), retryable=True)
+                        raise
+                    if coordinator is not None and durable_operation_id is not None:
+                        coordinator.complete(
+                            durable_operation_id,
+                            result={"deleted": True, "memory_id": memory_id, "reason": reason},
+                            mark_version={
+                                "memory_id": memory_id,
+                                "user_id": delete_owner,
+                                "deleted": True,
+                                "create": False,
+                            },
+                        )
                     deleted = True
                     self.telemetry.add_event(trace_id, f"delete_from_{coll}", status="success")
                     break
@@ -1840,6 +2016,134 @@ class MemoryClient:
         """Explicit forget alias for delete_memory with full derivation invalidation."""
         return self.delete_memory(memory_id, user_id=user_id, raise_on_error=raise_on_error)
 
+    def consistency_status(self) -> dict[str, Any]:
+        """Return durable mutation outbox/tombstone/version statistics."""
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is None:
+            return {"enabled": False}
+        return {"enabled": True, **coordinator.status()}
+
+    def list_tombstones(self, user_id: Optional[str] = None) -> list[dict[str, Any]]:
+        """List durable deletion tombstones."""
+        coordinator = getattr(self, "mutation_coordinator", None)
+        return coordinator.list_tombstones(user_id=user_id) if coordinator is not None else []
+
+    def list_consistency_operations(
+        self,
+        *,
+        status: Optional[str] = None,
+        user_id: Optional[str] = None,
+        memory_id: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """List durable mutation outbox operations."""
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is None:
+            return []
+        return coordinator.list_operations(
+            status=status, user_id=user_id, memory_id=memory_id, limit=limit
+        )
+
+    def reconcile_pending_mutations(self, limit: int = 100) -> dict[str, Any]:
+        """Replay pending durable mutations into Qdrant/cache without resurrection."""
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is None:
+            return {
+                "enabled": False,
+                "checked": 0,
+                "completed": 0,
+                "compensated": 0,
+                "failed": 0,
+                "errors": [],
+            }
+
+        def _replay(record: Any) -> dict[str, Any]:
+            payload = record.payload
+            if record.operation in {"create", "update"}:
+                memory_data = payload.get("memory") if isinstance(payload, dict) else None
+                if not isinstance(memory_data, dict):
+                    raise ValueError("Pending mutation payload missing memory snapshot")
+                memory = Memory(**memory_data)
+                collection = (payload.get("collection") if isinstance(payload, dict) else None) or (
+                    memory.collection_name(
+                        self.config.collection_facts, self.config.collection_prefs
+                    )
+                )
+                vector = self.embedder.encode_single(memory.text)
+                self.qdrant.upsert(
+                    collection_name=collection,
+                    id=memory.id,
+                    vector=vector,
+                    payload=memory.model_dump(mode="json"),
+                )
+                self.retriever.add_to_corpus(
+                    memory.id, memory.text, collection, user_id=memory.user_id
+                )
+                kv_store = getattr(self, "kv_store", None)
+                if kv_store is not None:
+                    try:
+                        kv_store.set_memory(memory.id, memory.model_dump(mode="json"))
+                    except Exception:  # noqa: BLE001
+                        logger.debug("Cache replay skipped for %s", memory.id)
+                is_new = (
+                    record.operation == "create"
+                    and coordinator.store.get_current_version(memory.id) == 0
+                )
+                return {
+                    "result": memory.model_dump(mode="json"),
+                    "_mark_version": {
+                        "memory_id": memory.id,
+                        "user_id": memory.user_id,
+                        "create": is_new,
+                        "deleted": False,
+                    },
+                }
+            if record.operation == "delete":
+                memory_data = payload.get("memory") if isinstance(payload, dict) else None
+                collection = payload.get("collection") if isinstance(payload, dict) else None
+                if not collection and isinstance(memory_data, dict):
+                    collection = Memory(**memory_data).collection_name(
+                        self.config.collection_facts, self.config.collection_prefs
+                    )
+                if not collection:
+                    raise ValueError("Delete replay payload missing collection")
+                self.qdrant.delete(collection_name=collection, ids=[record.memory_id])
+                self.retriever.remove_from_corpus([record.memory_id], collection)
+                kv_store = getattr(self, "kv_store", None)
+                if kv_store is not None:
+                    try:
+                        kv_store.delete_memory(record.memory_id)
+                    except Exception:  # noqa: BLE001
+                        logger.debug("Cache delete replay skipped for %s", record.memory_id)
+                return {
+                    "result": {"deleted": True, "memory_id": record.memory_id},
+                    "_mark_version": {
+                        "memory_id": record.memory_id,
+                        "user_id": record.user_id,
+                        "create": False,
+                        "deleted": True,
+                    },
+                }
+            raise ValueError(f"Unsupported pending operation: {record.operation}")
+
+        outcome: dict[str, Any] = coordinator.reconcile_pending(_replay, limit=limit)
+        return outcome
+
+    def reconcile_orphan_memories(
+        self, user_id: Optional[str] = None, limit: int = 10000
+    ) -> dict[str, Any]:
+        """Detect and purge Qdrant records hidden by durable tombstones."""
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is None:
+            return {
+                "enabled": False,
+                "orphans_found": 0,
+                "orphans_deleted": 0,
+                "collections": [],
+            }
+        result = coordinator.purge_orphans(self.qdrant, user_id=user_id, limit=limit)
+        return {"enabled": True, **result}
+
     def create_retention_policy(
         self,
         name: str,
@@ -1902,6 +2206,9 @@ class MemoryClient:
             ...     print(f"Found: {memory.text}")
         """
         try:
+            coordinator = getattr(self, "mutation_coordinator", None)
+            if coordinator is not None and coordinator.is_tombstoned(memory_id):
+                return None
             # Try facts collection first
             result = self.qdrant.get(
                 collection_name=self.config.collection_facts,
@@ -1978,8 +2285,15 @@ class MemoryClient:
             if "tags" in filters:
                 qdrant_filters["tags"] = filters["tags"]
 
+            coordinator = getattr(self, "mutation_coordinator", None)
+            tombstoned_ids = (
+                coordinator.store.get_tombstone_ids(user_id) if coordinator is not None else set()
+            )
+
             def matches(memory: Memory) -> bool:
                 """Apply the filters that are not part of the Qdrant query."""
+                if memory.id in tombstoned_ids:
+                    return False
                 if not include_expired and memory.is_expired():
                     return False
                 if min_importance is not None and memory.importance < min_importance:
@@ -2058,7 +2372,7 @@ class MemoryClient:
                         expired_ids.append(data["id"])
 
                 for memory_id in expired_ids:
-                    if self.delete_memory(memory_id, user_id=user_id):
+                    if self._delete_memory(memory_id, user_id=user_id, reason="expired"):
                         expired_count += 1
 
                 self.telemetry.add_event(

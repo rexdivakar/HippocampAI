@@ -330,3 +330,17 @@ class AsyncMemoryClient(MemoryClient):
             reason=reason,
             triggered_by=triggered_by,
         )
+
+    async def consistency_status_async(self) -> dict[str, Any]:
+        """Get durable mutation coordination status asynchronously."""
+        return await asyncio.to_thread(self.consistency_status)
+
+    async def reconcile_pending_mutations_async(self, limit: int = 100) -> dict[str, Any]:
+        """Replay pending durable mutations asynchronously."""
+        return await asyncio.to_thread(self.reconcile_pending_mutations, limit=limit)
+
+    async def reconcile_orphan_memories_async(
+        self, user_id: Optional[str] = None, limit: int = 10000
+    ) -> dict[str, Any]:
+        """Purge tombstoned Qdrant records asynchronously."""
+        return await asyncio.to_thread(self.reconcile_orphan_memories, user_id=user_id, limit=limit)
