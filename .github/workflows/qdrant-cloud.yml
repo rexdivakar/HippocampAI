@@ -237,7 +237,9 @@ jobs:
       - name: Validate dependencies
         run: python -m pip check
       - name: Run memory performance benchmarks
-        run: python -m bench.ci_benchmarks
+        run: |
+          python -m bench.ci_benchmarks
+          python -m bench.ci_scalable_benchmark
       - name: Publish benchmark summary
         if: always()
         run: |
@@ -252,6 +254,7 @@ jobs:
           path: |
             benchmark.json
             benchmark.md
+            phase20-scalable-retrieval.json
           retention-days: 30
           if-no-files-found: error
           overwrite: true
@@ -287,6 +290,11 @@ jobs:
             "$RUNNER_TEMP/benchmark-public" \
             --commit "$GITHUB_SHA" \
             --run-id "$GITHUB_RUN_ID"
+          python3 scripts/render_phase20_scalable_report.py \
+            "$RUNNER_TEMP/benchmark-input/phase20-scalable-retrieval.json" \
+            "$RUNNER_TEMP/benchmark-public" \
+            --commit "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID"
 
       - name: Publish to benchmark-results branch
         run: |
@@ -315,8 +323,13 @@ jobs:
           cp "$RUNNER_TEMP/benchmark-public/README.md" .
           cp "$RUNNER_TEMP/benchmark-public/benchmark.svg" .
           cp "$RUNNER_TEMP/benchmark-public/benchmark.json" .
+          cp "$RUNNER_TEMP/benchmark-public/phase20-cache-rebuilds.svg" .
+          cp "$RUNNER_TEMP/benchmark-public/phase20-query-latency.svg" .
+          cp "$RUNNER_TEMP/benchmark-public/phase20-throughput.svg" .
+          cp "$RUNNER_TEMP/benchmark-public/phase20-scalable-retrieval.json" .
 
-          git add README.md benchmark.svg benchmark.json
+          git add README.md benchmark.svg benchmark.json phase20-cache-rebuilds.svg \
+            phase20-query-latency.svg phase20-throughput.svg phase20-scalable-retrieval.json
 
           if git diff --cached --quiet; then
             echo "Benchmark report unchanged."

@@ -45,6 +45,13 @@ env:
   ALLOW_CLOUD: 'false'
   USER_AUTH_ENABLED: 'false'
   CUDA_VISIBLE_DEVICES: ''
+  EMBEDDING_DIM: '384'
+  GRAPHITI_TELEMETRY_ENABLED: 'false'
+  NEO4J_URI: bolt://127.0.0.1:7687
+  NEO4J_USER: neo4j
+  NEO4J_PASSWORD: ci-local-password
+  ZEP_INDEX_DELAY_S: '1.0'
+  ZEP_API_KEY: ${{ secrets.ZEP_API_KEY }}
 
 jobs:
   benchmark:
@@ -54,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [hippocampai, mem0, langgraph]
+        backend: [hippocampai, mem0, langgraph, graphiti, zep]
     services:
       qdrant:
         image: qdrant/qdrant:v1.20.4
@@ -72,6 +79,18 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      neo4j:
+        image: neo4j:5.26-community
+        env:
+          NEO4J_AUTH: neo4j/ci-local-password
+        ports:
+          - 7687:7687
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p ci-local-password 'RETURN 1;' || exit 1"
+          --health-interval 10s
+          --health-timeout 10s
+          --health-retries 30
+          --health-start-period 30s
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -89,6 +108,19 @@ jobs:
             sleep 2
           done
           exit 1
+      - name: Wait for isolated Neo4j (Graphiti comparison)
+        run: |
+          python - <<'PY'
+          import socket, time
+          for attempt in range(90):
+              try:
+                  with socket.create_connection(("127.0.0.1", 7687), timeout=2):
+                      break
+              except OSError:
+                  time.sleep(2)
+          else:
+              raise SystemExit("Neo4j did not become ready")
+          PY
       - name: Install backend and common encoder dependencies
         env:
           BACKEND: ${{ matrix.backend }}
@@ -104,6 +136,12 @@ jobs:
               ;;
             langgraph)
               python -m pip install langgraph-checkpoint==4.4.2 "${common[@]}"
+              ;;
+            graphiti)
+              python -m pip install graphiti-core==1.0.1 "neo4j>=5.26,<6" "openai>=1.91,<2" qdrant-client==1.21.0 "${common[@]}"
+              ;;
+            zep)
+              python -m pip install zep-cloud==4.2.0 qdrant-client==1.21.0 "${common[@]}"
               ;;
             *) exit 1 ;;
           esac
@@ -143,6 +181,7 @@ jobs:
               -o "$RUNNER_TEMP/comparison-data/longmemeval.json"
           fi
       - name: Run isolated comparison
+        if: matrix.backend != 'zep' || env.ZEP_API_KEY != ''
         env:
           BACKEND: ${{ matrix.backend }}
         run: |
@@ -151,6 +190,7 @@ jobs:
             --data "$RUNNER_TEMP/comparison-data" --output "$RUNNER_TEMP/comparison-output"
           python -m pip freeze > "$RUNNER_TEMP/comparison-output/$BACKEND-dependencies.txt"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: matrix.backend != 'zep' || env.ZEP_API_KEY != ''
         with:
           name: comparison-${{ matrix.backend }}
           path: ${{ runner.temp }}/comparison-output/

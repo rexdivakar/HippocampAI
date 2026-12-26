@@ -133,6 +133,22 @@ Automatically updated after successful benchmarks on the main branch.
 [Download JSON metrics][benchmark-json] |
 [Benchmark source code](bench/ci_benchmarks.py)
 
+### Phase 20 scalable tenant retrieval benchmark
+
+Automatically published by the GitHub Actions benchmark workflow to the
+`benchmark-results` branch:
+
+| BM25 cache rebuilds | Cached query latency | Cached query throughput |
+|:---:|:---:|:---:|
+| ![Phase 20 BM25 cache rebuilds](https://raw.githubusercontent.com/rexdivakar/HippocampAI/benchmark-results/phase20-cache-rebuilds.svg) | ![Phase 20 cached query latency](https://raw.githubusercontent.com/rexdivakar/HippocampAI/benchmark-results/phase20-query-latency.svg) | ![Phase 20 cached query throughput](https://raw.githubusercontent.com/rexdivakar/HippocampAI/benchmark-results/phase20-throughput.svg) |
+
+[Download Phase 20 benchmark JSON](https://raw.githubusercontent.com/rexdivakar/HippocampAI/benchmark-results/phase20-scalable-retrieval.json) |
+[Benchmark source code](bench/scalable_retrieval.py)
+
+Synthetic keyword-retrieval microbenchmark measuring bounded per-tenant BM25
+cache isolation and cached query performance; graphs include cached vs legacy
+rebuild comparison, P50/P95 query latency, and throughput across corpus sizes.
+
 Measurements use isolated GitHub Actions containers with local Qdrant
 and Redis, without external LLM processing. These are synthetic
 performance measurements, not production capacity guarantees.
@@ -150,7 +166,7 @@ performance measurements, not production capacity guarantees.
 
 [Full metrics and methodology](https://github.com/rexdivakar/HippocampAI/tree/comparison-results) · [Raw JSON](https://github.com/rexdivakar/HippocampAI/blob/comparison-results/comparison.json) · [Comparison source](bench/compare_memory.py)
 
-Open-source, no-LLM **evidence retrieval** comparison against Mem0 OSS and LangGraph InMemoryStore, using a synthetic workload and a fixed LongMemEval-S subset. LoCoMo is available separately for non-commercial research (CC BY-NC 4.0) and is not automatically published. Recall@5 and latency are measured on isolated GitHub-hosted runners; this is not an official answer-accuracy leaderboard. LangGraph's baseline is volatile in-memory storage. Graphs appear after the first successful main-branch research run and refresh weekly.
+Open-source, no-LLM **evidence retrieval** comparison against Mem0 OSS, LangGraph InMemoryStore, and Zep/Graphiti OSS (Neo4j), using a synthetic workload and a fixed LongMemEval-S subset. Zep Cloud runs when the repository `ZEP_API_KEY` secret is configured. LoCoMo is available separately for non-commercial research (CC BY-NC 4.0) and is not automatically published. Recall@5 and latency are measured on isolated GitHub-hosted runners; this is not an official answer-accuracy leaderboard. LangGraph's baseline is volatile in-memory storage; Graphiti uses deterministic no-LLM extraction and episode retrieval over Neo4j. Graphs appear after the first successful main-branch research run and refresh weekly.
 
 [Performance engineering and methodology](docs/PERFORMANCE.md)
 

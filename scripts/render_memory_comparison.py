@@ -11,8 +11,17 @@ NAMES = {
     "hippocampai": "HippocampAI",
     "mem0": "Mem0 OSS",
     "langgraph": "LangGraph InMemoryStore",
+    "graphiti": "Zep/Graphiti OSS (Neo4j)",
+    "zep": "Zep Cloud",
 }
-COLORS = {"hippocampai": "#38bdf8", "mem0": "#a78bfa", "langgraph": "#34d399"}
+COLORS = {
+    "hippocampai": "#38bdf8",
+    "mem0": "#a78bfa",
+    "langgraph": "#34d399",
+    "graphiti": "#fb923c",
+    "zep": "#f472b6",
+}
+OPTIONAL_BACKENDS = {"zep"}
 MARKER = "<!-- HIPPOCAMPAI_COMPARISON_PUBLISHER -->"
 
 
@@ -24,7 +33,10 @@ def load(input_dir, profile, commit, run_id):
     if profile == "research-locomo":
         suites["locomo"] = 40
     for backend in NAMES:
-        item = json.loads((input_dir / f"{backend}.json").read_text())
+        path = input_dir / f"{backend}.json"
+        if not path.exists() and backend in OPTIONAL_BACKENDS:
+            continue
+        item = json.loads(path.read_text())
         if (
             item["backend"] != backend
             or item["profile"] != profile
@@ -45,6 +57,8 @@ def load(input_dir, profile, commit, run_id):
                 if not math.isfinite(row[name]) or row[name] <= 0:
                     raise ValueError(f"Invalid measurement {name}")
         report.append(item)
+    if not report:
+        raise ValueError("No comparison backend results found")
     first = report[0]
     for other in report[1:]:
         for key in ("embedding", "embedding_revision", "dataset_sha256"):
@@ -61,7 +75,10 @@ def load(input_dir, profile, commit, run_id):
 
 
 def svg(report, suites, profile, commit, date):
-    width, height = 1050, 150 + 225 * len(suites)
+    row_step = 40
+    suite_height = 95 + row_step * len(report) + 35
+    height = 145 + suite_height * len(suites) + 20
+    width = 1050
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}" role="img">',
@@ -76,16 +93,26 @@ def svg(report, suites, profile, commit, date):
         )
 
     text(25, 33, "HippocampAI | Memory retrieval benchmark", 25)
-    text(25, 60, f"{profile.upper()} • {date[:10]} UTC • commit {commit[:10]} • top 5 • no LLM", 15)
-    text(25, 85, "Separate hosted runners; LangGraph is volatile in-memory, others use Qdrant.", 14)
-    text(250, 117, "Evidence recall@5  ↑", 16)
-    text(670, 117, "Recall latency P95 (ms)  ↓", 16)
+    text(
+        25,
+        60,
+        f"{profile.upper()} \u2022 {date[:10]} UTC \u2022 commit {commit[:10]} \u2022 top 5 \u2022 no-LLM mode",
+        15,
+    )
+    text(
+        25,
+        85,
+        "Separate hosted runners; HippocampAI/Mem0 use Qdrant, LangGraph volatile memory, Zep/Graphiti Neo4j.",
+        14,
+    )
+    text(250, 117, "Evidence recall@5  \u2191", 16)
+    text(670, 117, "Recall latency P95 (ms)  \u2193", 16)
     for index, suite in enumerate(suites):
-        y = 145 + index * 225
+        y = 145 + index * suite_height
         text(25, y, f"{suite} ({report[0]['suites'][suite]['queries']} questions)", 19)
         max_latency = max(item["suites"][suite]["latency_p95_ms"] for item in report)
         for n, item in enumerate(report):
-            yy = y + 36 + 43 * n
+            yy = y + 22 + row_step * n
             name = item["backend"]
             m = item["suites"][suite]
             color = COLORS[name]
@@ -100,7 +127,7 @@ def svg(report, suites, profile, commit, date):
                 text(xx + length + 8, yy + 17, value, 14)
         text(
             25,
-            y + 188,
+            y + suite_height - 22,
             "Recall = fraction of labeled supporting evidence; not answer accuracy.",
             13,
         )
@@ -132,15 +159,17 @@ def main():
         "",
         "All systems receive identical text and questions, use the same local BGE embedding checkpoint, "
         "and return at most five records. HippocampAI and Mem0 use ephemeral Qdrant servers; "
-        "LangGraph uses its nonpersistent InMemoryStore. No answer-generation LLM is used. "
-        "Mem0 runs with inference disabled; HippocampAI uses its native retrieval pipeline. "
+        "LangGraph uses its nonpersistent InMemoryStore; Zep/Graphiti OSS uses Neo4j in deterministic "
+        "no-LLM extraction mode with episode BM25 retrieval. Zep Cloud appears when the repository "
+        "`ZEP_API_KEY` secret is configured. No answer-generation LLM is used in the default published "
+        "comparison; Mem0 runs with inference disabled and HippocampAI uses its native retrieval pipeline. "
         "Timings are single-run API timings after warmup, on separate GitHub-hosted CPU runners; "
         "CPU differences and implementation-specific indexing/reranking affect latency.",
         "",
         "The LoCoMo and LongMemEval-S rows are fixed **evidence-retrieval subsets**, "
         "not official end-to-end question-answering leaderboard scores. "
         "Unmapped/ambiguous result text consumes a retrieval slot but does not earn credit. "
-        "All three backends passed positive and negative user-isolation controls.",
+        "Every measured backend passed identical positive and negative user-isolation controls.",
     ]
     for suite in suites:
         lines.extend(
@@ -160,6 +189,14 @@ def main():
                 f"{m['latency_p50_ms']:.2f} | {m['latency_p95_ms']:.2f} | "
                 f"{m['ingest_ops_sec']:.2f} | {m['unmapped_hits']}/{m['returned_hits']} |"
             )
+    if "zep" not in {item["backend"] for item in report}:
+        lines.extend(
+            [
+                "",
+                "Zep Cloud is not shown in this run because the repository "
+                "`ZEP_API_KEY` secret is not configured; Zep/Graphiti OSS is included above.",
+            ]
+        )
     lines.extend(["", "## Environment", ""])
     for item in report:
         lines.append(

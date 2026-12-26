@@ -16,7 +16,7 @@ from pathlib import Path
 MODEL = "BAAI/bge-small-en-v1.5"
 K = 5
 SEED = 24012
-BACKENDS = ("hippocampai", "mem0", "langgraph")
+BACKENDS = ("hippocampai", "mem0", "langgraph", "graphiti", "zep")
 URL = "http://127.0.0.1:6333"
 KEY = "ci-local-only-not-a-secret"
 
@@ -253,6 +253,18 @@ class LangGraph:
         return [item.value["text"] for item in self.client.search((user,), query=query, limit=k)]
 
 
+def _graphiti():
+    from bench.compare_graphiti import GraphitiBackend
+
+    return GraphitiBackend()
+
+
+def _zep():
+    from bench.compare_zep import ZepBackend
+
+    return ZepBackend()
+
+
 def evaluate(backend, suites):
     result = {}
     # Unique scopes and explicit warmup, excluded from timing.
@@ -374,11 +386,15 @@ def main():
         "hippocampai": Hippocamp,
         "mem0": lambda: Mem0(args.data),
         "langgraph": LangGraph,
+        "graphiti": _graphiti,
+        "zep": _zep,
     }
     distributions = {
         "hippocampai": "hippocampai",
         "mem0": "mem0ai",
         "langgraph": "langgraph-checkpoint",
+        "graphiti": "graphiti-core",
+        "zep": "zep-cloud",
     }
     backend = constructors[args.backend]()
     results = evaluate(backend, suites)
