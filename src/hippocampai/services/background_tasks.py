@@ -2,6 +2,9 @@
 
 import asyncio
 import logging
+import os
+import socket
+import uuid
 from typing import Any, Optional
 
 from hippocampai.services.memory_service import MemoryManagementService
@@ -36,6 +39,10 @@ class BackgroundTaskManager:
         trigger_manager: Optional[Any] = None,
         job_queue: Optional[Any] = None,
         job_poll_seconds: float = 1.0,
+        worker_id: Optional[str] = None,
+        lease_seconds: float = 300.0,
+        heartbeat_interval_seconds: Optional[float] = None,
+        max_concurrent_jobs: int = 1,
     ):
         """
         Initialize background task manager.
@@ -63,9 +70,18 @@ class BackgroundTaskManager:
         self.trigger_manager = trigger_manager
         self.job_queue = job_queue
         self.job_poll_seconds = max(0.05, float(job_poll_seconds))
+        self.worker_id = worker_id or (
+            f"worker-{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        )
+        self.lease_seconds = max(1.0, float(lease_seconds))
+        if heartbeat_interval_seconds is None:
+            heartbeat_interval_seconds = min(max(0.05, self.lease_seconds / 3.0), 30.0)
+        self.heartbeat_interval_seconds = max(0.05, float(heartbeat_interval_seconds))
+        self.max_concurrent_jobs = max(1, int(max_concurrent_jobs))
 
         self._tasks: list[asyncio.Task] = []
         self._worker_task: Optional[asyncio.Task] = None
+        self._active_jobs: set[str] = set()
         self._running = False
 
     async def start(self) -> None:
@@ -79,7 +95,10 @@ class BackgroundTaskManager:
 
         if self.job_queue is not None:
             await self.job_queue.connect()
-            recovered = await self.job_queue.recover_stale_running()
+            if hasattr(self.job_queue, "recover_expired_leases"):
+                recovered = await self.job_queue.recover_expired_leases()
+            else:
+                recovered = await self.job_queue.recover_stale_running()
             if recovered:
                 logger.info("Recovered %d interrupted background job(s)", recovered)
             await self._register_recurring_jobs()
@@ -184,18 +203,89 @@ class BackgroundTaskManager:
             return await self._run_prospective_evaluation()
         raise ValueError(f"Unknown durable job type: {job_type}")
 
-    async def _durable_one(self, job: Any) -> dict[str, Any]:
+    def _lease_kwargs(self, job: Any) -> dict[str, Any]:
+        """Return lease fencing kwargs when the queue supports lease-aware operations."""
+        token = getattr(job, "fencing_token", None)
+        if token is None or not hasattr(self.job_queue, "heartbeat"):
+            return {}
+        return {"worker_id": self.worker_id, "fencing_token": int(token)}
+
+    async def _run_job_with_heartbeat(self, job: Any) -> tuple[Any, bool]:
+        """Execute a job while refreshing its lease; returns (result, lease_lost)."""
+        lease_kwargs = self._lease_kwargs(job)
+        exec_task = asyncio.create_task(self._execute_durable_job(job.job_type, job.payload))
+        if not lease_kwargs:
+            try:
+                return await exec_task, False
+            except asyncio.CancelledError:
+                exec_task.cancel()
+                await asyncio.gather(exec_task, return_exceptions=True)
+                raise
+
         try:
-            result = await self._execute_durable_job(job.job_type, job.payload)
+            while True:
+                done, _ = await asyncio.wait({exec_task}, timeout=self.heartbeat_interval_seconds)
+                if done:
+                    return exec_task.result(), False
+                heartbeat = await self.job_queue.heartbeat(
+                    job.id,
+                    worker_id=lease_kwargs["worker_id"],
+                    fencing_token=lease_kwargs["fencing_token"],
+                    lease_seconds=self.lease_seconds,
+                )
+                if heartbeat is None:
+                    logger.warning(
+                        "Lost lease for durable job %s (token=%s); cancelling execution",
+                        job.id,
+                        lease_kwargs["fencing_token"],
+                    )
+                    exec_task.cancel()
+                    await asyncio.gather(exec_task, return_exceptions=True)
+                    return None, True
         except asyncio.CancelledError:
+            exec_task.cancel()
+            await asyncio.gather(exec_task, return_exceptions=True)
             raise
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Durable job %s (%s) failed: %s", job.id, job.job_type, exc)
-            await self.job_queue.fail(job.id, str(exc))
-            updated = await self.job_queue.get_job(job.id)
-            return updated.to_dict() if updated else {"id": job.id, "status": "failed"}
-        updated = await self.job_queue.complete(job.id, result)
-        return updated.to_dict() if updated else {"id": job.id, "status": "completed"}
+
+    async def _durable_one(self, job: Any) -> dict[str, Any]:
+        lease_kwargs = self._lease_kwargs(job)
+        self._active_jobs.add(job.id)
+        try:
+            try:
+                result, lease_lost = await self._run_job_with_heartbeat(job)
+            except asyncio.CancelledError:
+                if lease_kwargs and hasattr(self.job_queue, "release_lease"):
+                    try:
+                        await asyncio.shield(self.job_queue.release_lease(job.id, **lease_kwargs))
+                    except Exception as release_exc:  # noqa: BLE001
+                        logger.warning(
+                            "Could not release lease for durable job %s: %s",
+                            job.id,
+                            release_exc,
+                        )
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.error("Durable job %s (%s) failed: %s", job.id, job.job_type, exc)
+                await self.job_queue.fail(job.id, str(exc), **lease_kwargs)
+                updated = await self.job_queue.get_job(job.id)
+                return updated.to_dict() if updated else {"id": job.id, "status": "failed"}
+            if lease_lost:
+                current = await self.job_queue.get_job(job.id)
+                if current is not None:
+                    return current.to_dict()
+                return {"id": job.id, "status": "lease_lost"}
+            updated = await self.job_queue.complete(job.id, result, **lease_kwargs)
+            if updated is None:
+                logger.warning(
+                    "Stale fencing token for durable job %s; completion discarded", job.id
+                )
+                current = await self.job_queue.get_job(job.id)
+                if current is not None:
+                    return current.to_dict()
+                return {"id": job.id, "status": "lease_lost"}
+            return updated.to_dict()
+        finally:
+            self._active_jobs.discard(job.id)
 
     async def run_due_jobs(
         self, limit: int = 100, now: Optional[Any] = None
@@ -205,29 +295,68 @@ class BackgroundTaskManager:
             return []
         processed: list[dict[str, Any]] = []
         for _ in range(max(0, limit)):
-            job = await self.job_queue.claim_next(now=now)
+            job = await self.job_queue.claim_next(
+                now=now,
+                worker_id=self.worker_id,
+                lease_seconds=self.lease_seconds,
+            )
             if job is None:
                 break
             processed.append(await self._durable_one(job))
         return processed
 
     async def _durable_worker_loop(self) -> None:
-        logger.info("Durable background job loop started (poll: %.2fs)", self.job_poll_seconds)
-        while self._running:
-            try:
-                if self.job_queue is None:
-                    return
-                job = await self.job_queue.claim_next()
-                if job is None:
-                    await asyncio.sleep(self.job_poll_seconds)
-                    continue
-                await self._durable_one(job)
-            except asyncio.CancelledError:
-                logger.info("Durable background job loop cancelled")
-                break
-            except Exception as exc:  # noqa: BLE001
-                logger.error("Durable background job loop error: %s", exc, exc_info=True)
-                await asyncio.sleep(min(5.0, self.job_poll_seconds))
+        logger.info(
+            "Durable background job loop started (worker=%s, poll=%.2fs, concurrency=%d)",
+            self.worker_id,
+            self.job_poll_seconds,
+            self.max_concurrent_jobs,
+        )
+        active: set[asyncio.Task] = set()
+        try:
+            while self._running:
+                try:
+                    if self.job_queue is None:
+                        return
+                    for finished in [task for task in active if task.done()]:
+                        active.discard(finished)
+                        if not finished.cancelled():
+                            exc = finished.exception()
+                            if exc is not None:  # pragma: no cover - defensive logging
+                                logger.error("Durable job task failed: %s", exc)
+                    if len(active) >= self.max_concurrent_jobs:
+                        await asyncio.wait(
+                            active,
+                            timeout=self.job_poll_seconds,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        continue
+                    job = await self.job_queue.claim_next(
+                        worker_id=self.worker_id,
+                        lease_seconds=self.lease_seconds,
+                    )
+                    if job is None:
+                        if active:
+                            await asyncio.wait(
+                                active,
+                                timeout=self.job_poll_seconds,
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                        else:
+                            await asyncio.sleep(self.job_poll_seconds)
+                        continue
+                    active.add(asyncio.create_task(self._durable_one(job)))
+                except asyncio.CancelledError:
+                    logger.info("Durable background job loop cancelled")
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.error("Durable background job loop error: %s", exc, exc_info=True)
+                    await asyncio.sleep(min(5.0, self.job_poll_seconds))
+        finally:
+            for task in active:
+                task.cancel()
+            if active:
+                await asyncio.gather(*active, return_exceptions=True)
 
     async def _expiration_loop(self) -> None:
         """Periodic task to expire old memories."""
@@ -442,6 +571,11 @@ class BackgroundTaskManager:
                 "prospective_enabled": self.prospective_manager is not None,
                 "durable_jobs": self.job_queue is not None,
                 "job_poll_seconds": self.job_poll_seconds,
+                "worker_id": self.worker_id,
+                "lease_seconds": self.lease_seconds,
+                "heartbeat_interval_seconds": self.heartbeat_interval_seconds,
+                "max_concurrent_jobs": self.max_concurrent_jobs,
+                "active_jobs": len(self._active_jobs),
             },
         }
 

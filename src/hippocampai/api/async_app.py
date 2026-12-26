@@ -173,7 +173,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             _job_queue = SQLiteJobQueue(config.jobs_sqlite_path)
             await _job_queue.connect()
             app.state.job_queue = _job_queue
-            await _job_queue.recover_stale_running()
+            recovered = await _job_queue.recover_expired_leases()
+            if recovered:
+                logger.info("Recovered %d expired background job lease(s)", recovered)
             logger.info("Durable SQLite job queue initialized at %s", config.jobs_sqlite_path)
         else:
             _job_queue = None
@@ -188,6 +190,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             consolidation_threshold=config.consolidation_threshold,
             job_queue=_job_queue,
             job_poll_seconds=config.jobs_poll_seconds,
+            worker_id=config.jobs_worker_id,
+            lease_seconds=config.jobs_lease_seconds,
+            heartbeat_interval_seconds=config.jobs_heartbeat_seconds,
+            max_concurrent_jobs=config.jobs_max_concurrency,
         )
         await _background_tasks.start()
         logger.info("Background tasks enabled and started (jobs_backend=%s)", config.jobs_backend)
@@ -1222,6 +1228,50 @@ async def list_background_jobs(
         "jobs": [job.to_dict() for job in jobs],
         "stats": await _job_queue.stats(),
     }
+
+
+@app.get("/v1/background/jobs/dead-letter", dependencies=[Depends(require_admin)])
+async def list_background_dead_letters(limit: int = 100) -> dict[str, Any]:
+    """List failed and dead-letter background jobs for operator triage (admin only)."""
+    if _job_queue is None:
+        return {"durable_jobs": False, "jobs": []}
+    jobs = await _job_queue.list_dead_letters(limit=max(1, min(limit, 500)))
+    return {"durable_jobs": True, "jobs": [job.to_dict() for job in jobs]}
+
+
+@app.post("/v1/background/jobs/{job_id}/dead-letter", dependencies=[Depends(require_admin)])
+async def move_background_job_to_dead_letter(
+    job_id: str,
+    reason: str = "operator",
+) -> dict[str, Any]:
+    """Quarantine a failed/pending/running job for explicit triage (admin only)."""
+    if _job_queue is None:
+        raise HTTPException(status_code=503, detail="Durable background jobs not enabled")
+    job = await _job_queue.move_to_dead_letter(job_id, reason=reason)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Background job not found")
+    from hippocampai.jobs.queue import JobStatus
+
+    if job.status != JobStatus.DEAD_LETTER:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Job in status '{job.status.value}' cannot be moved to dead-letter",
+        )
+    return job.to_dict()
+
+
+@app.post("/v1/background/jobs/{job_id}/requeue", dependencies=[Depends(require_admin)])
+async def requeue_background_dead_letter(job_id: str) -> dict[str, Any]:
+    """Requeue a dead-letter background job with reset attempts (admin only)."""
+    if _job_queue is None:
+        raise HTTPException(status_code=503, detail="Durable background jobs not enabled")
+    job = await _job_queue.requeue_dead_letter(job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Dead-letter background job not found",
+        )
+    return job.to_dict()
 
 
 @app.post("/v1/background/dedup/trigger")
