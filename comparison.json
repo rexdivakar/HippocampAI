@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-24T21:26:13.318203+00:00",
+  "generated_at": "2026-12-26T16:31:30.868495+00:00",
   "backends": [
     {
       "backend": "hippocampai",
@@ -7,12 +7,12 @@
       "profile": "research",
       "embedding": "BAAI/bge-small-en-v1.5",
       "embedding_revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
-      "sentence_transformers": "2.7.0",
+      "sentence_transformers": "5.7.0",
       "python": "3.11.18",
       "cpu": "AMD EPYC 7763 64-Core Processor",
       "platform": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
-      "commit": "8b72f1f19880ddb3ea8ccace73f8a3b6f402eb1d",
-      "run_id": "51665143544",
+      "commit": "a3761be668f5c215c884b45d689f4da126024b97",
+      "run_id": "51974313122",
       "dataset_sha256": {
         "longmemeval": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
       },
@@ -21,12 +21,12 @@
         "synthetic": {
           "queries": 96,
           "records": 288,
-          "hit_at_5": 0.8333333333333334,
-          "recall_at_5": 0.8333333333333334,
-          "mrr_at_5": 0.6939236111111112,
-          "latency_p50_ms": 334.7422650000169,
-          "latency_p95_ms": 372.25705424999944,
-          "ingest_ops_sec": 10.28169855866886,
+          "hit_at_5": 0.8645833333333334,
+          "recall_at_5": 0.8645833333333334,
+          "mrr_at_5": 0.774826388888889,
+          "latency_p50_ms": 391.67195150002954,
+          "latency_p95_ms": 633.926809500025,
+          "ingest_ops_sec": 22.368752166269708,
           "unmapped_hits": 0,
           "returned_hits": 480,
           "evidence": [
@@ -39,10 +39,10 @@
               "query_sha256": "bcac86d98002a6d3d13ff21b205361d674a37601b9e22a6eb7ce8c65348ebfea",
               "ranked": [
                 "loc-73",
-                "loc-79",
                 "loc-13",
                 "loc-77",
-                "loc-72"
+                "loc-75",
+                "pref-73"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -57,10 +57,10 @@
               "query_sha256": "a8cb26f23cdf0baa7cc537e0e9671abbbf0e52a49d14e09ae51319ca1f0e3602",
               "ranked": [
                 "loc-14",
-                "loc-44",
                 "loc-4",
                 "loc-13",
-                "loc-24"
+                "loc-12",
+                "pref-14"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -74,15 +74,15 @@
               ],
               "query_sha256": "cc6ad510aa7c20ebfd387160dd421930fcef69f3567e78e90858e45a53da337b",
               "ranked": [
-                "pref-51",
                 "pref-56",
-                "pref-35",
-                "pref-46",
-                "pref-54"
+                "pref-51",
+                "loc-56",
+                "pref-8",
+                "pref-35"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.5
+              "mrr_at_5": 1.0
             },
             {
               "group": "synthetic",
@@ -92,15 +92,15 @@
               ],
               "query_sha256": "e27819d0d2242bc453467c0e86a0ad031cf314e4c1bbf35427324268d2a173fe",
               "ranked": [
-                "pref-35",
                 "pref-30",
-                "pref-33",
+                "pref-35",
                 "pref-8",
-                "pref-32"
+                "loc-39",
+                "pref-39"
               ],
-              "hit_at_5": 0.0,
-              "recall_at_5": 0.0,
-              "mrr_at_5": 0.0
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.2
             },
             {
               "group": "synthetic",
@@ -111,9 +111,9 @@
               "query_sha256": "50340f06e43ea36039b09d87cf82bd79cf0013a5439e7473d11dc7982ade5894",
               "ranked": [
                 "loc-95",
-                "loc-55",
                 "loc-75",
-                "loc-5",
+                "loc-55",
+                "pref-95",
                 "loc-90"
               ],
               "hit_at_5": 1.0,
@@ -129,10 +129,10 @@
               "query_sha256": "ae8d2ffa3a52eaa50815988ae9516f55e6b54d2e393e8171316207510291905c",
               "ranked": [
                 "pref-8",
-                "pref-49",
-                "pref-51",
-                "pref-84",
-                "pref-72"
+                "loc-69",
+                "pref-72",
+                "pref-30",
+                "pref-51"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -146,15 +146,15 @@
               ],
               "query_sha256": "14411e16f4657f160ff022e037d9cd582dd2f9ca40f88ce20b566d264e8e4735",
               "ranked": [
-                "pref-2",
-                "pref-11",
-                "pref-72",
                 "pref-12",
-                "pref-8"
+                "pref-72",
+                "pref-11",
+                "pref-8",
+                "pref-2"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.25
+              "mrr_at_5": 1.0
             },
             {
               "group": "synthetic",
@@ -165,10 +165,10 @@
               "query_sha256": "86e433e170e31a32e9e2198a978884af7cecd3ecce56058912ef9cc8e6beddb9",
               "ranked": [
                 "loc-83",
-                "loc-89",
-                "loc-80",
                 "loc-13",
-                "loc-73"
+                "pref-83",
+                "loc-53",
+                "loc-89"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -183,10 +183,10 @@
               "query_sha256": "ffe55dc55b62e365165c74e33a108a19797a5af67acd33b4847a50b665eeba5f",
               "ranked": [
                 "loc-26",
-                "loc-16",
-                "loc-24",
-                "loc-46",
-                "loc-20"
+                "loc-28",
+                "pref-26",
+                "loc-22",
+                "loc-13"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -202,9 +202,9 @@
               "ranked": [
                 "loc-66",
                 "loc-46",
-                "loc-16",
-                "loc-61",
-                "loc-56"
+                "pref-66",
+                "loc-68",
+                "loc-75"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -220,9 +220,9 @@
               "ranked": [
                 "pref-2",
                 "pref-8",
-                "pref-4",
+                "loc-2",
                 "pref-72",
-                "pref-12"
+                "pref-4"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -237,10 +237,10 @@
               "query_sha256": "c6d53c578471e872e9a876b0b85d84e5ecfe117a30992c992c8f932447968af3",
               "ranked": [
                 "loc-77",
-                "loc-79",
-                "loc-17",
                 "loc-75",
-                "loc-72"
+                "pref-77",
+                "loc-37",
+                "loc-76"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -255,10 +255,10 @@
               "query_sha256": "d9ee9ba3cc0cfe5e68de10802bb7b4228d5fceb6e2f0a7908b6a03e001572dbc",
               "ranked": [
                 "loc-41",
-                "loc-44",
-                "loc-42",
+                "loc-13",
+                "pref-41",
                 "loc-46",
-                "loc-40"
+                "loc-42"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -272,15 +272,15 @@
               ],
               "query_sha256": "8ef4e53d241d5a2e3275a652ddeeaf242a3af0b161abeb2ba9c1f5fde6b9cba5",
               "ranked": [
-                "pref-51",
-                "pref-35",
                 "pref-53",
-                "pref-33",
-                "pref-54"
+                "pref-51",
+                "loc-53",
+                "pref-35",
+                "pref-8"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.3333333333333333
+              "mrr_at_5": 1.0
             },
             {
               "group": "synthetic",
@@ -290,15 +290,15 @@
               ],
               "query_sha256": "07bff50317f8e442f2e39c5498f7af498fd92c4b5cf2f5c47cb48b0498e62e3f",
               "ranked": [
-                "pref-84",
                 "pref-8",
-                "pref-72",
                 "pref-80",
+                "pref-72",
+                "pref-84",
                 "pref-71"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.25
+              "mrr_at_5": 0.5
             },
             {
               "group": "synthetic",
@@ -309,9 +309,9 @@
               "query_sha256": "5585f6606ca3c87a71840c84417414e3d6412e0aadc15190c8da65dce1aff822",
               "ranked": [
                 "pref-11",
-                "pref-51",
                 "pref-72",
                 "pref-2",
+                "pref-8",
                 "pref-71"
               ],
               "hit_at_5": 0.0,
@@ -327,10 +327,10 @@
               "query_sha256": "b1d7c486dbe6b87d5d7fee7f1fd5e59d7ca60d5df49e63e6e8808bf5e1e63022",
               "ranked": [
                 "loc-75",
-                "loc-45",
-                "loc-79",
-                "loc-85",
-                "loc-77"
+                "loc-77",
+                "loc-95",
+                "pref-75",
+                "loc-55"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -344,15 +344,15 @@
               ],
               "query_sha256": "accd5e429d147e952f2098005a084ae7dd51c99eda963375619968926102e967",
               "ranked": [
-                "pref-35",
-                "pref-30",
                 "pref-33",
-                "pref-32",
-                "pref-34"
+                "pref-30",
+                "loc-33",
+                "pref-35",
+                "pref-8"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.3333333333333333
+              "mrr_at_5": 1.0
             },
             {
               "group": "synthetic",
@@ -363,10 +363,10 @@
               "query_sha256": "d35a2ecbbcd551dc292ead73460b567a3ca3a92cbd2314c6c923e49d8b6ef297",
               "ranked": [
                 "loc-69",
-                "loc-60",
-                "loc-63",
-                "loc-79",
-                "loc-61"
+                "loc-19",
+                "pref-69",
+                "loc-68",
+                "loc-60"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -382,9 +382,9 @@
               "ranked": [
                 "pref-30",
                 "pref-35",
-                "pref-33",
-                "pref-32",
-                "pref-34"
+                "loc-30",
+                "pref-8",
+                "pref-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -399,10 +399,10 @@
               "query_sha256": "1bd599f78c4d9312d2a094225678de42268234751258d77fe1a65dcfae9bbf70",
               "ranked": [
                 "loc-87",
-                "loc-89",
-                "loc-88",
                 "loc-77",
-                "loc-27"
+                "loc-83",
+                "pref-87",
+                "loc-18"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -417,10 +417,10 @@
               "query_sha256": "98a0b50198ae1c4db80173a433a2c4b5237e80f1186b6bf88cd17df23f6efc25",
               "ranked": [
                 "loc-60",
-                "loc-63",
-                "loc-69",
-                "loc-61",
-                "loc-64"
+                "pref-60",
+                "loc-68",
+                "loc-30",
+                "loc-46"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -436,9 +436,9 @@
               "ranked": [
                 "loc-82",
                 "loc-83",
-                "loc-92",
-                "loc-84",
-                "loc-72"
+                "loc-12",
+                "loc-42",
+                "pref-82"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -453,10 +453,10 @@
               "query_sha256": "c7722c3db526d57d22ae6505480b4870c97e5e0e8fb0c0cff367b4a7751b40ea",
               "ranked": [
                 "loc-74",
+                "loc-75",
                 "loc-77",
-                "loc-44",
-                "loc-72",
-                "loc-75"
+                "loc-4",
+                "pref-74"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -470,15 +470,15 @@
               ],
               "query_sha256": "569db52d008e218a22d97277ae18d48f530b6ab8fa8152aa49d3522d3b9cbd22",
               "ranked": [
-                "pref-72",
-                "pref-84",
                 "pref-82",
-                "pref-2",
-                "pref-71"
+                "pref-72",
+                "loc-82",
+                "pref-84",
+                "pref-8"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.3333333333333333
+              "mrr_at_5": 1.0
             },
             {
               "group": "synthetic",
@@ -491,8 +491,8 @@
                 "pref-71",
                 "pref-72",
                 "pref-11",
-                "pref-51",
-                "pref-91"
+                "loc-71",
+                "pref-51"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -508,9 +508,9 @@
               "ranked": [
                 "loc-86",
                 "loc-83",
-                "loc-80",
-                "loc-84",
-                "loc-85"
+                "pref-86",
+                "loc-18",
+                "loc-4"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -524,11 +524,11 @@
               ],
               "query_sha256": "da5830ac6ef3922a989fecdede67fe4e06ad44470b57d93178c6506c8fe9177c",
               "ranked": [
-                "pref-51",
                 "pref-8",
+                "pref-51",
                 "pref-72",
-                "pref-2",
-                "pref-4"
+                "pref-71",
+                "loc-50"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -544,13 +544,13 @@
               "ranked": [
                 "pref-51",
                 "pref-71",
-                "pref-11",
                 "pref-61",
+                "pref-11",
                 "pref-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.25
+              "mrr_at_5": 0.3333333333333333
             },
             {
               "group": "synthetic",
@@ -564,7 +564,7 @@
                 "pref-71",
                 "pref-11",
                 "pref-51",
-                "pref-72"
+                "loc-91"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -579,10 +579,10 @@
               "query_sha256": "83a135c2befe34c021c635f93078bccb1c8ba10d3a95ed54c5d338f4cd8f1f67",
               "ranked": [
                 "loc-42",
-                "loc-52",
+                "loc-12",
                 "loc-32",
-                "loc-72",
-                "loc-44"
+                "pref-42",
+                "loc-41"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -597,10 +597,10 @@
               "query_sha256": "adde08f5f570a2bcbe73e7d9826d1a4450f9eba010d2ccb214d3b9d9b31f8d95",
               "ranked": [
                 "pref-8",
-                "pref-4",
                 "pref-2",
-                "pref-35",
-                "pref-15"
+                "loc-5",
+                "pref-4",
+                "pref-35"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -617,8 +617,8 @@
                 "pref-76",
                 "pref-72",
                 "pref-71",
-                "pref-84",
-                "pref-74"
+                "loc-76",
+                "pref-8"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -633,14 +633,14 @@
               "query_sha256": "c02aff6fc04c21cd4af26fee7ce9cb1c1360cf0cce684e889af0a3ab6583b6c5",
               "ranked": [
                 "pref-8",
-                "pref-4",
-                "pref-2",
                 "pref-0",
-                "pref-30"
+                "pref-30",
+                "pref-2",
+                "pref-11"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.25
+              "mrr_at_5": 0.5
             },
             {
               "group": "synthetic",
@@ -650,15 +650,15 @@
               ],
               "query_sha256": "588ba84077622b88fb7fb74beef9f9c7e1dd98ead9a031be5e1dfd859c4b9a4d",
               "ranked": [
+                "pref-20",
                 "pref-2",
                 "pref-30",
-                "pref-11",
-                "pref-72",
-                "pref-25"
+                "pref-8",
+                "pref-72"
               ],
-              "hit_at_5": 0.0,
-              "recall_at_5": 0.0,
-              "mrr_at_5": 0.0
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
             },
             {
               "group": "synthetic",
@@ -668,15 +668,15 @@
               ],
               "query_sha256": "d2368925fd1ed6e16a46763cc3f41e4f0d9014820c0073d75fcd253f9724b0b6",
               "ranked": [
+                "pref-8",
                 "pref-72",
                 "pref-71",
-                "pref-8",
-                "pref-78",
-                "pref-84"
+                "loc-78",
+                "pref-78"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.25
+              "mrr_at_5": 0.2
             },
             {
               "group": "synthetic",
@@ -688,9 +688,9 @@
               "ranked": [
                 "loc-71",
                 "loc-77",
-                "loc-72",
-                "loc-79",
-                "loc-70"
+                "loc-75",
+                "pref-71",
+                "loc-13"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -705,10 +705,10 @@
               "query_sha256": "6faf27b19dc829ac1ccd5e7b57a5d4e84625742b6883b87b23c2bdb6ac80795c",
               "ranked": [
                 "loc-34",
-                "loc-44",
-                "loc-33",
+                "loc-4",
                 "loc-30",
-                "loc-32"
+                "loc-38",
+                "pref-34"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -724,9 +724,9 @@
               "ranked": [
                 "pref-8",
                 "pref-2",
+                "loc-8",
                 "pref-4",
-                "pref-11",
-                "pref-48"
+                "pref-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -742,9 +742,9 @@
               "ranked": [
                 "loc-51",
                 "loc-53",
-                "loc-52",
-                "loc-58",
-                "loc-55"
+                "loc-13",
+                "loc-75",
+                "pref-51"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -758,15 +758,15 @@
               ],
               "query_sha256": "1091ad60d5bf4f8e647a7e6ca74858878cdd246d716a5f51f4553e85fb3626fc",
               "ranked": [
-                "pref-35",
                 "pref-51",
-                "pref-54",
-                "pref-15",
-                "pref-55"
+                "pref-35",
+                "loc-55",
+                "pref-55",
+                "pref-8"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.2
+              "mrr_at_5": 0.25
             },
             {
               "group": "synthetic",
@@ -777,10 +777,10 @@
               "query_sha256": "709fffa48e9bc96e140dcd322acfe90cb3e3817a9fbf16467362b884b2dfa42e",
               "ranked": [
                 "loc-35",
-                "loc-45",
-                "loc-33",
-                "loc-55",
-                "loc-75"
+                "loc-75",
+                "loc-95",
+                "loc-38",
+                "pref-35"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -795,10 +795,10 @@
               "query_sha256": "6221233aa7fee3ba3926f43f441403b4b6c4c7668fed22880f35d5c814a21013",
               "ranked": [
                 "loc-93",
-                "loc-33",
+                "loc-13",
                 "loc-83",
-                "loc-94",
-                "loc-90"
+                "loc-95",
+                "pref-93"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -813,10 +813,10 @@
               "query_sha256": "a10312d8a27e7a31ece646a3b10c3d462f27e766f6d0c3a2881a473c59bea4b7",
               "ranked": [
                 "loc-47",
-                "loc-17",
-                "loc-44",
                 "loc-77",
-                "loc-46"
+                "loc-75",
+                "pref-47",
+                "loc-37"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -832,9 +832,9 @@
               "ranked": [
                 "pref-23",
                 "pref-72",
+                "loc-23",
                 "pref-2",
-                "pref-35",
-                "pref-84"
+                "pref-8"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -849,10 +849,10 @@
               "query_sha256": "d97bf6218f827223ec0ad74301c4de3491c6610c0086f3433522d0d4ed133ad2",
               "ranked": [
                 "loc-11",
-                "loc-10",
                 "loc-13",
-                "loc-17",
-                "loc-16"
+                "loc-12",
+                "loc-19",
+                "loc-18"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -867,10 +867,10 @@
               "query_sha256": "a1af1ade7fd2111d2c31b621acbf20061ecc96daae697411392f8be92c6c3483",
               "ranked": [
                 "pref-27",
-                "pref-72",
                 "pref-8",
-                "pref-11",
-                "pref-35"
+                "pref-72",
+                "loc-27",
+                "pref-71"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -885,10 +885,10 @@
               "query_sha256": "28a4d736fac7962166fd1a1be8e9b948c8270cc96bad805f44a9ff688c4c533c",
               "ranked": [
                 "loc-4",
-                "loc-14",
-                "loc-3",
-                "loc-84",
-                "loc-44"
+                "pref-4",
+                "loc-13",
+                "loc-24",
+                "loc-75"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -902,15 +902,15 @@
               ],
               "query_sha256": "e568be713d5ef696b3ac4abe7f47b33939fc2e04acafa8952e3d5e72cf8a8c96",
               "ranked": [
-                "pref-35",
-                "pref-30",
                 "pref-34",
-                "pref-84",
+                "pref-30",
+                "loc-34",
+                "pref-35",
                 "pref-4"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.3333333333333333
+              "mrr_at_5": 1.0
             },
             {
               "group": "synthetic",
@@ -921,10 +921,10 @@
               "query_sha256": "b643c1d8cb6bcbfb1cf547962bd7617c5a9e6b7507e961fdad79fbdeeddd787b",
               "ranked": [
                 "loc-57",
+                "loc-77",
                 "loc-53",
-                "loc-58",
-                "loc-51",
-                "loc-55"
+                "loc-75",
+                "pref-57"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -938,15 +938,15 @@
               ],
               "query_sha256": "e5c9652e586a87cfea882bc103fde91a71bf8a071bdb01640741a3d506b48ff1",
               "ranked": [
-                "pref-84",
                 "pref-44",
+                "loc-44",
+                "pref-84",
                 "pref-4",
-                "pref-34",
-                "pref-54"
+                "pref-30"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.5
+              "mrr_at_5": 1.0
             },
             {
               "group": "synthetic",
@@ -957,9 +957,9 @@
               "query_sha256": "02c806c4749582088f32a974d149d835bcb82c3918501ebb5064d94ee0e614d5",
               "ranked": [
                 "pref-8",
-                "pref-84",
-                "pref-48",
+                "loc-28",
                 "pref-72",
+                "pref-84",
                 "pref-2"
               ],
               "hit_at_5": 0.0,
@@ -977,8 +977,8 @@
                 "pref-51",
                 "pref-11",
                 "pref-71",
-                "pref-35",
-                "pref-91"
+                "pref-8",
+                "loc-51"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -993,10 +993,10 @@
               "query_sha256": "483f34bf236c3b1a2260804435e03cc74ee27c1c5cfdb0da30e1e6a28f6b40ca",
               "ranked": [
                 "loc-81",
-                "loc-80",
                 "loc-83",
-                "loc-84",
-                "loc-88"
+                "loc-18",
+                "pref-81",
+                "loc-4"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1012,9 +1012,9 @@
               "ranked": [
                 "pref-48",
                 "pref-8",
-                "pref-49",
+                "loc-48",
                 "pref-84",
-                "pref-47"
+                "pref-51"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1029,10 +1029,10 @@
               "query_sha256": "4018733be28ca4697c3a97d72d211a5e61dbc9fc1d05a0af4b21967bb125c65a",
               "ranked": [
                 "loc-1",
-                "loc-11",
-                "loc-16",
-                "loc-10",
-                "loc-13"
+                "loc-13",
+                "loc-18",
+                "pref-1",
+                "loc-4"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1048,8 +1048,8 @@
               "ranked": [
                 "pref-11",
                 "pref-8",
-                "pref-2",
-                "pref-4",
+                "pref-71",
+                "loc-10",
                 "pref-30"
               ],
               "hit_at_5": 0.0,
@@ -1066,9 +1066,9 @@
               "ranked": [
                 "pref-35",
                 "pref-51",
-                "pref-15",
-                "pref-66",
-                "pref-84"
+                "loc-65",
+                "pref-8",
+                "pref-72"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -1084,9 +1084,9 @@
               "ranked": [
                 "pref-4",
                 "pref-8",
+                "loc-4",
                 "pref-2",
-                "pref-84",
-                "pref-11"
+                "pref-84"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1103,8 +1103,8 @@
                 "loc-43",
                 "loc-13",
                 "loc-53",
-                "loc-33",
-                "loc-44"
+                "pref-43",
+                "loc-42"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1118,11 +1118,11 @@
               ],
               "query_sha256": "5f33b548f40c00b69b7219acc09660e31ce151678e56ba5d4b19cbb34b64edb3",
               "ranked": [
-                "pref-11",
                 "pref-8",
-                "pref-2",
-                "pref-4",
-                "pref-49"
+                "pref-11",
+                "loc-19",
+                "pref-72",
+                "pref-71"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -1139,12 +1139,12 @@
                 "pref-72",
                 "pref-71",
                 "pref-8",
-                "pref-84",
-                "pref-76"
+                "loc-79",
+                "pref-79"
               ],
-              "hit_at_5": 0.0,
-              "recall_at_5": 0.0,
-              "mrr_at_5": 0.0
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.2
             },
             {
               "group": "synthetic",
@@ -1155,10 +1155,10 @@
               "query_sha256": "e1919951474c49bebbb940f5a76720cdc88e9b365581a925c44c91b608c2460a",
               "ranked": [
                 "loc-39",
-                "loc-33",
-                "loc-38",
                 "loc-30",
-                "loc-32"
+                "loc-38",
+                "loc-13",
+                "pref-39"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1173,10 +1173,10 @@
               "query_sha256": "40fa8cd31b267e0fca87af335d341657c7ad4ea32d9840cf9b729c56e29568ef",
               "ranked": [
                 "pref-66",
-                "pref-76",
-                "pref-46",
-                "pref-51",
-                "pref-84"
+                "loc-66",
+                "pref-72",
+                "pref-8",
+                "pref-51"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1190,15 +1190,15 @@
               ],
               "query_sha256": "b41846f8980ecc52a917054477041d31e92eac40fcedd4fcc50d99b393d6ea38",
               "ranked": [
-                "pref-4",
-                "pref-84",
-                "pref-11",
                 "pref-14",
-                "pref-8"
+                "pref-11",
+                "loc-14",
+                "pref-4",
+                "pref-84"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.25
+              "mrr_at_5": 1.0
             },
             {
               "group": "synthetic",
@@ -1210,13 +1210,13 @@
               "ranked": [
                 "pref-51",
                 "pref-72",
+                "loc-52",
                 "pref-2",
-                "pref-32",
-                "pref-35"
+                "pref-52"
               ],
-              "hit_at_5": 0.0,
-              "recall_at_5": 0.0,
-              "mrr_at_5": 0.0
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.2
             },
             {
               "group": "synthetic",
@@ -1227,14 +1227,14 @@
               "query_sha256": "fb4dd8d8a1eaa86f695e8cd2c3b4d592d3f1d325c5c55c93e5503f4becad5325",
               "ranked": [
                 "pref-8",
+                "loc-18",
                 "pref-11",
                 "pref-18",
-                "pref-48",
-                "pref-2"
+                "pref-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.3333333333333333
+              "mrr_at_5": 0.25
             },
             {
               "group": "synthetic",
@@ -1245,10 +1245,10 @@
               "query_sha256": "9bf05fadf295c06e32b329d10ebac9cb23d04d6c09ccd1fd8d5c4dabf23eb681",
               "ranked": [
                 "loc-92",
-                "loc-90",
-                "loc-91",
-                "loc-32",
-                "loc-95"
+                "loc-12",
+                "loc-95",
+                "loc-93",
+                "pref-92"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1262,15 +1262,15 @@
               ],
               "query_sha256": "975357c3f26b24cb85cfd64bfb9843f49248cf21b1c9d386abf2f61b60e7b843",
               "ranked": [
+                "loc-46",
                 "pref-46",
-                "pref-35",
                 "pref-51",
-                "pref-44",
-                "pref-84"
+                "pref-84",
+                "pref-8"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 1.0
+              "mrr_at_5": 0.5
             },
             {
               "group": "synthetic",
@@ -1281,10 +1281,10 @@
               "query_sha256": "a27f36b7270c7e08b0c6a1880387c6c20d26e465c95dfbed54a63655388c22d9",
               "ranked": [
                 "pref-84",
+                "loc-94",
                 "pref-4",
-                "pref-91",
-                "pref-74",
-                "pref-72"
+                "pref-8",
+                "pref-91"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -1299,14 +1299,14 @@
               "query_sha256": "1b135a77e29616a5c7e1f8d89e6c2906fc1759fd17d6856a94558ee299cbf98b",
               "ranked": [
                 "pref-8",
-                "pref-4",
-                "pref-2",
                 "pref-7",
-                "pref-11"
+                "loc-7",
+                "pref-2",
+                "pref-4"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.25
+              "mrr_at_5": 0.5
             },
             {
               "group": "synthetic",
@@ -1316,11 +1316,11 @@
               ],
               "query_sha256": "21ea6230ba729e68eba34a95ade6f28333836a7d71a1634059bd22888fae94aa",
               "ranked": [
-                "pref-35",
                 "pref-30",
-                "pref-51",
-                "pref-11",
-                "pref-71"
+                "pref-35",
+                "pref-71",
+                "loc-31",
+                "pref-51"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -1335,10 +1335,10 @@
               "query_sha256": "647cdcebd009a190eeb5f634a80a29de267e8a1591619ab636727139fdb9a664",
               "ranked": [
                 "loc-2",
-                "loc-3",
-                "loc-52",
-                "loc-42",
-                "loc-8"
+                "loc-12",
+                "loc-4",
+                "loc-22",
+                "pref-2"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1352,15 +1352,15 @@
               ],
               "query_sha256": "6a648b0de7dbb4b9eabc91482acb6409b302e319671c8807484d1368fa22ee3a",
               "ranked": [
-                "pref-35",
                 "pref-30",
+                "loc-37",
+                "pref-35",
                 "pref-37",
-                "pref-8",
-                "pref-33"
+                "pref-8"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.3333333333333333
+              "mrr_at_5": 0.25
             },
             {
               "group": "synthetic",
@@ -1371,10 +1371,10 @@
               "query_sha256": "a564674521e0dcd1d64e7e06c0a7a786dcccfb7737de028d922c2dc0039105bd",
               "ranked": [
                 "pref-47",
-                "pref-48",
-                "pref-51",
                 "pref-71",
-                "pref-11"
+                "loc-47",
+                "pref-72",
+                "pref-8"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1389,10 +1389,10 @@
               "query_sha256": "a5462c1e8de98d10834eb62482ed9a8edf917523c807fca4a41235c621f2e5ca",
               "ranked": [
                 "loc-89",
-                "loc-80",
                 "loc-83",
-                "loc-88",
-                "loc-79"
+                "loc-18",
+                "loc-19",
+                "pref-89"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1408,7 +1408,7 @@
               "ranked": [
                 "loc-67",
                 "loc-77",
-                "loc-69",
+                "loc-75",
                 "loc-68",
                 "loc-60"
               ],
@@ -1426,9 +1426,9 @@
               "ranked": [
                 "pref-11",
                 "pref-71",
+                "pref-8",
                 "pref-51",
-                "pref-91",
-                "pref-2"
+                "pref-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1442,11 +1442,11 @@
               ],
               "query_sha256": "23b1f01cd330dfb8dd2fe492ce35452ace23774f6f339b677638fd15e2853e01",
               "ranked": [
-                "pref-84",
                 "pref-8",
-                "pref-91",
+                "pref-84",
+                "loc-89",
                 "pref-72",
-                "pref-88"
+                "pref-71"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -1462,9 +1462,9 @@
               "ranked": [
                 "loc-37",
                 "loc-38",
-                "loc-33",
-                "loc-17",
-                "loc-30"
+                "loc-77",
+                "loc-30",
+                "pref-37"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1479,10 +1479,10 @@
               "query_sha256": "fbb9bdcb1b1fc002cb129b7c7df5905722ede73129f2eea5b1d0a796d7562636",
               "ranked": [
                 "pref-13",
+                "pref-8",
+                "loc-13",
                 "pref-11",
-                "pref-2",
-                "pref-4",
-                "pref-8"
+                "pref-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1497,10 +1497,10 @@
               "query_sha256": "ad8d269410518a1db3555c52e5e1518165711e91c6b3415a316a31b78e407cc2",
               "ranked": [
                 "loc-49",
-                "loc-69",
-                "loc-44",
-                "loc-45",
-                "loc-79"
+                "loc-19",
+                "pref-49",
+                "loc-13",
+                "pref-39"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1514,11 +1514,11 @@
               ],
               "query_sha256": "ba5d454ba4a5bc34dc956797b98d41a62739323381008bfb0969bd08b1d40fb2",
               "ranked": [
-                "pref-35",
                 "pref-30",
-                "pref-34",
-                "pref-32",
-                "pref-33"
+                "loc-36",
+                "pref-35",
+                "pref-8",
+                "pref-72"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -1533,9 +1533,9 @@
               "query_sha256": "1311fddcd964599ec45ace4e0306d85eb98c2e8110ad86065366bfd158aaa6e1",
               "ranked": [
                 "loc-45",
-                "loc-65",
                 "loc-75",
-                "loc-55",
+                "pref-45",
+                "loc-95",
                 "loc-46"
               ],
               "hit_at_5": 1.0,
@@ -1550,15 +1550,15 @@
               ],
               "query_sha256": "66e7d9c0f3fc376674b0202e826808e46bd87f4e3d2644d6462c794b2e274ac2",
               "ranked": [
-                "pref-11",
                 "pref-8",
                 "pref-1",
-                "pref-2",
-                "pref-4"
+                "pref-11",
+                "loc-1",
+                "pref-30"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.3333333333333333
+              "mrr_at_5": 0.5
             },
             {
               "group": "synthetic",
@@ -1569,10 +1569,10 @@
               "query_sha256": "042879af7adf4bf4440f5106bb5e2b77a2f61cbf3e808f89b0fc72c118794b85",
               "ranked": [
                 "loc-24",
-                "loc-20",
-                "loc-84",
-                "loc-44",
-                "loc-14"
+                "loc-28",
+                "loc-4",
+                "loc-22",
+                "pref-24"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1586,15 +1586,15 @@
               ],
               "query_sha256": "cc7e7247a53a67c2606790dc3ae8bb63aef7ffcf382d96793727a048146dd2b4",
               "ranked": [
-                "pref-11",
                 "pref-8",
-                "pref-17",
+                "pref-11",
+                "loc-17",
                 "pref-71",
                 "pref-72"
               ],
-              "hit_at_5": 1.0,
-              "recall_at_5": 1.0,
-              "mrr_at_5": 0.3333333333333333
+              "hit_at_5": 0.0,
+              "recall_at_5": 0.0,
+              "mrr_at_5": 0.0
             },
             {
               "group": "synthetic",
@@ -1606,8 +1606,8 @@
               "ranked": [
                 "loc-33",
                 "loc-13",
+                "loc-30",
                 "loc-38",
-                "loc-32",
                 "loc-53"
               ],
               "hit_at_5": 1.0,
@@ -1623,10 +1623,10 @@
               "query_sha256": "de515f5bfa92b05d28d1782f7ab6f975de5ab731150fd1d93c03b2ca5981e800",
               "ranked": [
                 "loc-68",
-                "loc-58",
                 "loc-18",
+                "pref-68",
                 "loc-48",
-                "loc-61"
+                "loc-28"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1641,9 +1641,9 @@
               "query_sha256": "e99fad5223db5d82c23868eb30267fad06f3e861ebb2bdf7d9371d77b3053e90",
               "ranked": [
                 "loc-38",
-                "loc-33",
-                "loc-32",
                 "loc-18",
+                "loc-30",
+                "pref-38",
                 "loc-37"
               ],
               "hit_at_5": 1.0,
@@ -1661,8 +1661,8 @@
                 "loc-76",
                 "loc-75",
                 "loc-77",
-                "loc-79",
-                "loc-16"
+                "loc-13",
+                "loc-46"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1677,10 +1677,10 @@
               "query_sha256": "50185db89d57fafc16207d498c89d24d41a055a6dcc6131b4f8d2a29ad6498bf",
               "ranked": [
                 "loc-64",
-                "loc-44",
-                "loc-14",
-                "loc-63",
-                "loc-60"
+                "loc-4",
+                "pref-64",
+                "loc-60",
+                "loc-68"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1694,15 +1694,15 @@
               ],
               "query_sha256": "36f600a2051406d9fe017ed776ff7145d919b377d13564ce55805493267251d2",
               "ranked": [
-                "pref-35",
                 "pref-25",
-                "pref-84",
-                "pref-2",
+                "pref-35",
+                "loc-25",
+                "pref-8",
                 "pref-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.5
+              "mrr_at_5": 1.0
             },
             {
               "group": "synthetic",
@@ -1712,15 +1712,15 @@
               ],
               "query_sha256": "3f1b57932fe076c2aa799044d3102e6a413b1c6d479785d8da645aba9391dd7a",
               "ranked": [
-                "pref-35",
                 "pref-15",
-                "pref-11",
                 "pref-8",
-                "pref-4"
+                "pref-11",
+                "loc-15",
+                "pref-35"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.5
+              "mrr_at_5": 1.0
             },
             {
               "group": "synthetic",
@@ -1731,10 +1731,10 @@
               "query_sha256": "1c822029c5d74d4f002c91163491b7158d91438c6bcad7c858b690be1cf6e808",
               "ranked": [
                 "loc-22",
-                "loc-20",
-                "loc-24",
-                "loc-42",
-                "loc-23"
+                "loc-12",
+                "loc-28",
+                "pref-22",
+                "loc-13"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1749,10 +1749,10 @@
               "query_sha256": "a5437123438abe3e61482529bc689ed94483f2b9b7f5b20405012ed03e156643",
               "ranked": [
                 "loc-20",
-                "loc-24",
                 "loc-28",
-                "loc-23",
-                "loc-22"
+                "loc-22",
+                "loc-12",
+                "loc-13"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1774,11 +1774,11 @@
           "queries": 6,
           "records": 4125,
           "hit_at_5": 1.0,
-          "recall_at_5": 0.8333333333333334,
+          "recall_at_5": 0.9166666666666666,
           "mrr_at_5": 1.0,
-          "latency_p50_ms": 5647.545605000005,
-          "latency_p95_ms": 6547.074698000046,
-          "ingest_ops_sec": 3.263494845766317,
+          "latency_p50_ms": 4753.483499499964,
+          "latency_p95_ms": 5763.296584750009,
+          "ingest_ops_sec": 9.78551512921171,
           "unmapped_hits": 0,
           "returned_hits": 30,
           "evidence": [
@@ -1791,14 +1791,14 @@
               ],
               "query_sha256": "9cd9ac06b4220ee736058dfb32022a8dc24be9f8f7c08bebf3bb3b254b0f0b46",
               "ranked": [
+                "answer_5a78688d_2",
                 "answer_5a78688d_1",
-                "answer_5a78688d_1",
-                "sharegpt_ZWqMvoL_593",
-                "sharegpt_Dhhs3Wu_8",
+                "b89a3ec3",
+                "answer_5a78688d_2",
                 "sharegpt_rx39ipj_0"
               ],
               "hit_at_5": 1.0,
-              "recall_at_5": 0.5,
+              "recall_at_5": 1.0,
               "mrr_at_5": 1.0
             },
             {
@@ -1813,7 +1813,7 @@
                 "answer_83c13ff9",
                 "answer_83c13ff9",
                 "8d068598",
-                "answer_83c13ff9"
+                "8d068598"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1848,9 +1848,9 @@
               "ranked": [
                 "answer_555dfb94",
                 "answer_555dfb94",
+                "8fcfbe43_2",
                 "answer_555dfb94",
-                "answer_555dfb94",
-                "8fcfbe43_2"
+                "answer_555dfb94"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1867,9 +1867,9 @@
               "ranked": [
                 "answer_8c0712af_1",
                 "answer_8c0712af_2",
+                "answer_8c0712af_1",
                 "answer_8c0712af_2",
-                "answer_8c0712af_2",
-                "answer_8c0712af_1"
+                "answer_8c0712af_2"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1887,7 +1887,7 @@
                 "answer_ultrachat_448704",
                 "answer_ultrachat_448704",
                 "sharegpt_m8F4NxL_0",
-                "answer_ultrachat_448704"
+                "sharegpt_m8F4NxL_0"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1904,12 +1904,12 @@
       "profile": "research",
       "embedding": "BAAI/bge-small-en-v1.5",
       "embedding_revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
-      "sentence_transformers": "2.7.0",
+      "sentence_transformers": "5.7.0",
       "python": "3.11.18",
-      "cpu": "Intel(R) Xeon(R) 6975P-C",
-      "platform": "Linux-7.0.0-1021-aws-x86_64-with-glibc2.43",
-      "commit": "8b72f1f19880ddb3ea8ccace73f8a3b6f402eb1d",
-      "run_id": "51665143544",
+      "cpu": "AMD EPYC 9V74 80-Core Processor",
+      "platform": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+      "commit": "a3761be668f5c215c884b45d689f4da126024b97",
+      "run_id": "51974313122",
       "dataset_sha256": {
         "longmemeval": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
       },
@@ -1921,9 +1921,9 @@
           "hit_at_5": 0.7604166666666666,
           "recall_at_5": 0.7604166666666666,
           "mrr_at_5": 0.6144097222222222,
-          "latency_p50_ms": 13.404298500006462,
-          "latency_p95_ms": 21.5724790000138,
-          "ingest_ops_sec": 77.36454960459673,
+          "latency_p50_ms": 19.692776500008335,
+          "latency_p95_ms": 25.769697999990626,
+          "ingest_ops_sec": 35.114193770412435,
           "unmapped_hits": 0,
           "returned_hits": 480,
           "evidence": [
@@ -3664,9 +3664,9 @@
           "hit_at_5": 0.8333333333333334,
           "recall_at_5": 0.75,
           "mrr_at_5": 0.8333333333333334,
-          "latency_p50_ms": 17.224338500000158,
-          "latency_p95_ms": 22.159748000021295,
-          "ingest_ops_sec": 23.89196228954507,
+          "latency_p50_ms": 21.450785999974187,
+          "latency_p95_ms": 28.497197250004547,
+          "ingest_ops_sec": 10.36291320098885,
           "unmapped_hits": 0,
           "returned_hits": 30,
           "evidence": [
@@ -3792,12 +3792,12 @@
       "profile": "research",
       "embedding": "BAAI/bge-small-en-v1.5",
       "embedding_revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
-      "sentence_transformers": "2.7.0",
+      "sentence_transformers": "5.7.0",
       "python": "3.11.18",
-      "cpu": "Intel(R) Xeon(R) 6975P-C",
-      "platform": "Linux-7.0.0-1021-aws-x86_64-with-glibc2.43",
-      "commit": "8b72f1f19880ddb3ea8ccace73f8a3b6f402eb1d",
-      "run_id": "51665143544",
+      "cpu": "AMD EPYC 9V45 96-Core Processor",
+      "platform": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+      "commit": "a3761be668f5c215c884b45d689f4da126024b97",
+      "run_id": "51974313122",
       "dataset_sha256": {
         "longmemeval": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
       },
@@ -3809,9 +3809,9 @@
           "hit_at_5": 0.7604166666666666,
           "recall_at_5": 0.7604166666666666,
           "mrr_at_5": 0.6144097222222222,
-          "latency_p50_ms": 13.106911500017304,
-          "latency_p95_ms": 13.693636499994,
-          "ingest_ops_sec": 105.18789130659366,
+          "latency_p50_ms": 16.733063000003767,
+          "latency_p95_ms": 17.827995499992255,
+          "ingest_ops_sec": 79.2370328614985,
           "unmapped_hits": 0,
           "returned_hits": 480,
           "evidence": [
@@ -5552,9 +5552,9 @@
           "hit_at_5": 0.8333333333333334,
           "recall_at_5": 0.75,
           "mrr_at_5": 0.8333333333333334,
-          "latency_p50_ms": 23.0080079999766,
-          "latency_p95_ms": 25.233599749995506,
-          "ingest_ops_sec": 27.786875656872017,
+          "latency_p50_ms": 25.095311000001175,
+          "latency_p95_ms": 40.08714099998656,
+          "ingest_ops_sec": 17.911331163795502,
           "unmapped_hits": 0,
           "returned_hits": 30,
           "evidence": [
@@ -5664,6 +5664,1894 @@
                 "answer_ultrachat_448704",
                 "5fc83435_2",
                 "answer_ultrachat_448704"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            }
+          ],
+          "storage_audits": []
+        }
+      }
+    },
+    {
+      "backend": "graphiti",
+      "version": "1.0.1",
+      "profile": "research",
+      "embedding": "BAAI/bge-small-en-v1.5",
+      "embedding_revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+      "sentence_transformers": "5.7.0",
+      "python": "3.11.18",
+      "cpu": "AMD EPYC 9V74 80-Core Processor",
+      "platform": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
+      "commit": "a3761be668f5c215c884b45d689f4da126024b97",
+      "run_id": "51974313122",
+      "dataset_sha256": {
+        "longmemeval": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
+      },
+      "isolation_passed": true,
+      "suites": {
+        "synthetic": {
+          "queries": 96,
+          "records": 288,
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.694444444444445,
+          "latency_p50_ms": 12.044706500006441,
+          "latency_p95_ms": 22.192639499976963,
+          "ingest_ops_sec": 39.77659650254594,
+          "unmapped_hits": 0,
+          "returned_hits": 480,
+          "evidence": [
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-73"
+              ],
+              "query_sha256": "bcac86d98002a6d3d13ff21b205361d674a37601b9e22a6eb7ce8c65348ebfea",
+              "ranked": [
+                "loc-73",
+                "hobby-73",
+                "pref-73",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-14"
+              ],
+              "query_sha256": "a8cb26f23cdf0baa7cc537e0e9671abbbf0e52a49d14e09ae51319ca1f0e3602",
+              "ranked": [
+                "loc-14",
+                "hobby-14",
+                "pref-14",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-56"
+              ],
+              "query_sha256": "cc6ad510aa7c20ebfd387160dd421930fcef69f3567e78e90858e45a53da337b",
+              "ranked": [
+                "loc-56",
+                "hobby-56",
+                "pref-56",
+                "pref-72",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-39"
+              ],
+              "query_sha256": "e27819d0d2242bc453467c0e86a0ad031cf314e4c1bbf35427324268d2a173fe",
+              "ranked": [
+                "loc-39",
+                "hobby-39",
+                "pref-39",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-95"
+              ],
+              "query_sha256": "50340f06e43ea36039b09d87cf82bd79cf0013a5439e7473d11dc7982ade5894",
+              "ranked": [
+                "loc-95",
+                "hobby-95",
+                "pref-95",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-69"
+              ],
+              "query_sha256": "ae8d2ffa3a52eaa50815988ae9516f55e6b54d2e393e8171316207510291905c",
+              "ranked": [
+                "loc-69",
+                "hobby-69",
+                "pref-69",
+                "pref-30",
+                "pref-4"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-12"
+              ],
+              "query_sha256": "14411e16f4657f160ff022e037d9cd582dd2f9ca40f88ce20b566d264e8e4735",
+              "ranked": [
+                "loc-12",
+                "hobby-12",
+                "pref-12",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-83"
+              ],
+              "query_sha256": "86e433e170e31a32e9e2198a978884af7cecd3ecce56058912ef9cc8e6beddb9",
+              "ranked": [
+                "loc-83",
+                "hobby-83",
+                "pref-83",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-26"
+              ],
+              "query_sha256": "ffe55dc55b62e365165c74e33a108a19797a5af67acd33b4847a50b665eeba5f",
+              "ranked": [
+                "loc-26",
+                "hobby-26",
+                "pref-26",
+                "loc-49",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-66"
+              ],
+              "query_sha256": "2614584f8c014d72da31929f5a2d6f4690615b519a315258fbbfae363d717be4",
+              "ranked": [
+                "loc-66",
+                "hobby-66",
+                "pref-66",
+                "loc-49",
+                "loc-58"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-2"
+              ],
+              "query_sha256": "f019eca937ee9a13c31b69730e4f58578de8d908be86c0b94ebfecd10d68c67d",
+              "ranked": [
+                "pref-2",
+                "loc-2",
+                "hobby-2",
+                "pref-72",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-77"
+              ],
+              "query_sha256": "c6d53c578471e872e9a876b0b85d84e5ecfe117a30992c992c8f932447968af3",
+              "ranked": [
+                "loc-77",
+                "hobby-77",
+                "pref-77",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-41"
+              ],
+              "query_sha256": "d9ee9ba3cc0cfe5e68de10802bb7b4228d5fceb6e2f0a7908b6a03e001572dbc",
+              "ranked": [
+                "loc-41",
+                "hobby-41",
+                "pref-41",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-53"
+              ],
+              "query_sha256": "8ef4e53d241d5a2e3275a652ddeeaf242a3af0b161abeb2ba9c1f5fde6b9cba5",
+              "ranked": [
+                "loc-53",
+                "hobby-53",
+                "pref-53",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-80"
+              ],
+              "query_sha256": "07bff50317f8e442f2e39c5498f7af498fd92c4b5cf2f5c47cb48b0498e62e3f",
+              "ranked": [
+                "loc-80",
+                "hobby-80",
+                "pref-80",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-21"
+              ],
+              "query_sha256": "5585f6606ca3c87a71840c84417414e3d6412e0aadc15190c8da65dce1aff822",
+              "ranked": [
+                "loc-21",
+                "hobby-21",
+                "pref-21",
+                "pref-2",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-75"
+              ],
+              "query_sha256": "b1d7c486dbe6b87d5d7fee7f1fd5e59d7ca60d5df49e63e6e8808bf5e1e63022",
+              "ranked": [
+                "loc-75",
+                "hobby-75",
+                "pref-75",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-33"
+              ],
+              "query_sha256": "accd5e429d147e952f2098005a084ae7dd51c99eda963375619968926102e967",
+              "ranked": [
+                "loc-33",
+                "hobby-33",
+                "pref-33",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-69"
+              ],
+              "query_sha256": "d35a2ecbbcd551dc292ead73460b567a3ca3a92cbd2314c6c923e49d8b6ef297",
+              "ranked": [
+                "loc-69",
+                "hobby-69",
+                "pref-69",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-30"
+              ],
+              "query_sha256": "d5bf25c6cf2db048e1361a8df226430e98fadba684b093f178c8f7bb222363b1",
+              "ranked": [
+                "pref-30",
+                "loc-30",
+                "hobby-30",
+                "pref-72",
+                "pref-4"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-87"
+              ],
+              "query_sha256": "1bd599f78c4d9312d2a094225678de42268234751258d77fe1a65dcfae9bbf70",
+              "ranked": [
+                "loc-87",
+                "hobby-87",
+                "pref-87",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-60"
+              ],
+              "query_sha256": "98a0b50198ae1c4db80173a433a2c4b5237e80f1186b6bf88cd17df23f6efc25",
+              "ranked": [
+                "loc-60",
+                "hobby-60",
+                "pref-60",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-82"
+              ],
+              "query_sha256": "7bf3b3c282b7ed3b6c24a44d74a3fa53682205bee36f9d3525ad2b3e7e5d20e4",
+              "ranked": [
+                "loc-82",
+                "hobby-82",
+                "pref-82",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-74"
+              ],
+              "query_sha256": "c7722c3db526d57d22ae6505480b4870c97e5e0e8fb0c0cff367b4a7751b40ea",
+              "ranked": [
+                "loc-74",
+                "hobby-74",
+                "pref-74",
+                "loc-49",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-82"
+              ],
+              "query_sha256": "569db52d008e218a22d97277ae18d48f530b6ab8fa8152aa49d3522d3b9cbd22",
+              "ranked": [
+                "loc-82",
+                "hobby-82",
+                "pref-82",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-71"
+              ],
+              "query_sha256": "800751533362bcbec0d8c04101c686506c59b51675e26f09f618c730ae96aca8",
+              "ranked": [
+                "pref-71",
+                "loc-71",
+                "hobby-71",
+                "pref-72",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-86"
+              ],
+              "query_sha256": "bc78410a922113a955d4aa59472abd2e1d4d97dfef5cb268b7c7c411289a47eb",
+              "ranked": [
+                "loc-86",
+                "hobby-86",
+                "pref-86",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-50"
+              ],
+              "query_sha256": "da5830ac6ef3922a989fecdede67fe4e06ad44470b57d93178c6506c8fe9177c",
+              "ranked": [
+                "loc-50",
+                "hobby-50",
+                "pref-50",
+                "pref-30",
+                "pref-4"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-61"
+              ],
+              "query_sha256": "56d6f041e865ce994d462e2f78b28cc876381df0066c1da340cf12740e057db7",
+              "ranked": [
+                "loc-61",
+                "hobby-61",
+                "pref-61",
+                "pref-72",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-91"
+              ],
+              "query_sha256": "7d13fcb21c57ca17a8adf232ac6f18b9804e3933cc7ff171ab85c779a55843a7",
+              "ranked": [
+                "pref-91",
+                "loc-91",
+                "hobby-91",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-42"
+              ],
+              "query_sha256": "83a135c2befe34c021c635f93078bccb1c8ba10d3a95ed54c5d338f4cd8f1f67",
+              "ranked": [
+                "loc-42",
+                "hobby-42",
+                "pref-42",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-5"
+              ],
+              "query_sha256": "adde08f5f570a2bcbe73e7d9826d1a4450f9eba010d2ccb214d3b9d9b31f8d95",
+              "ranked": [
+                "loc-5",
+                "hobby-5",
+                "pref-5",
+                "pref-30",
+                "pref-84"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-76"
+              ],
+              "query_sha256": "45272d01d1b7dc30fc8a5a5eeb2d9dbfbf4ecd17a2b5812ea7b6c4e1a2be66b2",
+              "ranked": [
+                "loc-76",
+                "hobby-76",
+                "pref-76",
+                "pref-72",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-0"
+              ],
+              "query_sha256": "c02aff6fc04c21cd4af26fee7ce9cb1c1360cf0cce684e889af0a3ab6583b6c5",
+              "ranked": [
+                "loc-0",
+                "hobby-0",
+                "pref-0",
+                "pref-72",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-20"
+              ],
+              "query_sha256": "588ba84077622b88fb7fb74beef9f9c7e1dd98ead9a031be5e1dfd859c4b9a4d",
+              "ranked": [
+                "loc-20",
+                "hobby-20",
+                "pref-20",
+                "pref-30",
+                "pref-84"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-78"
+              ],
+              "query_sha256": "d2368925fd1ed6e16a46763cc3f41e4f0d9014820c0073d75fcd253f9724b0b6",
+              "ranked": [
+                "loc-78",
+                "hobby-78",
+                "pref-78",
+                "pref-72",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-71"
+              ],
+              "query_sha256": "df21e7463c10f700c232317e5b4f30f3b56a01b2699e6d6963dc5c86a0399b0e",
+              "ranked": [
+                "loc-71",
+                "hobby-71",
+                "pref-71",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-34"
+              ],
+              "query_sha256": "6faf27b19dc829ac1ccd5e7b57a5d4e84625742b6883b87b23c2bdb6ac80795c",
+              "ranked": [
+                "loc-34",
+                "hobby-34",
+                "pref-34",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-8"
+              ],
+              "query_sha256": "351bfc90e0efb28618245cba76b1a2801eae67654d4e1f951c092a0d000f70a7",
+              "ranked": [
+                "pref-8",
+                "loc-8",
+                "hobby-8",
+                "pref-72",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-51"
+              ],
+              "query_sha256": "4eadc7e2c8fa48057f7df4544715a8519b1e9f810e64ed80d74a258d69dcc861",
+              "ranked": [
+                "loc-51",
+                "hobby-51",
+                "pref-51",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-55"
+              ],
+              "query_sha256": "1091ad60d5bf4f8e647a7e6ca74858878cdd246d716a5f51f4553e85fb3626fc",
+              "ranked": [
+                "loc-55",
+                "hobby-55",
+                "pref-55",
+                "pref-30",
+                "pref-4"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-35"
+              ],
+              "query_sha256": "709fffa48e9bc96e140dcd322acfe90cb3e3817a9fbf16467362b884b2dfa42e",
+              "ranked": [
+                "loc-35",
+                "hobby-35",
+                "pref-35",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-93"
+              ],
+              "query_sha256": "6221233aa7fee3ba3926f43f441403b4b6c4c7668fed22880f35d5c814a21013",
+              "ranked": [
+                "loc-93",
+                "hobby-93",
+                "pref-93",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-47"
+              ],
+              "query_sha256": "a10312d8a27e7a31ece646a3b10c3d462f27e766f6d0c3a2881a473c59bea4b7",
+              "ranked": [
+                "loc-47",
+                "hobby-47",
+                "pref-47",
+                "loc-72",
+                "loc-71"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-23"
+              ],
+              "query_sha256": "5175dbbd106798726f17c55db6923cd1912e9bf5d6eb0c8b2adee7a4d6c3e8ce",
+              "ranked": [
+                "loc-23",
+                "hobby-23",
+                "pref-23",
+                "pref-30",
+                "pref-4"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-11"
+              ],
+              "query_sha256": "d97bf6218f827223ec0ad74301c4de3491c6610c0086f3433522d0d4ed133ad2",
+              "ranked": [
+                "loc-11",
+                "hobby-11",
+                "pref-11",
+                "loc-17",
+                "loc-58"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-27"
+              ],
+              "query_sha256": "a1af1ade7fd2111d2c31b621acbf20061ecc96daae697411392f8be92c6c3483",
+              "ranked": [
+                "loc-27",
+                "hobby-27",
+                "pref-27",
+                "pref-8",
+                "pref-84"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-4"
+              ],
+              "query_sha256": "28a4d736fac7962166fd1a1be8e9b948c8270cc96bad805f44a9ff688c4c533c",
+              "ranked": [
+                "loc-4",
+                "hobby-4",
+                "pref-4",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-34"
+              ],
+              "query_sha256": "e568be713d5ef696b3ac4abe7f47b33939fc2e04acafa8952e3d5e72cf8a8c96",
+              "ranked": [
+                "loc-34",
+                "hobby-34",
+                "pref-34",
+                "pref-72",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-57"
+              ],
+              "query_sha256": "b643c1d8cb6bcbfb1cf547962bd7617c5a9e6b7507e961fdad79fbdeeddd787b",
+              "ranked": [
+                "loc-57",
+                "hobby-57",
+                "pref-57",
+                "loc-49",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-44"
+              ],
+              "query_sha256": "e5c9652e586a87cfea882bc103fde91a71bf8a071bdb01640741a3d506b48ff1",
+              "ranked": [
+                "loc-44",
+                "hobby-44",
+                "pref-44",
+                "pref-72",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-28"
+              ],
+              "query_sha256": "02c806c4749582088f32a974d149d835bcb82c3918501ebb5064d94ee0e614d5",
+              "ranked": [
+                "loc-28",
+                "hobby-28",
+                "pref-28",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-51"
+              ],
+              "query_sha256": "87b7851083d9ff4ad54c821a326bde3689ab909d44439e944cc27c15d6d5fd2f",
+              "ranked": [
+                "pref-51",
+                "loc-51",
+                "hobby-51",
+                "pref-2",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-81"
+              ],
+              "query_sha256": "483f34bf236c3b1a2260804435e03cc74ee27c1c5cfdb0da30e1e6a28f6b40ca",
+              "ranked": [
+                "loc-81",
+                "hobby-81",
+                "pref-81",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-48"
+              ],
+              "query_sha256": "a42356dfedce6a5c9888b1acf134e1d5df1552cf0fd8ef60b7b03c526bfac497",
+              "ranked": [
+                "loc-48",
+                "hobby-48",
+                "pref-48",
+                "pref-72",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-1"
+              ],
+              "query_sha256": "4018733be28ca4697c3a97d72d211a5e61dbc9fc1d05a0af4b21967bb125c65a",
+              "ranked": [
+                "loc-1",
+                "hobby-1",
+                "pref-1",
+                "loc-49",
+                "loc-85"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-10"
+              ],
+              "query_sha256": "d445290ac9fc7deb5044e4f281b8fcba03ef1f3adc478a47c0c37bdb8a1d895b",
+              "ranked": [
+                "loc-10",
+                "hobby-10",
+                "pref-10",
+                "pref-4",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-65"
+              ],
+              "query_sha256": "30c50bc93accafe41abbbac43ce323394a9a1aa63b24b8544148d2726543d50f",
+              "ranked": [
+                "loc-65",
+                "hobby-65",
+                "pref-65",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-4"
+              ],
+              "query_sha256": "c3c42f1a923418c450dc1dcd5eb019510b19c86ae204c472c842929f91786afb",
+              "ranked": [
+                "pref-4",
+                "loc-4",
+                "hobby-4",
+                "pref-72",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-43"
+              ],
+              "query_sha256": "9496ba9ac4c1ae33a95f2e4db60ab68eaf8b0123f99906d47be3c64baf6b2a9b",
+              "ranked": [
+                "loc-43",
+                "hobby-43",
+                "pref-43",
+                "loc-49",
+                "loc-85"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-19"
+              ],
+              "query_sha256": "5f33b548f40c00b69b7219acc09660e31ce151678e56ba5d4b19cbb34b64edb3",
+              "ranked": [
+                "loc-19",
+                "hobby-19",
+                "pref-19",
+                "pref-30",
+                "pref-4"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-79"
+              ],
+              "query_sha256": "910c98454927ee75fd73f8c32d5b38bc49017c38bc6a284e874603ee2df100e1",
+              "ranked": [
+                "loc-79",
+                "hobby-79",
+                "pref-79",
+                "pref-30",
+                "pref-84"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-39"
+              ],
+              "query_sha256": "e1919951474c49bebbb940f5a76720cdc88e9b365581a925c44c91b608c2460a",
+              "ranked": [
+                "loc-39",
+                "hobby-39",
+                "pref-39",
+                "loc-72",
+                "loc-71"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-66"
+              ],
+              "query_sha256": "40fa8cd31b267e0fca87af335d341657c7ad4ea32d9840cf9b729c56e29568ef",
+              "ranked": [
+                "loc-66",
+                "hobby-66",
+                "pref-66",
+                "pref-11",
+                "pref-51"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-14"
+              ],
+              "query_sha256": "b41846f8980ecc52a917054477041d31e92eac40fcedd4fcc50d99b393d6ea38",
+              "ranked": [
+                "loc-14",
+                "hobby-14",
+                "pref-14",
+                "pref-30",
+                "pref-51"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-52"
+              ],
+              "query_sha256": "cb3c861adda2b5ac1aacc2ac36ef1b5bb7b6126ab044f2048793321d94990014",
+              "ranked": [
+                "loc-52",
+                "hobby-52",
+                "pref-52",
+                "pref-30",
+                "pref-4"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-18"
+              ],
+              "query_sha256": "fb4dd8d8a1eaa86f695e8cd2c3b4d592d3f1d325c5c55c93e5503f4becad5325",
+              "ranked": [
+                "loc-18",
+                "hobby-18",
+                "pref-18",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-92"
+              ],
+              "query_sha256": "9bf05fadf295c06e32b329d10ebac9cb23d04d6c09ccd1fd8d5c4dabf23eb681",
+              "ranked": [
+                "loc-92",
+                "hobby-92",
+                "pref-92",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-46"
+              ],
+              "query_sha256": "975357c3f26b24cb85cfd64bfb9843f49248cf21b1c9d386abf2f61b60e7b843",
+              "ranked": [
+                "loc-46",
+                "hobby-46",
+                "pref-46",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-94"
+              ],
+              "query_sha256": "a27f36b7270c7e08b0c6a1880387c6c20d26e465c95dfbed54a63655388c22d9",
+              "ranked": [
+                "loc-94",
+                "hobby-94",
+                "pref-94",
+                "pref-30",
+                "pref-84"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-7"
+              ],
+              "query_sha256": "1b135a77e29616a5c7e1f8d89e6c2906fc1759fd17d6856a94558ee299cbf98b",
+              "ranked": [
+                "loc-7",
+                "hobby-7",
+                "pref-7",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-31"
+              ],
+              "query_sha256": "21ea6230ba729e68eba34a95ade6f28333836a7d71a1634059bd22888fae94aa",
+              "ranked": [
+                "loc-31",
+                "hobby-31",
+                "pref-31",
+                "pref-2",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-2"
+              ],
+              "query_sha256": "647cdcebd009a190eeb5f634a80a29de267e8a1591619ab636727139fdb9a664",
+              "ranked": [
+                "loc-2",
+                "hobby-2",
+                "pref-2",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-37"
+              ],
+              "query_sha256": "6a648b0de7dbb4b9eabc91482acb6409b302e319671c8807484d1368fa22ee3a",
+              "ranked": [
+                "loc-37",
+                "hobby-37",
+                "pref-37",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-47"
+              ],
+              "query_sha256": "a564674521e0dcd1d64e7e06c0a7a786dcccfb7737de028d922c2dc0039105bd",
+              "ranked": [
+                "loc-47",
+                "hobby-47",
+                "pref-47",
+                "pref-8",
+                "pref-4"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-89"
+              ],
+              "query_sha256": "a5462c1e8de98d10834eb62482ed9a8edf917523c807fca4a41235c621f2e5ca",
+              "ranked": [
+                "loc-89",
+                "hobby-89",
+                "pref-89",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-67"
+              ],
+              "query_sha256": "caafde54256f636f37617451cc6fc15508dc0a31f08d9311f3dfb52d3cb95d93",
+              "ranked": [
+                "loc-67",
+                "hobby-67",
+                "pref-67",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-11"
+              ],
+              "query_sha256": "53ecaeb73404077470082dc99457e962f8b0cda35f89b74964b14ca4749c79a8",
+              "ranked": [
+                "pref-11",
+                "loc-11",
+                "hobby-11",
+                "pref-72",
+                "pref-4"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-89"
+              ],
+              "query_sha256": "23b1f01cd330dfb8dd2fe492ce35452ace23774f6f339b677638fd15e2853e01",
+              "ranked": [
+                "loc-89",
+                "hobby-89",
+                "pref-89",
+                "pref-30",
+                "pref-84"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-37"
+              ],
+              "query_sha256": "1cb4e1694bb3f570cb428ea7e404cd565a4ab88eb201018b47172947835b8c54",
+              "ranked": [
+                "loc-37",
+                "hobby-37",
+                "pref-37",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-13"
+              ],
+              "query_sha256": "fbb9bdcb1b1fc002cb129b7c7df5905722ede73129f2eea5b1d0a796d7562636",
+              "ranked": [
+                "loc-13",
+                "hobby-13",
+                "pref-13",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-49"
+              ],
+              "query_sha256": "ad8d269410518a1db3555c52e5e1518165711e91c6b3415a316a31b78e407cc2",
+              "ranked": [
+                "loc-49",
+                "hobby-49",
+                "pref-49",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-36"
+              ],
+              "query_sha256": "ba5d454ba4a5bc34dc956797b98d41a62739323381008bfb0969bd08b1d40fb2",
+              "ranked": [
+                "loc-36",
+                "hobby-36",
+                "pref-36",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-45"
+              ],
+              "query_sha256": "1311fddcd964599ec45ace4e0306d85eb98c2e8110ad86065366bfd158aaa6e1",
+              "ranked": [
+                "loc-45",
+                "hobby-45",
+                "pref-45",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-1"
+              ],
+              "query_sha256": "66e7d9c0f3fc376674b0202e826808e46bd87f4e3d2644d6462c794b2e274ac2",
+              "ranked": [
+                "loc-1",
+                "hobby-1",
+                "pref-1",
+                "pref-8",
+                "pref-4"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-24"
+              ],
+              "query_sha256": "042879af7adf4bf4440f5106bb5e2b77a2f61cbf3e808f89b0fc72c118794b85",
+              "ranked": [
+                "loc-24",
+                "hobby-24",
+                "pref-24",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-17"
+              ],
+              "query_sha256": "cc7e7247a53a67c2606790dc3ae8bb63aef7ffcf382d96793727a048146dd2b4",
+              "ranked": [
+                "loc-17",
+                "hobby-17",
+                "pref-17",
+                "pref-4",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-33"
+              ],
+              "query_sha256": "64654a90cb662d4e5fa6c622622731ce6d70f1af92e01032a3c4c4a42208c49f",
+              "ranked": [
+                "loc-33",
+                "hobby-33",
+                "pref-33",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-68"
+              ],
+              "query_sha256": "de515f5bfa92b05d28d1782f7ab6f975de5ab731150fd1d93c03b2ca5981e800",
+              "ranked": [
+                "loc-68",
+                "hobby-68",
+                "pref-68",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-38"
+              ],
+              "query_sha256": "e99fad5223db5d82c23868eb30267fad06f3e861ebb2bdf7d9371d77b3053e90",
+              "ranked": [
+                "loc-38",
+                "hobby-38",
+                "pref-38",
+                "loc-49",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-76"
+              ],
+              "query_sha256": "48f5dbd47ae1a800f6bbb25bf272ef6a58d4df8df35fb910c70b74eda6131bb7",
+              "ranked": [
+                "loc-76",
+                "hobby-76",
+                "pref-76",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-64"
+              ],
+              "query_sha256": "50185db89d57fafc16207d498c89d24d41a055a6dcc6131b4f8d2a29ad6498bf",
+              "ranked": [
+                "loc-64",
+                "hobby-64",
+                "pref-64",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-25"
+              ],
+              "query_sha256": "36f600a2051406d9fe017ed776ff7145d919b377d13564ce55805493267251d2",
+              "ranked": [
+                "loc-25",
+                "hobby-25",
+                "pref-25",
+                "pref-8",
+                "pref-30"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
+                "pref-15"
+              ],
+              "query_sha256": "3f1b57932fe076c2aa799044d3102e6a413b1c6d479785d8da645aba9391dd7a",
+              "ranked": [
+                "loc-15",
+                "hobby-15",
+                "pref-15",
+                "pref-30",
+                "pref-4"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-22"
+              ],
+              "query_sha256": "1c822029c5d74d4f002c91163491b7158d91438c6bcad7c858b690be1cf6e808",
+              "ranked": [
+                "loc-22",
+                "hobby-22",
+                "pref-22",
+                "loc-49",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "fact",
+              "gold": [
+                "loc-20"
+              ],
+              "query_sha256": "a5437123438abe3e61482529bc689ed94483f2b9b7f5b20405012ed03e156643",
+              "ranked": [
+                "loc-20",
+                "hobby-20",
+                "pref-20",
+                "loc-39",
+                "loc-72"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            }
+          ],
+          "storage_audits": []
+        },
+        "longmemeval": {
+          "queries": 6,
+          "records": 4125,
+          "hit_at_5": 1.0,
+          "recall_at_5": 0.9166666666666666,
+          "mrr_at_5": 0.8666666666666667,
+          "latency_p50_ms": 44.96945700000765,
+          "latency_p95_ms": 162.53485299999682,
+          "ingest_ops_sec": 63.459926833237766,
+          "unmapped_hits": 0,
+          "returned_hits": 30,
+          "evidence": [
+            {
+              "group": "gpt4_78cf46a3",
+              "category": "temporal-reasoning",
+              "gold": [
+                "answer_5a78688d_1",
+                "answer_5a78688d_2"
+              ],
+              "query_sha256": "9cd9ac06b4220ee736058dfb32022a8dc24be9f8f7c08bebf3bb3b254b0f0b46",
+              "ranked": [
+                "answer_5a78688d_2",
+                "answer_5a78688d_1",
+                "answer_5a78688d_1",
+                "answer_5a78688d_2",
+                "answer_5a78688d_2"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "4100d0a0",
+              "category": "single-session-user",
+              "gold": [
+                "answer_83c13ff9"
+              ],
+              "query_sha256": "e3805d78d17a8ff98989d45d345848e8ca6fd00605eb58e5a3104da64fd4a2a8",
+              "ranked": [
+                "answer_83c13ff9",
+                "answer_83c13ff9",
+                "sharegpt_eV0krsR_0",
+                "3a888fd6",
+                "f3164f2c"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "73d42213",
+              "category": "multi-session",
+              "gold": [
+                "answer_1881e7db_1",
+                "answer_1881e7db_2"
+              ],
+              "query_sha256": "83dc6f09f7c0f0cf58548b6977ac30d3f1d9c094ed905d28f62a6ca8bf605867",
+              "ranked": [
+                "answer_1881e7db_2",
+                "answer_1881e7db_2",
+                "answer_1881e7db_2",
+                "answer_1881e7db_2",
+                "answer_1881e7db_2"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 0.5,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "06878be2",
+              "category": "single-session-preference",
+              "gold": [
+                "answer_555dfb94"
+              ],
+              "query_sha256": "1ecc048a82f8640ca67479e710d1d7fe0befc57c68f346879e68a724ff899ba2",
+              "ranked": [
+                "8fcfbe43_2",
+                "sharegpt_GSC090N_6",
+                "ultrachat_319509",
+                "ca929779_1",
+                "answer_555dfb94"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.2
+            },
+            {
+              "group": "b01defab",
+              "category": "knowledge-update",
+              "gold": [
+                "answer_8c0712af_1",
+                "answer_8c0712af_2"
+              ],
+              "query_sha256": "b2e4047f4c162f0eecee8178af4b848d1484df5391d45196b697825c8eeb627c",
+              "ranked": [
+                "answer_8c0712af_1",
+                "answer_8c0712af_1",
+                "answer_8c0712af_2",
+                "answer_8c0712af_2",
+                "answer_8c0712af_2"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "4c36ccef",
+              "category": "single-session-assistant",
+              "gold": [
+                "answer_ultrachat_448704"
+              ],
+              "query_sha256": "189e2fe0b285f29e2cb9da7451f8d49d462d5a6e000111e85a818da836fab7c1",
+              "ranked": [
+                "answer_ultrachat_448704",
+                "answer_ultrachat_448704",
+                "answer_ultrachat_448704",
+                "sharegpt_m8F4NxL_0",
+                "sharegpt_m8F4NxL_0"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
