@@ -99,6 +99,13 @@ search_results_count = Histogram(
     buckets=(0, 1, 5, 10, 20, 50, 100, 500),
 )
 
+retrieval_stage_duration_seconds = Histogram(
+    "hippocampai_retrieval_stage_duration_seconds",
+    "Retrieval pipeline stage duration in seconds",
+    ["stage"],
+    buckets=(0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5),
+)
+
 # Cache Metrics
 cache_hits_total = Counter(
     "hippocampai_cache_hits_total",

@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import time
 import weakref
 from contextlib import AsyncExitStack
 from datetime import datetime, timedelta, timezone
@@ -1362,6 +1363,7 @@ class MemoryManagementService:
         """
         # Cache entries are scoped to a user write version; mutations supersede
         # existing query cache entries without scanning Redis keys.
+        recall_started_at = time.perf_counter()
         coordinator = getattr(self, "mutation_coordinator", None)
         tombstoned_ids = (
             coordinator.store.get_tombstone_ids(user_id) if coordinator is not None else set()
@@ -1390,7 +1392,28 @@ class MemoryManagementService:
                 and (session_id is None or result.memory.session_id == session_id)
                 for result in results
             ):
+                try:
+                    from hippocampai.monitoring.prometheus_metrics import (
+                        cache_hits_total,
+                        search_duration_seconds,
+                        search_requests_total,
+                    )
+
+                    cache_hits_total.labels(cache_type="query").inc()
+                    search_requests_total.labels(search_type="cache", status="success").inc()
+                    search_duration_seconds.labels(search_type="cache").observe(
+                        time.perf_counter() - recall_started_at
+                    )
+                except Exception as metrics_err:  # noqa: BLE001
+                    logger.warning(f"Failed to track cache search metrics: {metrics_err}")
                 return results
+
+        try:
+            from hippocampai.monitoring.prometheus_metrics import cache_misses_total
+
+            cache_misses_total.labels(cache_type="query").inc()
+        except Exception as metrics_err:  # noqa: BLE001
+            logger.debug(f"Failed to track cache miss metrics: {metrics_err}")
 
         if self.retriever.needs_bm25_rebuild(user_id, last_write_ts):
             loop = asyncio.get_event_loop()
@@ -1429,12 +1452,16 @@ class MemoryManagementService:
         # Track Prometheus metrics
         try:
             from hippocampai.monitoring.prometheus_metrics import (
+                search_duration_seconds,
                 search_requests_total,
                 search_results_count,
             )
 
             search_requests_total.labels(search_type="hybrid", status="success").inc()
             search_results_count.observe(len(results))
+            search_duration_seconds.labels(search_type="hybrid").observe(
+                time.perf_counter() - recall_started_at
+            )
         except Exception as metrics_err:
             logger.warning(f"Failed to track Prometheus search metrics: {metrics_err}")
 

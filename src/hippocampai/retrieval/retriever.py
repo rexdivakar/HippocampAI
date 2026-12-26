@@ -26,6 +26,21 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+try:
+    from hippocampai.monitoring.prometheus_metrics import retrieval_stage_duration_seconds
+except Exception:  # pragma: no cover - optional Prometheus dependency
+    retrieval_stage_duration_seconds = None
+
+
+def _observe_retrieval_stage(stage: str, started_at: float) -> None:
+    metric = retrieval_stage_duration_seconds
+    if metric is None:
+        return
+    try:
+        metric.labels(stage=stage).observe(max(0.0, time.perf_counter() - started_at))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not record retrieval stage metric %s: %s", stage, exc)
+
 
 class QueryIntentDetector:
     """Detect query intent and return per-query scoring weight multipliers.
@@ -424,6 +439,7 @@ class HybridRetriever:
             search_mode in [SearchMode.HYBRID, SearchMode.VECTOR_ONLY, SearchMode.GRAPH_HYBRID]
             and query_vector is not None
         ):
+            stage_start = time.perf_counter()
             vector_arr = np.array(query_vector) if isinstance(query_vector, list) else query_vector
             vector_results = self.qdrant.search(
                 collection_name=collection,
@@ -432,13 +448,17 @@ class HybridRetriever:
                 filters=final_filters,
             )
             vector_ranking = [(r["id"], r["score"]) for r in vector_results]
+            _observe_retrieval_stage("vector_search", stage_start)
 
         # Perform BM25 search
         bm25_ranking: list[tuple[str, float]] = []
         if search_mode in [SearchMode.HYBRID, SearchMode.KEYWORD_ONLY, SearchMode.GRAPH_HYBRID]:
+            stage_start = time.perf_counter()
             bm25_ranking = self._perform_bm25_search(collection, query, final_filters["user_id"])
+            _observe_retrieval_stage("bm25_search", stage_start)
 
         # Hydrate lexical-only hits in one round trip, not one request per candidate.
+        stage_start = time.perf_counter()
         id_to_result = {
             r["id"]: r for r in vector_results if self._matches_filters(r["payload"], final_filters)
         }
@@ -447,6 +467,7 @@ class HybridRetriever:
             for result in self.qdrant.get_many(collection, missing):
                 if self._matches_filters(result["payload"], final_filters):
                     id_to_result[result["id"]] = result
+        _observe_retrieval_stage("hydrate", stage_start)
 
         # Filter before fusion; inaccessible or expired points must not affect rank.
         vector_ranking = [(i, score) for i, score in vector_ranking if i in id_to_result]
@@ -457,6 +478,7 @@ class HybridRetriever:
         # Hybrid rank scores must actually reach the final scorer. Raw BM25 and
         # cosine scores are not on a common scale. Normalize RRF by its theoretical
         # maximum; for a single lexical list, use reciprocal rank.
+        stage_start = time.perf_counter()
         hybrid = search_mode in (SearchMode.HYBRID, SearchMode.GRAPH_HYBRID)
         if hybrid:
             rankings = [ranking for ranking in (vector_ranking, bm25_ranking) if ranking]
@@ -467,6 +489,7 @@ class HybridRetriever:
             fused = self._fuse_rankings(vector_ranking, bm25_ranking, search_mode)
             if bm25_ranking and not vector_ranking:
                 fused = [(i, 1.0 / rank) for rank, (i, _) in enumerate(fused, start=1)]
+        _observe_retrieval_stage("fusion", stage_start)
 
         return [
             (doc_id, {**id_to_result[doc_id], "score": float(score)})
@@ -524,17 +547,21 @@ class HybridRetriever:
         # Embed query (only if needed for vector search)
         query_vector = None
         if search_mode in [SearchMode.HYBRID, SearchMode.VECTOR_ONLY, SearchMode.GRAPH_HYBRID]:
+            stage_start = time.perf_counter()
             query_vector = self.embedder.encode_single(query)
+            _observe_retrieval_stage("embedding", stage_start)
 
         # Graph retrieval scores (used for GRAPH_HYBRID score fusion)
         graph_scores: dict[str, float] = {}
         if search_mode == SearchMode.GRAPH_HYBRID and self.graph_retriever is not None:
+            stage_start = time.perf_counter()
             graph_results = self.graph_retriever.search(
                 query=query,
                 user_id=user_id,
                 top_k=self.top_k_qdrant,
             )
             graph_scores = dict(graph_results)
+            _observe_retrieval_stage("graph_search", stage_start)
 
         # Construct filters
         base_filters = {"user_id": user_id}
@@ -563,13 +590,16 @@ class HybridRetriever:
         ]
 
         if enable_reranking:
+            stage_start = time.perf_counter()
             reranked = self.reranker.rerank(query, rerank_input, top_k=len(rerank_input))
+            _observe_retrieval_stage("rerank", stage_start)
         else:
             # Skip reranking, use original scores
             reranked = [(doc_id, text, score, 0.0) for doc_id, text, score in rerank_input]
 
         # Score fusion uses effective_weights (intent-adjusted) per query
         results = []
+        stage_start = time.perf_counter()
         # Build a fast lookup map to avoid O(n²) scan
         candidate_map = {c[0]: c[1]["payload"] for c in all_candidates}
         for doc_id, text, sim_score, rerank_score in reranked:
@@ -624,6 +654,8 @@ class HybridRetriever:
                 results.append(
                     RetrievalResult(memory=memory, score=final_score, breakdown=breakdown)
                 )
+
+        _observe_retrieval_stage("scoring", stage_start)
 
         # Sort and return top k
         results.sort(key=lambda r: r.score, reverse=True)
