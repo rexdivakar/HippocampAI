@@ -2,36 +2,36 @@
 <title>Cached tenant query throughput by per-tenant corpus size</title>
 <rect width="960" height="360" rx="14" fill="#111827"/>
 <text x="28" y="38" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="22" font-weight="bold">Cached tenant query throughput by per-tenant corpus size</text>
-<text x="28" y="61" fill="#9ca3af" font-family="Arial,sans-serif" font-size="12" font-weight="normal">8 tenants | 40 queries | queries/sec | 2026-12-26 16:22 UTC | commit a3761be668f5</text>
+<text x="28" y="61" fill="#9ca3af" font-family="Arial,sans-serif" font-size="12" font-weight="normal">8 tenants | 40 queries | queries/sec | 2026-12-26 23:57 UTC | commit 057266cd8c8e</text>
 <line x1="28" y1="326" x2="932" y2="326" stroke="#374151"/>
 <text x="28" y="346" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">Synthetic in-memory BM25 microbenchmark; not an end-to-end Qdrant/vector/reranker or production-capacity claim.</text>
 <text x="28" y="80" fill="#9ca3af" font-family="Arial,sans-serif" font-size="12" font-weight="normal">Queries / second</text>
 <line x1="76" y1="278.0" x2="926" y2="278.0" stroke="#374151" stroke-width="1"/>
 <text x="68" y="282.0" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" text-anchor="end">0</text>
 <line x1="76" y1="230.5" x2="926" y2="230.5" stroke="#374151" stroke-width="1"/>
-<text x="68" y="234.5" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" text-anchor="end">165</text>
+<text x="68" y="234.5" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" text-anchor="end">164</text>
 <line x1="76" y1="183.0" x2="926" y2="183.0" stroke="#374151" stroke-width="1"/>
-<text x="68" y="187.0" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" text-anchor="end">329</text>
+<text x="68" y="187.0" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" text-anchor="end">328</text>
 <line x1="76" y1="135.5" x2="926" y2="135.5" stroke="#374151" stroke-width="1"/>
-<text x="68" y="139.5" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" text-anchor="end">494</text>
+<text x="68" y="139.5" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" text-anchor="end">493</text>
 <line x1="76" y1="88.0" x2="926" y2="88.0" stroke="#374151" stroke-width="1"/>
-<text x="68" y="92.0" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" text-anchor="end">659</text>
-<path d="M 182.2 278 L 182.2 119.7 L 394.8 152.9 L 607.2 167.4 L 819.8 199.2 L 819.8 278 Z" fill="#34d399" fill-opacity="0.12"/>
-<path d="M 182.2 119.7 L 394.8 152.9 L 607.2 167.4 L 819.8 199.2" fill="none" stroke="#34d399" stroke-width="3"/>
+<text x="68" y="92.0" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" text-anchor="end">657</text>
+<path d="M 182.2 278 L 182.2 119.7 L 394.8 141.4 L 607.2 168.6 L 819.8 199.2 L 819.8 278 Z" fill="#34d399" fill-opacity="0.12"/>
+<path d="M 182.2 119.7 L 394.8 141.4 L 607.2 168.6 L 819.8 199.2" fill="none" stroke="#34d399" stroke-width="3"/>
 <circle cx="182.2" cy="119.7" r="5" fill="#111827" stroke="#34d399" stroke-width="3"/>
-<text x="182.25" y="105.66666666666666" fill="#34d399" font-family="Arial,sans-serif" font-size="11" font-weight="bold">549</text>
+<text x="182.25" y="105.66666666666666" fill="#34d399" font-family="Arial,sans-serif" font-size="11" font-weight="bold">547</text>
 <text x="182.25" y="298" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="12" font-weight="normal">250 memories/tenant</text>
 <text x="182.25" y="315" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">2,000 total docs</text>
-<circle cx="394.8" cy="152.9" r="5" fill="#111827" stroke="#34d399" stroke-width="3"/>
-<text x="394.75" y="138.90363770809796" fill="#34d399" font-family="Arial,sans-serif" font-size="11" font-weight="bold">434</text>
+<circle cx="394.8" cy="141.4" r="5" fill="#111827" stroke="#34d399" stroke-width="3"/>
+<text x="394.75" y="127.40210108475438" fill="#34d399" font-family="Arial,sans-serif" font-size="11" font-weight="bold">472</text>
 <text x="394.75" y="298" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="12" font-weight="normal">500 memories/tenant</text>
 <text x="394.75" y="315" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">4,000 total docs</text>
-<circle cx="607.2" cy="167.4" r="5" fill="#111827" stroke="#34d399" stroke-width="3"/>
-<text x="607.25" y="153.4173130956412" fill="#34d399" font-family="Arial,sans-serif" font-size="11" font-weight="bold">383</text>
+<circle cx="607.2" cy="168.6" r="5" fill="#111827" stroke="#34d399" stroke-width="3"/>
+<text x="607.25" y="154.60263147645998" fill="#34d399" font-family="Arial,sans-serif" font-size="11" font-weight="bold">378</text>
 <text x="607.25" y="298" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="12" font-weight="normal">1000 memories/tenant</text>
 <text x="607.25" y="315" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">8,000 total docs</text>
 <circle cx="819.8" cy="199.2" r="5" fill="#111827" stroke="#34d399" stroke-width="3"/>
-<text x="819.75" y="185.1507316048908" fill="#34d399" font-family="Arial,sans-serif" font-size="11" font-weight="bold">273</text>
+<text x="819.75" y="185.2435694602471" fill="#34d399" font-family="Arial,sans-serif" font-size="11" font-weight="bold">272</text>
 <text x="819.75" y="298" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="12" font-weight="normal">2000 memories/tenant</text>
 <text x="819.75" y="315" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">16,000 total docs</text>
 </svg>
