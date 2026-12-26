@@ -84,6 +84,9 @@ const EmbeddingMigrationPage = lazy(() =>
 const ProspectiveMemoryPage = lazy(() =>
   import('./pages/ProspectiveMemoryPage').then((m) => ({ default: m.ProspectiveMemoryPage }))
 );
+const OperationsPage = lazy(() =>
+  import('./pages/OperationsPage').then((m) => ({ default: m.OperationsPage }))
+);
 
 function LoadingSpinner() {
   return (
@@ -173,6 +176,7 @@ function App() {
               <Route path="/procedural" element={<ProceduralMemoryPage userId={userId!} />} />
               <Route path="/prospective" element={<ProspectiveMemoryPage userId={userId!} />} />
               <Route path="/migrations" element={<EmbeddingMigrationPage userId={userId!} />} />
+              <Route path="/operations" element={<OperationsPage userId={userId!} />} />
               <Route path="*" element={<Navigate to="/dashboard" replace />} />
             </Routes>
           </Suspense>

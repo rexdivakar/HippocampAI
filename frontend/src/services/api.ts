@@ -26,6 +26,10 @@ import type {
   ProceduralInjectionResult,
   ProspectiveIntent,
   EmbeddingMigration,
+  BackgroundStatus,
+  BackgroundJob,
+  BackgroundJobsResponse,
+  ConsistencyStatus,
 } from '../types';
 
 // Retry configuration
@@ -820,6 +824,72 @@ class APIClient {
 
   async cancelMigration(migrationId: string): Promise<void> {
     await this.v1Client.post(`/v1/admin/embeddings/migration/${migrationId}/cancel`);
+  }
+
+  // ============================================================================
+  // OPERATIONS / DIAGNOSTICS
+  // ============================================================================
+
+  async getBackgroundStatus(): Promise<BackgroundStatus> {
+    const response = await this.v1Client.get<BackgroundStatus>('/v1/background/status');
+    return response.data;
+  }
+
+  async getBackgroundJobs(
+    status?: string,
+    limit: number = 50
+  ): Promise<BackgroundJobsResponse> {
+    const response = await this.v1Client.get<BackgroundJobsResponse>('/v1/background/jobs', {
+      params: { limit, ...(status ? { status } : {}) },
+    });
+    return response.data;
+  }
+
+  async getBackgroundDeadLetters(limit: number = 100): Promise<BackgroundJobsResponse> {
+    const response = await this.v1Client.get<BackgroundJobsResponse>(
+      '/v1/background/jobs/dead-letter',
+      { params: { limit } }
+    );
+    return response.data;
+  }
+
+  async moveBackgroundJobToDeadLetter(
+    jobId: string,
+    reason: string = 'operator'
+  ): Promise<BackgroundJob> {
+    const response = await this.v1Client.post<BackgroundJob>(
+      `/v1/background/jobs/${encodeURIComponent(jobId)}/dead-letter`,
+      null,
+      { params: { reason } }
+    );
+    return response.data;
+  }
+
+  async requeueBackgroundDeadLetter(jobId: string): Promise<BackgroundJob> {
+    const response = await this.v1Client.post<BackgroundJob>(
+      `/v1/background/jobs/${encodeURIComponent(jobId)}/requeue`
+    );
+    return response.data;
+  }
+
+  async getConsistencyStatus(): Promise<ConsistencyStatus> {
+    const response = await this.client.get<ConsistencyStatus>('/consistency/status');
+    return response.data;
+  }
+
+  async reconcileConsistency(options?: {
+    limit?: number;
+    purge_orphans?: boolean;
+    user_id?: string;
+  }): Promise<Record<string, unknown>> {
+    const response = await this.client.post<Record<string, unknown>>('/consistency/reconcile', null, {
+      params: {
+        limit: options?.limit ?? 100,
+        purge_orphans: options?.purge_orphans ?? false,
+        ...(options?.user_id ? { user_id: options.user_id } : {}),
+      },
+    });
+    return response.data;
   }
 }
 

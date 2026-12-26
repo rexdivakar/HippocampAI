@@ -122,6 +122,7 @@ export function Layout({ children, userId, onLogout, wsConnected }: LayoutProps)
   ];
 
   const managementItems = [
+    { path: '/operations', label: 'Operations', icon: Settings },
     { path: '/hygiene', label: 'Clean-Up', icon: Sparkles },
     { path: '/collaboration', label: 'Collaboration', icon: Users },
     { path: '/agents', label: 'Agents', icon: Bot },
