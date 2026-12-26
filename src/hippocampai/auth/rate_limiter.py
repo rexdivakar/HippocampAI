@@ -1,10 +1,127 @@
 """Redis-based rate limiter using sliding window algorithm."""
 
+import hashlib
+import logging
+import math
 import time
 from typing import Any
 from uuid import UUID
 
 from hippocampai.auth.models import RateLimitInfo
+
+logger = logging.getLogger(__name__)
+
+
+class LoginAttemptLimiter:
+    """Throttle repeated failed login/session-validation attempts.
+
+    Uses Redis when a shared client is available (distributed deployments),
+    otherwise a bounded in-process failure counter for standalone nodes.
+    """
+
+    LOCAL_MAX_KEYS = 10000
+
+    def __init__(
+        self,
+        *,
+        max_attempts: int = 5,
+        window_seconds: int = 300,
+        redis: Any = None,
+    ) -> None:
+        self.max_attempts = max(1, int(max_attempts))
+        self.window_seconds = max(1, int(window_seconds))
+        self.redis = redis
+        self._attempts: dict[str, tuple[int, float]] = {}
+
+    @staticmethod
+    def make_key(*, ip_address: str | None = None, identifier: str | None = None) -> str:
+        raw = f"{ip_address or 'unknown'}:{(identifier or '').strip().lower()}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+    @staticmethod
+    def _redis_key(key: str) -> str:
+        return f"login_attempt:{key}"
+
+    def _prune_local(self, now: float) -> None:
+        if len(self._attempts) <= self.LOCAL_MAX_KEYS:
+            return
+        expired = [name for name, (_, expiry) in self._attempts.items() if expiry <= now]
+        for name in expired:
+            self._attempts.pop(name, None)
+
+    async def check(self, key: str) -> tuple[bool, int]:
+        """Return (blocked, retry_after_seconds)."""
+        if self.redis is not None:
+            redis_key = self._redis_key(key)
+            try:
+                raw = await self.redis.get(redis_key)
+                count = int(raw or 0)
+                if count >= self.max_attempts:
+                    ttl = await self.redis.ttl(redis_key)
+                    retry_after = int(ttl) if ttl and ttl > 0 else self.window_seconds
+                    return True, max(1, retry_after)
+                return False, 0
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Login attempt limiter Redis error (%s); falling back to local counters",
+                    type(exc).__name__,
+                )
+        now = time.time()
+        current = self._attempts.get(key)
+        if current is None:
+            return False, 0
+        count, expires_at = current
+        if expires_at <= now:
+            self._attempts.pop(key, None)
+            return False, 0
+        if count >= self.max_attempts:
+            return True, max(1, math.ceil(expires_at - now))
+        return False, 0
+
+    async def record_failure(self, key: str) -> None:
+        if self.redis is not None:
+            redis_key = self._redis_key(key)
+            try:
+                count = await self.redis.incr(redis_key)
+                if int(count) == 1:
+                    await self.redis.expire(redis_key, self.window_seconds)
+                return
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Login attempt limiter Redis error (%s); falling back to local counters",
+                    type(exc).__name__,
+                )
+        now = time.time()
+        self._prune_local(now)
+        current = self._attempts.get(key)
+        if current is None or current[1] <= now:
+            self._attempts[key] = (1, now + self.window_seconds)
+        else:
+            self._attempts[key] = (current[0] + 1, current[1])
+
+    async def reset(self, key: str) -> None:
+        if self.redis is not None:
+            try:
+                await self.redis.delete(self._redis_key(key))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Login attempt limiter Redis error on reset (%s)", type(exc).__name__
+                )
+        self._attempts.pop(key, None)
+
+
+def get_login_limiter(request: Any) -> LoginAttemptLimiter:
+    """Return the request app's login limiter, creating a local fallback if needed."""
+    app_state = getattr(getattr(request, "app", None), "state", None)
+    limiter = getattr(app_state, "login_limiter", None) if app_state is not None else None
+    if limiter is None:
+        limiter = LoginAttemptLimiter()
+        if app_state is not None:
+            try:
+                app_state.login_limiter = limiter
+            except Exception:  # noqa: BLE001
+                pass
+    return limiter
 
 
 class RateLimiter:

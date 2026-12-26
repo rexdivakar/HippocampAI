@@ -12,6 +12,8 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional, cast
 
+from hippocampai.utils.redaction import redact_value
+
 try:
     from pythonjsonlogger.json import JsonFormatter as _BaseJsonFormatter
 except ImportError as _exc:
@@ -94,6 +96,11 @@ class CustomJsonFormatter(_BaseJsonFormatter):
                 "type": record.exc_info[0].__name__,
                 "message": str(record.exc_info[1]),
             }
+
+        # Redact credentials/tokens from messages, extras and exception details.
+        safe_record = redact_value(log_record)
+        log_record.clear()
+        log_record.update(safe_record)
 
 
 def setup_structured_logging(

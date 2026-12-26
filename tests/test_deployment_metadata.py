@@ -63,6 +63,7 @@ class TestDeploymentProfiles:
         monkeypatch.setenv("DEPLOYMENT_PROFILE", "distributed")
         monkeypatch.setenv("DB_TYPE", "postgres")
         monkeypatch.setenv("CACHE_BACKEND", "redis")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "strong-password")
         config = Config(_env_file=None)
         assert config.deployment_profile == "distributed"
         report = validate_deployment_profile(config)
@@ -101,10 +102,10 @@ class TestDeploymentProfiles:
                 postgres_password="hippocampai_secret",
             )
         )
-        assert report.valid
+        assert not report.valid
         assert any("CACHE_BACKEND=auto" in w for w in report.warnings)
         assert any("single-process" in w for w in report.warnings)
-        assert any("default PostgreSQL password" in w for w in report.warnings)
+        assert any("default PostgreSQL password" in e for e in report.errors)
 
     def test_auto_postgres_resolves_distributed_with_warnings(self):
         report = validate_deployment_profile(

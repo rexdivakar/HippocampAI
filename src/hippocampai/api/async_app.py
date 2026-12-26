@@ -207,7 +207,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         from hippocampai.auth.auth_service import AuthService
         from hippocampai.auth.db import create_db_pool
-        from hippocampai.auth.rate_limiter import LocalRateLimiter, RateLimiter
+        from hippocampai.auth.rate_limiter import (
+            LocalRateLimiter,
+            LoginAttemptLimiter,
+            RateLimiter,
+        )
 
         db_pool = await create_db_pool(
             db_type=config.db_type,
@@ -230,6 +234,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         else:
             app.state.rate_limiter = LocalRateLimiter()
             app.state.rate_limiter_backend = "local"
+        app.state.login_limiter = LoginAttemptLimiter(
+            max_attempts=config.auth_login_max_attempts,
+            window_seconds=config.auth_login_window_seconds,
+            redis=raw_redis_client,
+        )
         app.state.user_auth_enabled = user_auth_enabled
 
         logger.info(
@@ -243,6 +252,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.warning("Could not initialize AuthService/RateLimiter: %s", type(e).__name__)
         app.state.auth_service = None
         app.state.rate_limiter = None
+        app.state.login_limiter = None
         app.state.user_auth_enabled = user_auth_enabled
         if user_auth_enabled:
             # Fail closed on Socket.IO as well when auth is required but unavailable.
@@ -322,10 +332,16 @@ if PROMETHEUS_AVAILABLE:
 
 # Add authentication middleware (will lazy-load from app.state)
 try:
-    from hippocampai.api.middleware import AuthMiddleware
+    from hippocampai.api.middleware import AuthMiddleware, BodySizeLimitMiddleware
 
     app.add_middleware(AuthMiddleware)
-    logger.info("AuthMiddleware registered (will lazy-load services from app.state)")
+    # Added last so it is outermost and caps bodies before auth/tenant parsing.
+    app.add_middleware(BodySizeLimitMiddleware, max_body_bytes=_config.max_request_body_bytes)
+    logger.info(
+        "AuthMiddleware registered (will lazy-load services from app.state); "
+        "request body limit=%s bytes",
+        _config.max_request_body_bytes,
+    )
 except Exception as e:
     logger.warning(f"Could not register AuthMiddleware: {e}")
 

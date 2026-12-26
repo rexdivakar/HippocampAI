@@ -115,10 +115,14 @@ def validate_deployment_profile(config: Any, *, api_server: bool = True) -> Prof
     if db_type == "postgres" and str(getattr(config, "postgres_password", "")) == (
         "hippocampai_secret"
     ):
-        warnings.append(
-            "SECURITY WARNING: using the default PostgreSQL password 'hippocampai_secret'; "
+        message = (
+            "SECURITY: using the default PostgreSQL password 'hippocampai_secret'; "
             "set POSTGRES_PASSWORD to a strong secret"
         )
+        if resolved == "distributed":
+            errors.append(message)
+        else:
+            warnings.append(message)
 
     if not getattr(config, "sqlite_path", ""):
         errors.append("SQLITE_PATH must not be empty when SQLite metadata is configured")

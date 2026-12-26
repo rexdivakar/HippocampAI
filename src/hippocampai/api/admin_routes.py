@@ -18,6 +18,7 @@ from hippocampai.auth.models import (
     UserStatistics,
     UserUpdate,
 )
+from hippocampai.auth.rate_limiter import LoginAttemptLimiter, get_login_limiter
 
 # Create router
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -43,6 +44,8 @@ async def _audit_admin_event(
     user_id: Optional[UUID] = None,
     user_email: Optional[str] = None,
     ip_address: Optional[str] = None,
+    success: bool = True,
+    error_message: Optional[str] = None,
 ) -> None:
     audit_logger = getattr(request.app.state, "audit_logger", None)
     if audit_logger is None:
@@ -56,6 +59,8 @@ async def _audit_admin_event(
             user_id=user_id,
             user_email=user_email,
             ip_address=ip_address,
+            success=success,
+            error_message=error_message,
         )
     except Exception:  # noqa: BLE001
         import logging
@@ -83,14 +88,45 @@ async def admin_login(
         User data with session token
 
     Raises:
-        HTTPException: If login fails
+        HTTPException: If login fails or attempts are throttled
     """
+    ip_address = request.client.host if request.client else None
+    limiter = get_login_limiter(request)
+    attempt_key = LoginAttemptLimiter.make_key(ip_address=ip_address, identifier=credentials.email)
+    blocked, retry_after = await limiter.check(attempt_key)
+    if blocked:
+        await _audit_admin_event(
+            request,
+            "rate_limit_exceeded",
+            f"Throttled admin login attempts: {credentials.email}",
+            user_email=credentials.email,
+            ip_address=ip_address,
+            success=False,
+            error_message="Too many failed login attempts",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     user = await auth_service.authenticate_user(credentials)
     if not user or not user.is_admin:
+        await limiter.record_failure(attempt_key)
+        await _audit_admin_event(
+            request,
+            "login_failed",
+            f"Failed admin login attempt: {credentials.email}",
+            user_email=credentials.email,
+            ip_address=ip_address,
+            success=False,
+            error_message="Invalid credentials or not an admin user",
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials or not an admin user",
         )
+    await limiter.reset(attempt_key)
 
     # Create session
     import secrets
@@ -98,7 +134,6 @@ async def admin_login(
     session_token = secrets.token_urlsafe(32)
 
     # Get client info
-    ip_address = request.client.host if request.client else None
     user_agent = request.headers.get("user-agent", "")
 
     # Store session in database
