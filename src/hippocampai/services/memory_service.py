@@ -19,6 +19,7 @@ from hippocampai.consistency import (
     TombstonedMemoryError,
     request_hash,
 )
+from hippocampai.consistency.lifecycle_store import LifecycleStateStore
 from hippocampai.embed.embedder import Embedder
 from hippocampai.models.memory import Memory, MemoryType, RetrievalResult
 from hippocampai.pipeline.conflict_resolution import (
@@ -175,6 +176,8 @@ class MemoryManagementService:
         lifecycle_config: Optional[LifecycleConfig] = None,
         enable_lifecycle_management: bool = True,
         mutation_store: Optional[MutationStore] = None,
+        lifecycle_store: Optional[LifecycleStateStore] = None,
+        enable_truth_maintenance: bool = True,
     ):
         """
         Initialize memory management service.
@@ -257,6 +260,29 @@ class MemoryManagementService:
             auto_merge_threshold=0.9,
         )
 
+        # Durable lifecycle components shared through the configured SQLite store.
+        self.lifecycle_store = lifecycle_store
+        from hippocampai.feedback.feedback_manager import FeedbackManager
+
+        self.feedback_manager = FeedbackManager(state_store=lifecycle_store)
+        self.retriever.feedback_manager = self.feedback_manager
+        self.truth_maintenance: Optional[Any] = None
+        if enable_truth_maintenance and self.conflict_resolver is not None:
+            from hippocampai.pipeline.truth_maintenance import TruthMaintenanceSystem
+
+            self.truth_maintenance = TruthMaintenanceSystem(
+                conflict_resolver=self.conflict_resolver,
+                config=None,
+                state_store=lifecycle_store,
+            )
+        from hippocampai.retention.policies import RetentionPolicyManager
+
+        self.retention_manager = RetentionPolicyManager(
+            qdrant_store=qdrant_store,
+            delete_callback=self.delete_memory,
+            state_store=lifecycle_store,
+        )
+
         # Query cache TTL (60 seconds)
         self.query_cache_ttl = 60
 
@@ -286,7 +312,10 @@ class MemoryManagementService:
         return f"query_cache:{cache_hash}"
 
     async def _handle_duplicate_check(
-        self, memory: Memory, user_id: str, metadata: Optional[dict[str, Any]],
+        self,
+        memory: Memory,
+        user_id: str,
+        metadata: Optional[dict[str, Any]],
         vector: Optional[np.ndarray] = None,
     ) -> tuple[Optional[Memory], bool]:
         """Handle duplicate check and return (existing_memory, should_continue)."""
@@ -315,7 +344,10 @@ class MemoryManagementService:
         return None, True
 
     async def _apply_conflict_resolutions(
-        self, memory: Memory, conflicts: list, auto_resolve: bool,
+        self,
+        memory: Memory,
+        conflicts: list,
+        auto_resolve: bool,
         resolution_strategy: Optional[ConflictResolutionStrategy] = None,
     ) -> Memory:
         """Apply conflict resolutions and return possibly modified memory."""
@@ -547,6 +579,21 @@ class MemoryManagementService:
                 coordinator.complete(durable_operation_id, result=result_json)
                 if coordinator.store.get_current_version(stored.id) == 0:
                     coordinator.store.set_created_version(stored.id, stored.user_id)
+        if self.truth_maintenance is not None and (
+            stored.id == memory.id
+            and self.truth_maintenance.get_belief_by_memory(stored.id) is None
+        ):
+            try:
+                self.truth_maintenance.evaluate_belief(
+                    memory_id=stored.id,
+                    text=stored.text,
+                    user_id=stored.user_id,
+                    confidence=(stored.importance / 10.0 if stored.importance is not None else 0.5),
+                    justification_type="direct_observation",
+                )
+            except Exception as tms_err:  # noqa: BLE001
+                logger.warning("TMS belief evaluation failed: %s", tms_err)
+
         return stored
 
     async def _store_unless_duplicate(
@@ -831,6 +878,28 @@ class MemoryManagementService:
                 },
             )
 
+        if self.truth_maintenance is not None:
+            try:
+                belief = self.truth_maintenance.get_belief_by_memory(memory.id)
+                if belief is None:
+                    self.truth_maintenance.evaluate_belief(
+                        memory_id=memory.id,
+                        text=memory.text,
+                        user_id=memory.user_id,
+                        confidence=memory.confidence,
+                        justification_type="direct_observation",
+                    )
+                else:
+                    self.truth_maintenance.update_memory_belief(
+                        memory.id,
+                        text=memory.text,
+                        confidence=memory.confidence,
+                        user_id=memory.user_id,
+                        reason="memory_updated",
+                    )
+            except Exception as tms_err:  # noqa: BLE001
+                logger.warning("TMS belief update failed: %s", tms_err)
+
         logger.info(f"Updated memory {memory_id}")
         return memory
 
@@ -966,6 +1035,16 @@ class MemoryManagementService:
                     },
                 )
 
+            if self.truth_maintenance is not None:
+                try:
+                    self.truth_maintenance.forget_memory(memory_id, reason=f"memory_{reason}")
+                except Exception as tms_err:  # noqa: BLE001
+                    logger.warning("TMS cleanup failed for memory %s: %s", memory_id, tms_err)
+            try:
+                self.feedback_manager.remove_memory(memory_id)
+            except Exception as feedback_err:  # noqa: BLE001
+                logger.warning("Feedback cleanup failed for memory %s: %s", memory_id, feedback_err)
+
             logger.info(f"Deleted memory {memory_id}")
             return True
         finally:
@@ -1012,6 +1091,12 @@ class MemoryManagementService:
         tombstoned_ids = (
             coordinator.store.get_tombstone_ids(user_id) if coordinator is not None else set()
         )
+        inactive_ids = (
+            self.truth_maintenance.get_inactive_memory_ids(user_id)
+            if self.truth_maintenance is not None
+            else set()
+        )
+        hidden_ids = tombstoned_ids | inactive_ids
 
         # Build filter
         query_filter = dict(filters or {})
@@ -1025,14 +1110,14 @@ class MemoryManagementService:
                 results = self.qdrant.scroll(
                     collection_name=collection,
                     filters=query_filter,
-                    limit=limit * 2 + len(tombstoned_ids),  # Get more for filtering
+                    limit=limit * 2 + len(hidden_ids),  # Get more for filtering
                 )
                 for result in results:
                     payload = result["payload"]
                     memory = Memory(**payload)
                     if memory.user_id != user_id:
                         continue
-                    if memory.id in tombstoned_ids:
+                    if memory.id in hidden_ids:
                         continue
 
                     # Apply advanced filters
@@ -1281,6 +1366,12 @@ class MemoryManagementService:
         tombstoned_ids = (
             coordinator.store.get_tombstone_ids(user_id) if coordinator is not None else set()
         )
+        inactive_ids = (
+            self.truth_maintenance.get_inactive_memory_ids(user_id)
+            if getattr(self, "truth_maintenance", None) is not None
+            else set()
+        )
+        hidden_ids = tombstoned_ids | inactive_ids
         bm25_ts_key = f"hippocampai:bm25_write_ts:{user_id}"
         last_write_raw = await self.redis.store.get(bm25_ts_key)
         last_write_ts = float(last_write_raw) if last_write_raw is not None else 0.0
@@ -1293,7 +1384,7 @@ class MemoryManagementService:
             results = [RetrievalResult(**result) for result in cached_results]
             if all(
                 result.memory.user_id == user_id
-                and result.memory.id not in tombstoned_ids
+                and result.memory.id not in hidden_ids
                 and not result.memory.is_expired()
                 and not result.memory.is_archived
                 and (session_id is None or result.memory.session_id == session_id)
@@ -1307,8 +1398,8 @@ class MemoryManagementService:
             logger.debug(f"BM25 rebuilt for user {user_id} (write_ts={last_write_ts:.3f})")
 
         candidate_k = k
-        if tombstoned_ids:
-            candidate_k = min(k + len(tombstoned_ids), max(k, self.retriever.top_k_qdrant))
+        if hidden_ids:
+            candidate_k = min(k + len(hidden_ids), max(k, self.retriever.top_k_qdrant))
         results = self.retriever.retrieve(
             query=query,
             user_id=user_id,
@@ -1317,14 +1408,23 @@ class MemoryManagementService:
             filters=filters,
             weight_overrides=custom_weights,
         )
-        if tombstoned_ids:
-            results = [result for result in results if result.memory.id not in tombstoned_ids][:k]
+        if hidden_ids:
+            from hippocampai.pipeline.truth_maintenance import BeliefState
+
+            filtered_results = []
+            for result in results:
+                if result.memory.id in hidden_ids:
+                    continue
+                if self.truth_maintenance is not None:
+                    belief = self.truth_maintenance.get_belief_by_memory(str(result.memory.id))
+                    if belief is not None and belief.state != BeliefState.ACTIVE:
+                        continue
+                filtered_results.append(result)
+            results = filtered_results[:k]
 
         # Cache the results
         serialized_results = [result.model_dump(mode="json") for result in results]
-        await self.redis.store.set(
-            cache_key, serialized_results, ttl_seconds=self.query_cache_ttl
-        )
+        await self.redis.store.set(cache_key, serialized_results, ttl_seconds=self.query_cache_ttl)
 
         # Track Prometheus metrics
         try:
@@ -1768,6 +1868,144 @@ JSON:"""
         if coordinator is None:
             return []
         return [item.to_dict() for item in coordinator.store.list_tombstones(user_id, limit=limit)]
+
+    # ------------------------------------------------------------------
+    # Durable lifecycle APIs (feedback, TMS, retention)
+    # ------------------------------------------------------------------
+
+    def record_feedback(
+        self,
+        memory_id: str,
+        user_id: str,
+        feedback_type: Any,
+        query: str = "",
+    ) -> Any:
+        from hippocampai.feedback.feedback_manager import FeedbackType
+
+        parsed = (
+            feedback_type
+            if isinstance(feedback_type, FeedbackType)
+            else FeedbackType(feedback_type)
+        )
+        return self.feedback_manager.record_feedback(
+            memory_id=memory_id,
+            user_id=user_id,
+            feedback_type=parsed,
+            query=query,
+        )
+
+    def get_memory_feedback(self, memory_id: str, user_id: Optional[str] = None) -> Optional[dict]:
+        return self.feedback_manager.get_aggregated_score(memory_id, user_id=user_id)
+
+    def get_feedback_stats(self, user_id: str) -> dict[str, int]:
+        return self.feedback_manager.get_user_feedback_stats(user_id)
+
+    def _require_tms(self) -> Any:
+        if self.truth_maintenance is None:
+            raise RuntimeError("Truth maintenance system not enabled")
+        return self.truth_maintenance
+
+    def evaluate_belief(
+        self,
+        memory_id: str,
+        text: str,
+        user_id: str,
+        confidence: float = 1.0,
+        justification_type: str = "direct_observation",
+        source_memory_ids: Optional[list[str]] = None,
+    ) -> Any:
+        return self._require_tms().evaluate_belief(
+            memory_id=memory_id,
+            text=text,
+            user_id=user_id,
+            confidence=confidence,
+            justification_type=justification_type,
+            source_memory_ids=source_memory_ids,
+        )
+
+    def get_belief_state(self, memory_id: str) -> Optional[Any]:
+        return self._require_tms().get_belief_by_memory(memory_id=memory_id)
+
+    def get_belief(self, belief_id: str) -> Optional[Any]:
+        return self._require_tms().get_belief(belief_id=belief_id)
+
+    def revise_belief(
+        self,
+        belief_id: str,
+        new_state: str,
+        reason: str = "",
+        triggered_by: Optional[str] = None,
+    ) -> Any:
+        return self._require_tms().revise_belief(
+            belief_id=belief_id,
+            new_state=new_state,
+            reason=reason,
+            triggered_by=triggered_by,
+        )
+
+    def get_contradictions(self, user_id: str, include_resolved: bool = False) -> list[Any]:
+        return self._require_tms().get_contradictions(
+            user_id=user_id, include_resolved=include_resolved
+        )
+
+    def get_belief_history(self, belief_id: str) -> list[Any]:
+        return self._require_tms().get_belief_history(belief_id=belief_id)
+
+    def get_contradiction(self, link_id: str) -> Optional[Any]:
+        return self._require_tms().get_contradiction(link_id=link_id)
+
+    def resolve_contradiction(
+        self, link_id: str, winning_belief_id: str, strategy: str = "manual"
+    ) -> Any:
+        return self._require_tms().resolve_contradiction(
+            link_id=link_id, winning_belief_id=winning_belief_id, strategy=strategy
+        )
+
+    def create_retention_policy(
+        self,
+        name: str,
+        retention_days: int,
+        user_id: Optional[str] = None,
+        memory_type: Optional[str] = None,
+        min_importance: Optional[float] = None,
+        min_access_count: Optional[int] = None,
+        tags_to_preserve: Optional[list[str]] = None,
+        min_confidence: Optional[float] = None,
+        enabled: bool = True,
+    ) -> Any:
+        return self.retention_manager.create_policy(
+            name=name,
+            retention_days=retention_days,
+            user_id=user_id,
+            memory_type=memory_type,
+            min_importance=min_importance,
+            min_access_count=min_access_count,
+            tags_to_preserve=tags_to_preserve,
+            min_confidence=min_confidence,
+            enabled=enabled,
+        )
+
+    def list_retention_policies(
+        self, user_id: Optional[str] = None, enabled_only: bool = True
+    ) -> list[Any]:
+        return self.retention_manager.get_policies(user_id=user_id, enabled_only=enabled_only)
+
+    def get_retention_policy(self, policy_id: str) -> Optional[Any]:
+        return self.retention_manager.get_policy(policy_id)
+
+    def update_retention_policy(self, policy_id: str, **updates: Any) -> Optional[Any]:
+        return self.retention_manager.update_policy(policy_id, **updates)
+
+    def delete_retention_policy(self, policy_id: str) -> bool:
+        return self.retention_manager.delete_policy(policy_id)
+
+    async def apply_retention_policies(
+        self, user_id: Optional[str] = None, dry_run: bool = False
+    ) -> dict[str, Any]:
+        return await self.retention_manager.apply_policies_async(user_id=user_id, dry_run=dry_run)
+
+    def get_retention_statistics(self) -> dict[str, Any]:
+        return self.retention_manager.get_statistics()
 
     async def detect_memory_conflicts(
         self,

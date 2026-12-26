@@ -1,5 +1,6 @@
 """Retention policy manager for automatic memory cleanup."""
 
+import inspect
 import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
@@ -294,7 +295,14 @@ class RetentionPolicyManager:
                             total_deleted += 1
                             continue
                         try:
-                            deleted_ok = bool(self._delete_callback(str(mem["id"])))
+                            deleted_result = self._delete_callback(str(mem["id"]))
+                            if inspect.isawaitable(deleted_result):
+                                if inspect.iscoroutine(deleted_result):
+                                    deleted_result.close()
+                                raise RuntimeError(
+                                    "Async retention delete callback requires apply_policies_async"
+                                )
+                            deleted_ok = bool(deleted_result)
                         except Exception as exc:  # noqa: BLE001
                             logger.warning(
                                 "Retention delete callback failed for %s: %s", mem["id"], exc
@@ -338,6 +346,129 @@ class RetentionPolicyManager:
             protected_count,
         )
 
+        return {
+            "deleted": total_deleted,
+            "policies_applied": policies_applied,
+            "deleted_by_policy": deleted_by_policy,
+            "dry_run": dry_run,
+            "decisions": decisions,
+            "protected_count": protected_count,
+            "failed_count": failed_count,
+        }
+
+    async def apply_policies_async(
+        self, user_id: Optional[str] = None, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """Async equivalent of ``apply_policies`` supporting async delete callbacks.
+
+        Used by API/service runtimes where full-deletion invalidation (cache,
+        TMS, graph, sessions) is async and must be awaited before counting a
+        memory as deleted.
+        """
+        policies = self.get_policies(user_id=user_id, enabled_only=True)
+        if not policies:
+            logger.info("No enabled retention policies to apply")
+            return {"deleted": 0, "policies_applied": 0}
+
+        total_deleted = 0
+        policies_applied = 0
+        deleted_by_policy: dict[str, int] = {}
+        decisions: list[dict[str, Any]] = []
+        protected_count = 0
+        failed_count = 0
+
+        for policy in policies:
+            logger.info(f"Applying retention policy '{policy.name}'")
+
+            collections = []
+            if policy.memory_type:
+                if policy.memory_type in {"preference", "goal", "habit"}:
+                    collections = [self.qdrant.collection_prefs]
+                else:
+                    collections = [self.qdrant.collection_facts]
+            else:
+                collections = [self.qdrant.collection_facts, self.qdrant.collection_prefs]
+
+            policy_deleted = 0
+            for collection in collections:
+                filters = {}
+                if policy.user_id:
+                    filters["user_id"] = policy.user_id
+                if policy.memory_type:
+                    filters["type"] = policy.memory_type
+
+                memories = self.qdrant.scroll(
+                    collection_name=collection, filters=filters if filters else None, limit=10000
+                )
+
+                to_delete_ids: list[str] = []
+                for mem in memories:
+                    payload = mem["payload"]
+                    explanation = policy.explain(payload)
+                    decision = {
+                        "memory_id": mem["id"],
+                        "user_id": payload.get("user_id"),
+                        "type": payload.get("type"),
+                        "policy_id": policy.id,
+                        "policy_name": policy.name,
+                        **explanation,
+                    }
+                    decisions.append(decision)
+                    if explanation["reason"] == "pinned_or_protected":
+                        protected_count += 1
+                    if explanation["decision"] != "delete":
+                        continue
+                    if self._delete_callback is not None:
+                        if dry_run:
+                            policy_deleted += 1
+                            total_deleted += 1
+                            continue
+                        try:
+                            deleted_result = self._delete_callback(str(mem["id"]))
+                            if inspect.isawaitable(deleted_result):
+                                deleted_result = await deleted_result
+                            deleted_ok = bool(deleted_result)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning(
+                                "Retention delete callback failed for %s: %s", mem["id"], exc
+                            )
+                            deleted_ok = False
+                        if deleted_ok:
+                            policy_deleted += 1
+                            total_deleted += 1
+                        else:
+                            failed_count += 1
+                    else:
+                        to_delete_ids.append(str(mem["id"]))
+
+                if to_delete_ids:
+                    if not dry_run:
+                        self.qdrant.delete(collection_name=collection, ids=to_delete_ids)
+                    policy_deleted += len(to_delete_ids)
+                    total_deleted += len(to_delete_ids)
+                    logger.info(
+                        "%s %d memories from %s (policy: %s)",
+                        "[DRY RUN] Would delete" if dry_run else "Deleted",
+                        len(to_delete_ids),
+                        collection,
+                        policy.name,
+                    )
+
+            if not dry_run:
+                policy.deleted_count += policy_deleted
+                policy.last_run_at = datetime.now(timezone.utc)
+                self._persist_policy(policy)
+
+            deleted_by_policy[policy.name] = policy_deleted
+            policies_applied += 1
+
+        logger.info(
+            "%s retention policies applied: %d policies, %d eligible memories (%d protected)",
+            "[DRY RUN]" if dry_run else "Ran",
+            policies_applied,
+            total_deleted,
+            protected_count,
+        )
         return {
             "deleted": total_deleted,
             "policies_applied": policies_applied,

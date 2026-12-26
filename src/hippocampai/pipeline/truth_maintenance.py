@@ -607,6 +607,10 @@ class TruthMaintenanceSystem:
 
         return result
 
+    def get_contradiction(self, link_id: str) -> Optional[ContradictionLink]:
+        """Get a contradiction link by ID."""
+        return self._contradictions.get(link_id)
+
     def get_belief_history(self, belief_id: str) -> list[BeliefRevision]:
         """Get the revision history for a belief.
 

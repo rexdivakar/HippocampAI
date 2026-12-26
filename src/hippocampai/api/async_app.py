@@ -132,17 +132,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # Initialize durable mutation coordination (SQLite metadata DB by default).
     mutation_store = None
+    lifecycle_store = None
     if config.enable_mutation_coordination:
         from hippocampai.consistency import MutationStore
+        from hippocampai.consistency.lifecycle_store import LifecycleStateStore
 
         mutation_store = MutationStore(config.sqlite_path)
+        lifecycle_store = LifecycleStateStore(config.sqlite_path)
         app.state.mutation_store = mutation_store
+        app.state.lifecycle_store = lifecycle_store
         logger.info(
             "Mutation coordination initialized (sqlite=%s)",
             config.sqlite_path,
         )
     else:
         app.state.mutation_store = None
+        app.state.lifecycle_store = None
 
     # Initialize service
     _service = MemoryManagementService(
@@ -154,6 +159,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         weights=config.get_weights(),
         half_lives=config.get_half_lives(),
         mutation_store=mutation_store,
+        lifecycle_store=lifecycle_store,
     )
     if mutation_store is not None:
         try:
@@ -428,7 +434,15 @@ try:
     app.include_router(consistency_router)
     logger.info("Consistency routes registered successfully")
 except ImportError as e:
-    logger.warning(f"Could not load consistency routes: {e}")
+    logger.warning("Could not load consistency routes: %s", e)
+
+try:
+    from hippocampai.api.lifecycle_routes import router as lifecycle_router
+
+    app.include_router(lifecycle_router)
+    logger.info("Lifecycle routes registered successfully")
+except ImportError as e:
+    logger.warning("Could not load lifecycle routes: %s", e)
 
 
 async def _audit_event(
