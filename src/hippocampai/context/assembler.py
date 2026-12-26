@@ -405,12 +405,13 @@ class ContextAssembler:
 
             # Check if we'd exceed budget
             if current_tokens + tokens > constraints.token_budget:
-                # Try summarization if allowed
-                if constraints.allow_summaries and self.client.llm:
+                # Try summarization if allowed and an LLM is available.
+                if constraints.allow_summaries and getattr(self.client, "llm", None):
                     summarized = self._try_summarize(
                         memory,
                         constraints.token_budget - current_tokens,
                         score,
+                        result.breakdown,
                     )
                     if summarized:
                         selected.append(summarized)
@@ -441,6 +442,7 @@ class ContextAssembler:
                     token_count=tokens,
                     tags=memory.tags,
                     metadata=memory.metadata,
+                    score_breakdown=dict(result.breakdown or {}),
                 )
             )
             current_tokens += tokens
@@ -452,38 +454,44 @@ class ContextAssembler:
         memory: Memory,
         available_tokens: int,
         relevance_score: float = 0.0,
+        score_breakdown: Optional[dict[str, Any]] = None,
     ) -> Optional[SelectedItem]:
         """Try to summarize a memory to fit in available tokens."""
         if available_tokens < 50:  # Too little space
             return None
 
         try:
-            # Use existing summarizer if available
-            if hasattr(self.client, "summarizer") and self.client.summarizer:
-                # Simple summarization prompt
-                target_length = available_tokens * 4  # Rough chars estimate
-                prompt = f"Summarize in under {target_length} characters: {memory.text}"
+            llm = getattr(self.client, "llm", None)
+            if llm is None:
+                return None
+            target_length = max(1, available_tokens * 4)  # Rough chars estimate
+            prompt = (
+                f"Summarize in under {target_length} characters without adding "
+                f"facts not present in the text: {memory.text}"
+            )
+            summary = llm.generate(prompt, max_tokens=available_tokens)
+            if not summary or not summary.strip():
+                return None
+            summary = summary.strip()
 
-                if self.client.llm:
-                    summary = self.client.llm.generate(prompt, max_tokens=available_tokens)
-                    summary = summary.strip()
-
-                    tokens = self._estimate_tokens(summary)
-                    if tokens <= available_tokens:
-                        mem_type = (
-                            memory.type.value if hasattr(memory.type, "value") else str(memory.type)
-                        )
-                        return SelectedItem(
-                            memory_id=memory.id,
-                            text=f"[Summarized] {summary}",
-                            memory_type=mem_type,
-                            relevance_score=relevance_score,
-                            importance=memory.importance,
-                            created_at=memory.created_at,
-                            token_count=tokens,
-                            tags=memory.tags,
-                            metadata={**memory.metadata, "summarized": True},
-                        )
+            # Reject output that cannot fit the available budget.
+            tokens = self._estimate_tokens(summary)
+            if tokens > available_tokens:
+                return None
+            mem_type = memory.type.value if hasattr(memory.type, "value") else str(memory.type)
+            metadata = {**memory.metadata, "summarized": True}
+            return SelectedItem(
+                memory_id=memory.id,
+                text=f"[Summarized] {summary}",
+                memory_type=mem_type,
+                relevance_score=relevance_score,
+                importance=memory.importance,
+                created_at=memory.created_at,
+                token_count=tokens,
+                tags=memory.tags,
+                metadata=metadata,
+                score_breakdown=dict(score_breakdown or {}),
+            )
         except Exception as e:
             logger.warning(f"Summarization failed: {e}")
 
@@ -519,6 +527,11 @@ class ContextAssembler:
 
         # Calculate total tokens
         total_tokens = sum(item.token_count for item in selected)
+        drop_reasons: dict[str, int] = {}
+        for dropped_item in dropped:
+            drop_reasons[dropped_item.reason.value] = (
+                drop_reasons.get(dropped_item.reason.value, 0) + 1
+            )
 
         return ContextPack(
             final_context_text=context_text,
@@ -534,6 +547,9 @@ class ContextAssembler:
                 "candidates_retrieved": len(selected) + len(dropped),
                 "selected_count": len(selected),
                 "dropped_count": len(dropped),
+                "drop_reasons": drop_reasons,
+                "token_budget": constraints.token_budget,
+                "tokens_remaining": max(constraints.token_budget - total_tokens, 0),
             },
         )
 
