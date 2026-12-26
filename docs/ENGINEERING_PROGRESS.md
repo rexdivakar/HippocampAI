@@ -5,7 +5,7 @@ Update it after each completed phase, PR, or blocker. Never mark work verified
 without running the referenced tests/checks.
 
 - **Baseline:** `main` at `7fc1c71` (Phase 1–10 PRs #64–#76 merged).
-- **Current phase:** Phase 13 — API-service lifecycle wiring (TMS/feedback/retention) and lifecycle REST routes (stacked PR pending).
+- **Current phase:** Phase 13 — API-service lifecycle wiring (TMS/feedback/retention) and lifecycle REST routes (stacked PR [#79](https://github.com/rexdivakar/HippocampAI/pull/79) open).
 - **Last updated:** 2026-12-26
 
 ## Phase status
@@ -25,7 +25,7 @@ without running the referenced tests/checks.
 | 10 | Bounded local TTL/LRU cache and durable job leases/fencing/dead-letter | COMPLETE | PR [#76](https://github.com/rexdivakar/HippocampAI/pull/76) merged (`7fc1c71`): LocalRedisKVStore LRU + entry/byte limits + TTL/set accounting + config/factory wiring; SQLiteJobQueue lease columns/migration, claim lease/fencing token, heartbeat, fenced complete/fail, expired lease recovery, dead-letter move/list/requeue; new tests 7, local script 10 checks, full local suite 999 passed / 20 skipped / 58 deselected. |
 | 11 | Lease-fenced background worker + dead-letter admin endpoints | PR OPEN | PR [#77](https://github.com/rexdivakar/HippocampAI/pull/77): Worker identity/lease/heartbeat/config wiring; fencing-token complete/fail; lease-loss cancellation; graceful-stop lease release; max concurrency backpressure; dead-letter admin REST list/move/requeue; 8 new tests, 8 local checks, full local suite 1007 passed / 20 skipped / 58 deselected. |
 | 12 | Security limits, login throttling, redaction and secret enforcement | PR OPEN | PR [#78](https://github.com/rexdivakar/HippocampAI/pull/78): Request body limit ASGI middleware (413, declared+chunked), login/session-validation attempt limiter (Redis/local, 429 Retry-After, audit events), audit/structured-log secret redaction, distributed default PostgreSQL password rejection; 14 new tests + 10 local checks, full local suite 1021 passed / 20 skipped / 58 deselected. |
-| 13 | API-service lifecycle wiring + TMS/feedback/retention REST routes | PR PENDING | Service LifecycleStateStore wiring for FeedbackManager/TMS/retention, create/update/delete/recall/get_memories TMS+feedback enforcement, async retention apply callback, service lifecycle methods, `/api/lifecycle/*` authenticated routes with ownership/admin/error handling; 7 new tests, 9 local checks, full local suite 1028 passed / 20 skipped / 58 deselected. |
+| 13 | API-service lifecycle wiring + TMS/feedback/retention REST routes | PR OPEN | PR [#79](https://github.com/rexdivakar/HippocampAI/pull/79): Service LifecycleStateStore wiring for FeedbackManager/TMS/retention, create/update/delete/recall/get_memories TMS+feedback enforcement, async retention apply callback, service lifecycle methods, `/api/lifecycle/*` authenticated routes with ownership/admin/error handling; 7 new tests, 9 local checks, full local suite 1028 passed / 20 skipped / 58 deselected. |
 | 14 | Providers, MCP, SDK/REST completion | PENDING | |
 | 15 | Performance, frontend, operational diagnostics | PENDING | |
 | 16 | Comprehensive tests/benchmarks, docs, release readiness | PENDING | |
