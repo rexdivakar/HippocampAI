@@ -6,12 +6,15 @@ from hippocampai.deployment.metadata import (
     MigrationError,
     RestoreError,
     backup_metadata,
+    backup_postgres_metadata,
     cleanup_metadata_backups,
     migrate_metadata,
     migration_status,
     restore_metadata,
+    restore_postgres_metadata,
     rollback_metadata,
 )
+from hippocampai.deployment.portable_migration import migrate_postgres_to_sqlite
 from hippocampai.deployment.profiles import (
     ProfileReport,
     resolve_deployment_profile,
@@ -25,11 +28,14 @@ __all__ = [
     "ProfileReport",
     "RestoreError",
     "backup_metadata",
+    "backup_postgres_metadata",
     "cleanup_metadata_backups",
     "migrate_metadata",
+    "migrate_postgres_to_sqlite",
     "migration_status",
     "resolve_deployment_profile",
     "restore_metadata",
+    "restore_postgres_metadata",
     "rollback_metadata",
     "validate_deployment_profile",
 ]

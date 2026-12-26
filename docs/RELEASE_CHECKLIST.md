@@ -33,8 +33,11 @@ items complete unless the referenced command/run actually produced evidence.
       `POSTGRES_PASSWORD`, shared Redis, and single-owner SQLite job/Celery
       expectations documented.
 - [ ] `hippocampai-metadata migrate --dry-run` / `status` verified against a copy.
-- [ ] Backup/restore drill on SQLite metadata + job DB with manifest/checksum
-      verification and pre-restore safety copy.
+- [ ] Backup/restore drill on SQLite metadata + job DB (or PostgreSQL
+      `pg_dump`/`pg_restore`) with manifest/checksum verification and
+      pre-restore safety copy.
+- [ ] Optional PostgreSQL-to-SQLite report: `hippocampai-metadata --json
+      migrate-to-sqlite --dry-run` reviewed before apply/overwrite.
 - [ ] PostgreSQL migration/backup/outbox/lifecycle validation on disposable PG
       before distributed production release (blocked in environments without PG).
 

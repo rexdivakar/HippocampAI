@@ -13,7 +13,8 @@ from hippocampai.config import Config, get_config
 from hippocampai.consistency import (
     LifecycleStateStore,
     MemoryMutationCoordinator,
-    MutationStore,
+    create_lifecycle_state_store,
+    create_mutation_store,
     request_hash,
 )
 from hippocampai.embed.embedder import get_embedder
@@ -224,12 +225,13 @@ class MemoryClient:
         if getattr(self.config, "enable_mutation_coordination", True):
             try:
                 self.mutation_coordinator = MemoryMutationCoordinator(
-                    MutationStore(self.config.sqlite_path)
+                    create_mutation_store(self.config)
                 )
-                self.lifecycle_store = LifecycleStateStore(self.config.sqlite_path)
+                self.lifecycle_store = create_lifecycle_state_store(self.config)
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
-                    "Durable lifecycle state unavailable for SQLite path %s: %s",
+                    "Durable lifecycle state unavailable (db_type=%s, sqlite path %s): %s",
+                    getattr(self.config, "db_type", "sqlite"),
                     self.config.sqlite_path,
                     type(exc).__name__,
                 )
@@ -2171,6 +2173,36 @@ class MemoryClient:
             limit=limit,
             offset=offset,
         )
+
+    def prune_consistency_history(
+        self,
+        *,
+        operations_older_than_days: Optional[int] = None,
+        tombstones_older_than_days: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Prune terminal mutation outbox rows and optional expired tombstones."""
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is None:
+            return {"enabled": False, "pruned_operations": 0, "pruned_tombstones": 0}
+        op_days = (
+            operations_older_than_days
+            if operations_older_than_days is not None
+            else int(getattr(self.config, "mutation_retention_days", 30))
+        )
+        tomb_days = (
+            tombstones_older_than_days
+            if tombstones_older_than_days is not None
+            else int(getattr(self.config, "tombstone_retention_days", 0))
+        )
+        pruned_ops = coordinator.store.prune_terminal_operations(op_days) if op_days > 0 else 0
+        pruned_tombstones = coordinator.store.prune_tombstones(tomb_days) if tomb_days > 0 else 0
+        return {
+            "enabled": True,
+            "pruned_operations": pruned_ops,
+            "pruned_tombstones": pruned_tombstones,
+            "operations_older_than_days": op_days,
+            "tombstones_older_than_days": tomb_days,
+        }
 
     def reconcile_pending_mutations(self, limit: int = 100) -> dict[str, Any]:
         """Replay pending durable mutations into Qdrant/cache without resurrection."""

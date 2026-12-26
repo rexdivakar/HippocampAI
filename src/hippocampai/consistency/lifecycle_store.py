@@ -111,10 +111,16 @@ class LifecycleStateStore:
             ).fetchone()
             if row is None:
                 return None
+            value = row["payload"]
+            if isinstance(value, dict):
+                return value
+            if not isinstance(value, str):
+                return None
             try:
-                return json.loads(row["payload"])
+                parsed = json.loads(value)
             except (TypeError, ValueError):
                 return None
+            return parsed if isinstance(parsed, dict) else None
 
     def list(self, namespace: str, *, user_id: Optional[str] = None) -> dict[str, dict[str, Any]]:
         with self._connect(write=False) as conn:
@@ -129,10 +135,18 @@ class LifecycleStateStore:
                 ).fetchall()
             result: dict[str, dict[str, Any]] = {}
             for row in rows:
+                value = row["payload"]
+                if isinstance(value, dict):
+                    result[str(row["key"])] = value
+                    continue
+                if not isinstance(value, str):
+                    continue
                 try:
-                    result[str(row["key"])] = json.loads(row["payload"])
+                    parsed = json.loads(value)
                 except (TypeError, ValueError):
                     continue
+                if isinstance(parsed, dict):
+                    result[str(row["key"])] = parsed
             return result
 
     def delete(self, namespace: str, key: str) -> bool:

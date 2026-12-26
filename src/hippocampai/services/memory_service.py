@@ -1966,6 +1966,36 @@ JSON:"""
             return {"enabled": False}
         return {"enabled": True, **coordinator.status()}
 
+    def prune_consistency_history(
+        self,
+        *,
+        operations_older_than_days: Optional[int] = None,
+        tombstones_older_than_days: Optional[int] = None,
+        now: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Prune terminal mutation records and optionally expired tombstones."""
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is None:
+            return {"enabled": False, "pruned_operations": 0, "pruned_tombstones": 0}
+        store = coordinator.store
+        op_days = operations_older_than_days
+        if op_days is None:
+            config = getattr(self, "config", None)
+            op_days = int(getattr(config, "mutation_retention_days", 30))
+        tomb_days = tombstones_older_than_days
+        if tomb_days is None:
+            config = getattr(self, "config", None)
+            tomb_days = int(getattr(config, "tombstone_retention_days", 0))
+        pruned_ops = store.prune_terminal_operations(op_days, now=now) if op_days > 0 else 0
+        pruned_tombstones = store.prune_tombstones(tomb_days, now=now) if tomb_days > 0 else 0
+        return {
+            "enabled": True,
+            "pruned_operations": pruned_ops,
+            "pruned_tombstones": pruned_tombstones,
+            "operations_older_than_days": op_days,
+            "tombstones_older_than_days": tomb_days,
+        }
+
     def list_consistency_operations(
         self,
         *,

@@ -52,7 +52,9 @@ services:
         condition: service_healthy
     volumes:
       - core_engine_data:/app/data
-    command: uvicorn hippocampai.api.async_app:app --host 0.0.0.0 --port 8000 --workers 1
+    command: >
+      sh -ec "python -m hippocampai.deployment migrate && exec uvicorn
+      hippocampai.api.async_app:app --host 0.0.0.0 --port 8000 --workers 1"
     healthcheck:
       test: ["CMD", "python", "/app/scripts/core_readiness.py"]
       interval: 15s

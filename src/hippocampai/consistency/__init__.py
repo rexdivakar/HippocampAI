@@ -8,6 +8,12 @@ from hippocampai.consistency.errors import (
     VersionConflictError,
 )
 from hippocampai.consistency.lifecycle_store import LifecycleStateStore
+from hippocampai.consistency.postgres_store import (
+    PostgresLifecycleStateStore,
+    PostgresMutationStore,
+    create_lifecycle_state_store,
+    create_mutation_store,
+)
 from hippocampai.consistency.store import (
     MutationRecord,
     MutationStore,
@@ -21,11 +27,15 @@ __all__ = [
     "IdempotencyConflictError",
     "LifecycleStateStore",
     "MemoryMutationCoordinator",
+    "PostgresLifecycleStateStore",
+    "PostgresMutationStore",
     "MutationRecord",
     "MutationStore",
     "OperationStatus",
     "TombstoneRecord",
     "TombstonedMemoryError",
     "VersionConflictError",
+    "create_lifecycle_state_store",
+    "create_mutation_store",
     "request_hash",
 ]

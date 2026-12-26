@@ -47,6 +47,9 @@ class BackgroundTaskManager:
         retention_policy_interval_seconds: int = 3600,
         job_retention_days: int = 30,
         job_prune_interval_seconds: int = 86400,
+        mutation_retention_days: int = 30,
+        tombstone_retention_days: int = 0,
+        mutation_prune_interval_seconds: int = 86400,
     ):
         """
         Initialize background task manager.
@@ -86,6 +89,9 @@ class BackgroundTaskManager:
         self.retention_policy_interval_seconds = max(1, int(retention_policy_interval_seconds))
         self.job_retention_days = max(1, int(job_retention_days))
         self.job_prune_interval_seconds = max(1, int(job_prune_interval_seconds))
+        self.mutation_retention_days = max(0, int(mutation_retention_days))
+        self.tombstone_retention_days = max(0, int(tombstone_retention_days))
+        self.mutation_prune_interval_seconds = max(1, int(mutation_prune_interval_seconds))
 
         self._tasks: list[asyncio.Task] = []
         self._worker_task: Optional[asyncio.Task] = None
@@ -179,6 +185,13 @@ class BackgroundTaskManager:
                 self.job_prune_interval_seconds,
                 callable(getattr(self.job_queue, "prune_terminal_jobs", None)),
             ),
+            (
+                "maintenance:prune_consistency",
+                "prune_consistency",
+                self.mutation_prune_interval_seconds,
+                callable(getattr(self.service, "prune_consistency_history", None))
+                or self._reconciliation_enabled(),
+            ),
         ]
         for job_key, job_type, interval, enabled in registration:
             if enabled:
@@ -267,6 +280,20 @@ class BackgroundTaskManager:
             days = max(1, int(payload.get("retention_days", self.job_retention_days)))
             pruned = await prune_fn(older_than_seconds=days * 86400)
             return {"pruned": pruned, "retention_days": days}
+        if job_type == "prune_consistency":
+            prune_fn = getattr(self.service, "prune_consistency_history", None)
+            if not callable(prune_fn):
+                raise ValueError("Consistency history pruning is not available")
+            op_days = max(
+                0, int(payload.get("operations_older_than_days", self.mutation_retention_days))
+            )
+            tomb_days = max(
+                0, int(payload.get("tombstones_older_than_days", self.tombstone_retention_days))
+            )
+            return prune_fn(
+                operations_older_than_days=op_days,
+                tombstones_older_than_days=tomb_days,
+            )
         raise ValueError(f"Unknown durable job type: {job_type}")
 
     def _lease_kwargs(self, job: Any) -> dict[str, Any]:

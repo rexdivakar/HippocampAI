@@ -2,6 +2,27 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-26 — Phase 23 PostgreSQL stores, backups, migration and retention
+
+### Added
+- PostgreSQL-backed mutation outbox/tombstones/versions and lifecycle state
+  stores selected automatically for `DB_TYPE=postgres` (psycopg2-binary added to
+  SaaS dependencies/lock); SQLite remains standalone default.
+- PostgreSQL metadata backup/restore via checksummed `pg_dump` custom dumps and
+  guarded `pg_restore` with pre-restore safety backup.
+- `hippocampai-metadata migrate-to-sqlite` dry-run/apply/overwrite migration
+  with FK-ordered table copy, atomic replacement, integrity validation and
+  pre-migration safety copy; Redis cache documented disposable.
+- Durable `prune_consistency` maintenance job and configurable mutation/tombstone
+  retention.
+
+### Fixed
+- Live PostgreSQL migration/rollback/store/backup/migration paths validated via
+  integration tests and CI postgres:17-alpine service; Compose entrypoints run
+  versioned migrations before serving.
+- Added `docs/MIGRATIONS.md` incremental migration guide and backup/migration
+  operational documentation.
+
 ## 2026-12-26 — Phase 22 final actionable gap closure
 
 ### Added

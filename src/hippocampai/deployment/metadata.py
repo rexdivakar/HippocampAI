@@ -12,14 +12,18 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 BASELINE_VERSION = "0001"
 BASELINE_NAME = "auth/audit/tenant metadata baseline"
@@ -764,6 +768,162 @@ def cleanup_metadata_backups(
         "deleted": deleted,
         "kept": kept,
         "dry_run": dry_run,
+    }
+
+
+def _postgres_env(config: Any) -> dict[str, str]:
+    env = os.environ.copy()
+    env["PGHOST"] = str(_config_value(config, "postgres_host", "localhost"))
+    env["PGPORT"] = str(_config_value(config, "postgres_port", 5432))
+    env["PGDATABASE"] = str(_config_value(config, "postgres_db", "hippocampai"))
+    env["PGUSER"] = str(_config_value(config, "postgres_user", "hippocampai"))
+    env["PGPASSWORD"] = str(_config_value(config, "postgres_password", ""))
+    return env
+
+
+def _resolve_pg_tool(name: str) -> str:
+    env_override = os.environ.get(f"{name.upper()}_BIN")
+    candidates = [env_override, shutil.which(name)]
+    if name == "pg_dump":
+        candidates.append("/opt/homebrew/opt/postgresql@17/bin/pg_dump")
+    elif name == "pg_restore":
+        candidates.append("/opt/homebrew/opt/postgresql@17/bin/pg_restore")
+    for candidate in candidates:
+        if candidate and Path(candidate).exists():
+            return str(candidate)
+    raise BackupError(f"Required PostgreSQL tool {name!r} was not found in PATH")
+
+
+def _redacted_stderr(result: subprocess.CompletedProcess[str]) -> str:
+    from hippocampai.utils.redaction import redact_secrets
+
+    return redact_secrets((result.stderr or result.stdout or "")[-1000:]).strip()
+
+
+def backup_postgres_metadata(config: Any, output_dir: str | Path) -> dict[str, Any]:
+    """Create a pg_dump custom-format backup with a checksum manifest."""
+    out = Path(output_dir).expanduser()
+    if out.exists() and any(out.iterdir()):
+        raise BackupError(f"Backup output directory already exists and is not empty: {out}")
+    out.mkdir(parents=True, exist_ok=True)
+    dump_path = out / "metadata.dump"
+    pg_dump = _resolve_pg_tool("pg_dump")
+    command = [
+        pg_dump,
+        "--format=custom",
+        "--no-owner",
+        "--no-privileges",
+        "--file",
+        str(dump_path),
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            env=_postgres_env(config),
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise BackupError("pg_dump timed out after 300 seconds") from exc
+    if result.returncode != 0:
+        shutil.rmtree(out, ignore_errors=True)
+        raise BackupError(f"pg_dump failed: {_redacted_stderr(result)}")
+    os.chmod(dump_path, 0o600)
+    manifest = {
+        "format": 1,
+        "kind": "hippocampai-metadata-backup",
+        "dialect": "postgres",
+        "created_at": _iso(_utcnow()),
+        "files": [
+            {
+                "kind": "postgres",
+                "file": dump_path.name,
+                "sha256": _sha256(dump_path),
+                "size_bytes": dump_path.stat().st_size,
+                "schema_version": migration_status(config).get("current"),
+            }
+        ],
+    }
+    manifest_path = out / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    os.chmod(manifest_path, 0o600)
+    return {**manifest, "backup_dir": str(out), "manifest": str(manifest_path)}
+
+
+def restore_postgres_metadata(
+    backup_dir: str | Path,
+    config: Any,
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Restore a pg_dump backup with checksum validation and optional safety backup."""
+    source = Path(backup_dir).expanduser()
+    manifest_path = source / "manifest.json"
+    if not manifest_path.is_file():
+        raise RestoreError(f"Backup manifest missing: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("kind") != "hippocampai-metadata-backup" or manifest.get("dialect") != "postgres":
+        raise RestoreError("Backup is not a PostgreSQL HippocampAI metadata backup")
+    if not force:
+        raise RestoreError(
+            "PostgreSQL metadata restore is destructive; pass force=True (CLI: --force) "
+            "only after reviewing the backup"
+        )
+    dump_entry = None
+    for entry in manifest.get("files", []):
+        if entry.get("kind") == "postgres":
+            dump_entry = entry
+            break
+    if not dump_entry:
+        raise RestoreError("PostgreSQL dump entry missing from manifest")
+    dump_path = (source / str(dump_entry["file"])).resolve()
+    if source.resolve() not in dump_path.parents:
+        raise RestoreError("Unsafe backup file path in manifest")
+    if not dump_path.is_file():
+        raise RestoreError(f"Backup dump file missing: {dump_path}")
+    if _sha256(dump_path) != str(dump_entry.get("sha256")):
+        raise RestoreError("PostgreSQL dump checksum mismatch")
+    now = _utcnow().strftime("%Y%m%dT%H%M%SZ")
+    safety_dir = source.parent / f"{source.name}.pre-restore-{now}"
+    safety: dict[str, Any] | None = None
+    try:
+        safety = backup_postgres_metadata(config, safety_dir)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Pre-restore PostgreSQL backup failed: %s", type(exc).__name__)
+    async def _reset_public_schema() -> None:
+        conn = await _postgres_connect(config)
+        try:
+            await conn.execute("DROP SCHEMA IF EXISTS public CASCADE")
+            await conn.execute("CREATE SCHEMA public")
+        finally:
+            await conn.close()
+
+    asyncio.run(_reset_public_schema())
+    pg_restore = _resolve_pg_tool("pg_restore")
+    result = subprocess.run(
+        [
+            pg_restore,
+            "--no-owner",
+            "--no-privileges",
+            "--dbname",
+            str(_config_value(config, "postgres_db", "hippocampai")),
+            str(dump_path),
+        ],
+        env=_postgres_env(config),
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RestoreError(f"pg_restore failed: {_redacted_stderr(result)}")
+    return {
+        "dialect": "postgres",
+        "restored": manifest.get("files", []),
+        "backup_dir": str(source),
+        "pre_restore_backup": safety.get("backup_dir") if safety else None,
     }
 
 
