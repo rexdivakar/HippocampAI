@@ -111,6 +111,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         max_connections=config.redis_max_connections,
         min_idle=config.redis_min_idle,
         backend=config.cache_backend,
+        max_entries=config.local_cache_max_entries,
+        max_bytes=config.local_cache_max_bytes,
     )
     app.state.cache_store = _redis_store
     app.state.cache_backend = _redis_store.backend_name
