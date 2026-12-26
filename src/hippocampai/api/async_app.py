@@ -200,6 +200,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             lease_seconds=config.jobs_lease_seconds,
             heartbeat_interval_seconds=config.jobs_heartbeat_seconds,
             max_concurrent_jobs=config.jobs_max_concurrency,
+            reconciliation_interval_seconds=config.reconciliation_interval_seconds,
+            retention_policy_interval_seconds=config.retention_policy_interval_seconds,
         )
         await _background_tasks.start()
         logger.info("Background tasks enabled and started (jobs_backend=%s)", config.jobs_backend)
