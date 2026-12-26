@@ -15,6 +15,7 @@ from hippocampai.audit.models import (
     AuditSeverity,
     AuditStats,
 )
+from hippocampai.utils.redaction import redact_secrets, redact_value
 
 logger = logging.getLogger(__name__)
 
@@ -108,9 +109,10 @@ class AuditLogger:
         Returns:
             Created audit event
         """
+        safe_description = redact_secrets(str(description))
         event = AuditEvent(
             action=action,
-            description=description,
+            description=safe_description,
             user_id=user_id,
             user_email=user_email,
             api_key_id=api_key_id,
@@ -122,11 +124,11 @@ class AuditLogger:
             endpoint=endpoint,
             method=method,
             severity=severity,
-            old_value=old_value,
-            new_value=new_value,
-            metadata=metadata or {},
+            old_value=redact_value(old_value),
+            new_value=redact_value(new_value),
+            metadata=redact_value(metadata) if metadata else {},
             success=success,
-            error_message=error_message,
+            error_message=redact_secrets(error_message) if error_message else error_message,
         )
 
         # Store event
@@ -143,7 +145,7 @@ class AuditLogger:
 
         logger.log(
             log_level,
-            f"AUDIT: {action.value} - {description} "
+            f"AUDIT: {action.value} - {safe_description} "
             f"[user={user_id}, resource={resource_type}:{resource_id}]",
         )
 

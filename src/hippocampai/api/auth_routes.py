@@ -6,9 +6,10 @@ from datetime import datetime, timezone
 from typing import Optional
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from hippocampai.auth.rate_limiter import LoginAttemptLimiter, get_login_limiter
 from hippocampai.vector.qdrant_store import QdrantStore
 
 logger = logging.getLogger(__name__)
@@ -197,13 +198,17 @@ async def signup(request: SignupRequest) -> SignupResponse:
 
         config = get_config()
         store = QdrantStore(
-            url=config.qdrant_url, api_key=config.qdrant_api_key,
-            collection_facts=config.collection_facts, collection_prefs=config.collection_prefs,
+            url=config.qdrant_url,
+            api_key=config.qdrant_api_key,
+            collection_facts=config.collection_facts,
+            collection_prefs=config.collection_prefs,
             dimension=config.embed_dimension,
         )
         embedder = get_embedder(
-            model_name=config.embed_model, batch_size=config.embed_batch_size,
-            quantized=config.embed_quantized, dimension=config.embed_dimension,
+            model_name=config.embed_model,
+            batch_size=config.embed_batch_size,
+            quantized=config.embed_quantized,
+            dimension=config.embed_dimension,
         )
 
         # Create welcome message
@@ -261,7 +266,10 @@ async def signup(request: SignupRequest) -> SignupResponse:
 
 
 @router.post("/validate", response_model=ValidateSessionResponse)
-async def validate_session(request: ValidateSessionRequest) -> ValidateSessionResponse:
+async def validate_session(
+    request: ValidateSessionRequest,
+    http_request: Request = None,  # type: ignore[assignment]
+) -> ValidateSessionResponse:
     """
     Validate a session using unique ID.
 
@@ -273,10 +281,26 @@ async def validate_session(request: ValidateSessionRequest) -> ValidateSessionRe
     if not unique_id:
         raise HTTPException(status_code=400, detail="unique_id is required")
 
+    limiter: Optional[LoginAttemptLimiter] = None
+    attempt_key: Optional[str] = None
+    if http_request is not None:
+        limiter = get_login_limiter(http_request)
+        ip_address = http_request.client.host if http_request.client else None
+        attempt_key = LoginAttemptLimiter.make_key(ip_address=ip_address, identifier=unique_id)
+        blocked, retry_after = await limiter.check(attempt_key)
+        if blocked:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many failed session validation attempts. Try again later.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
     # Get the actual user_id from Qdrant
     actual_user_id = _get_user_id_from_session(unique_id)
 
     if not actual_user_id:
+        if limiter is not None and attempt_key is not None:
+            await limiter.record_failure(attempt_key)
         logger.warning(f"Invalid session attempt: {unique_id}")
         return ValidateSessionResponse(
             valid=False,
@@ -289,12 +313,16 @@ async def validate_session(request: ValidateSessionRequest) -> ValidateSessionRe
     if api_key_required and request.api_key:
         valid_keys = os.getenv("VALID_API_KEYS", "").split(",")
         if request.api_key not in valid_keys:
+            if limiter is not None and attempt_key is not None:
+                await limiter.record_failure(attempt_key)
             return ValidateSessionResponse(
                 valid=False,
                 user_id=actual_user_id,
                 message="Invalid API key.",
             )
 
+    if limiter is not None and attempt_key is not None:
+        await limiter.reset(attempt_key)
     logger.info(f"Session validated: {unique_id} -> user_id: {actual_user_id}")
     return ValidateSessionResponse(
         valid=True,

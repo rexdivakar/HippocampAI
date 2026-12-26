@@ -62,6 +62,17 @@ class Config(BaseSettings):
         default=1, gt=0, le=100, validation_alias="JOBS_MAX_CONCURRENCY"
     )
 
+    # Security: request body limits and login/session-validation throttling.
+    max_request_body_bytes: int = Field(
+        default=10 * 1024 * 1024, gt=0, validation_alias="MAX_REQUEST_BODY_BYTES"
+    )
+    auth_login_max_attempts: int = Field(
+        default=5, gt=0, validation_alias="AUTH_LOGIN_MAX_ATTEMPTS"
+    )
+    auth_login_window_seconds: int = Field(
+        default=300, gt=0, validation_alias="AUTH_LOGIN_WINDOW_SECONDS"
+    )
+
     # PostgreSQL (used when DB_TYPE=postgres)
     postgres_host: str = Field(default="localhost", validation_alias="POSTGRES_HOST")
     postgres_port: int = Field(default=5432, validation_alias="POSTGRES_PORT")
