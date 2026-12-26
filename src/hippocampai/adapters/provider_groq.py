@@ -4,6 +4,7 @@ import logging
 from typing import Any, Optional, cast
 
 from hippocampai.adapters.llm_base import BaseLLM
+from hippocampai.adapters.resilience import CircuitOpenError, ensure_circuit_breaker
 from hippocampai.telemetry import UpstreamMetadata, llm_attempt, llm_invocation
 from hippocampai.utils.retry import get_llm_retry_decorator
 
@@ -33,6 +34,7 @@ class GroqLLM(BaseLLM):
 
         self.client = OpenAI(api_key=api_key, base_url=base_url, timeout=30.0)
         self.model = model
+        self.circuit_breaker = ensure_circuit_breaker(self, "groq", model)
         logger.info(f"Initialized Groq LLM: {model}")
 
     def generate(
@@ -59,7 +61,15 @@ class GroqLLM(BaseLLM):
         attempt under one logical invocation; raises on total failure, as
         before."""
         with llm_invocation(provider="groq", requested_model=self.model, operation="chat"):
-            result: str = self._chat_with_retry(messages, max_tokens, temperature)
+            breaker = ensure_circuit_breaker(self, "groq", self.model)
+            breaker.before_call()
+            try:
+                result: str = self._chat_with_retry(messages, max_tokens, temperature)
+            except Exception as exc:
+                if not isinstance(exc, CircuitOpenError):
+                    breaker.record_failure()
+                raise
+            breaker.record_success()
             return result
 
     @get_llm_retry_decorator(max_attempts=3, min_wait=2, max_wait=20)

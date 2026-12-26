@@ -53,9 +53,10 @@ app.add_middleware(
 # Authentication middleware uses the same AuthMiddleware as async_app.py so
 # both server entrypoints go through the same auth path.
 try:
-    from hippocampai.api.middleware import AuthMiddleware
+    from hippocampai.api.middleware import AuthMiddleware, RequestCorrelationMiddleware
 
     app.add_middleware(AuthMiddleware)
+    app.add_middleware(RequestCorrelationMiddleware)
     logger.info("AuthMiddleware registered")
 except ImportError as e:
     logger.warning(f"Could not load AuthMiddleware: {e}")
@@ -486,9 +487,7 @@ def delete_memory(
     response_model=Memory,
     dependencies=[Depends(_require_owned_read)],
 )
-def get_memory_by_id(
-    memory_id: str, client: MemoryClient = Depends(get_memory_client)
-) -> Memory:
+def get_memory_by_id(memory_id: str, client: MemoryClient = Depends(get_memory_client)) -> Memory:
     """Get a single memory by its ID."""
     try:
         memory = client.get_memory(memory_id)

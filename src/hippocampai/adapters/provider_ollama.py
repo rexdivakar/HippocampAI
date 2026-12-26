@@ -6,6 +6,7 @@ from typing import Optional, cast
 import httpx
 
 from hippocampai.adapters.llm_base import BaseLLM
+from hippocampai.adapters.resilience import CircuitOpenError, ensure_circuit_breaker
 from hippocampai.telemetry import (
     UpstreamMetadata,
     classify_llm_error,
@@ -27,6 +28,7 @@ class OllamaLLM(BaseLLM):
     ):
         self.model = model
         self.base_url = base_url.rstrip("/")
+        self.circuit_breaker = ensure_circuit_breaker(self, "ollama", model)
         logger.info(f"Initialized Ollama: {model} at {base_url}")
 
     def generate(
@@ -45,10 +47,15 @@ class OllamaLLM(BaseLLM):
         with llm_invocation(
             provider="ollama", requested_model=self.model, operation="generate"
         ) as invocation_id:
+            breaker = ensure_circuit_breaker(self, "ollama", self.model)
             try:
+                breaker.before_call()
                 result: str = self._generate_with_retry(prompt, system, max_tokens, temperature)
+                breaker.record_success()
                 return result
             except Exception as e:
+                if not isinstance(e, CircuitOpenError):
+                    breaker.record_failure()
                 logger.error(f"Ollama generate failed: {e}")
                 error_type, _ = classify_llm_error(e)
                 get_telemetry().end_llm_invocation(
@@ -98,10 +105,15 @@ class OllamaLLM(BaseLLM):
         with llm_invocation(
             provider="ollama", requested_model=self.model, operation="chat"
         ) as invocation_id:
+            breaker = ensure_circuit_breaker(self, "ollama", self.model)
             try:
+                breaker.before_call()
                 result: str = self._chat_with_retry(messages, max_tokens, temperature)
+                breaker.record_success()
                 return result
             except Exception as e:
+                if not isinstance(e, CircuitOpenError):
+                    breaker.record_failure()
                 logger.error(f"Ollama chat failed: {e}")
                 error_type, _ = classify_llm_error(e)
                 get_telemetry().end_llm_invocation(

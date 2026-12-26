@@ -2,7 +2,9 @@
 
 import json
 import os
+import re
 import time
+import uuid
 from collections.abc import Iterator
 from typing import Any, Callable, Optional, cast
 from uuid import UUID
@@ -13,6 +15,140 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from hippocampai.auth.auth_service import AuthService
 from hippocampai.auth.rate_limiter import RateLimiter
+
+try:
+    from hippocampai.utils.structured_logging import request_id_var as _log_request_id_var
+except Exception:  # pragma: no cover - optional structured logging dependency
+    _log_request_id_var = None
+
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_REQUEST_ID_HEADER = b"x-request-id"
+
+
+class RequestCorrelationMiddleware:
+    """Propagate or generate X-Request-ID and bind it to logs/request.state."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    @staticmethod
+    def _resolve_request_id(scope: dict[str, Any]) -> tuple[str, bool]:
+        for raw_name, raw_value in scope.get("headers") or []:
+            if raw_name.lower() == _REQUEST_ID_HEADER:
+                try:
+                    candidate = raw_value.decode("latin-1").strip()
+                except UnicodeError:
+                    candidate = ""
+                if _REQUEST_ID_RE.match(candidate):
+                    return candidate, True
+                break
+        return str(uuid.uuid4()), False
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request_id, _ = self._resolve_request_id(scope)
+        state = scope.get("state")
+        if not isinstance(state, dict):
+            state = {}
+            scope["state"] = state
+        state["request_id"] = request_id
+
+        token = None
+        if _log_request_id_var is not None:
+            token = _log_request_id_var.set(request_id)
+
+        async def send_with_request_id(message: dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                headers = [
+                    (name, value)
+                    for name, value in (message.get("headers") or [])
+                    if name.lower() != _REQUEST_ID_HEADER
+                ]
+                headers.append((_REQUEST_ID_HEADER, request_id.encode("latin-1")))
+                message["headers"] = headers
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_request_id)
+        finally:
+            if _log_request_id_var is not None and token is not None:
+                _log_request_id_var.reset(token)
+
+
+class BodySizeLimitMiddleware:
+    """Reject HTTP request bodies larger than configured byte limit (413).
+
+    Pure ASGI middleware: checks declared Content-Length early and also buffers
+    streamed/chunked request bodies up to the limit before replaying them to the
+    application, so a missing or spoofed Content-Length cannot bypass the cap.
+    """
+
+    def __init__(self, app: Any, max_body_bytes: int = 10 * 1024 * 1024) -> None:
+        if int(max_body_bytes) <= 0:
+            raise ValueError("max_body_bytes must be > 0")
+        self.app = app
+        self.max_body_bytes = int(max_body_bytes)
+
+    async def _reject(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        response = JSONResponse(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            content={
+                "detail": "Request body too large",
+                "error": "Payload Too Large",
+                "max_bytes": self.max_body_bytes,
+            },
+        )
+        await response(scope, receive, send)
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        raw_headers = scope.get("headers") or []
+        for raw_name, raw_value in raw_headers:
+            if raw_name.lower() == b"content-length":
+                try:
+                    declared = int(raw_value.decode("latin-1"))
+                except (ValueError, UnicodeError):
+                    break
+                if declared > self.max_body_bytes:
+                    await self._reject(scope, receive, send)
+                    return
+                break
+
+        body = bytearray()
+        while True:
+            message = await receive()
+            message_type = message.get("type")
+            if message_type == "http.request":
+                chunk = message.get("body", b"") or b""
+                if chunk:
+                    body.extend(chunk)
+                    if len(body) > self.max_body_bytes:
+                        await self._reject(scope, receive, send)
+                        return
+                if not message.get("more_body", False):
+                    break
+            elif message_type == "http.disconnect":
+                break
+            else:
+                break
+
+        body_bytes = bytes(body)
+        delivered = False
+
+        async def replay_receive() -> dict[str, Any]:
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {"type": "http.request", "body": body_bytes, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
 
 
 class BodySizeLimitMiddleware:
