@@ -2,6 +2,26 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-26 — Phase 22 final actionable gap closure
+
+### Added
+- Unified fallback telemetry: primary/fallback attempts are stitched into one
+  logical invocation with shared token/cost/latency totals, fallback reasons,
+  selected provider metadata and all-provider failure finalization.
+- Legacy `hippocampai.api.app` compatibility lifespan initializing deployment
+  validation, cache, SQLite/PostgreSQL metadata auth, rate/login limiters,
+  audit logger and Socket.IO auth through shared runtime helpers.
+- API key expiry bounds and rotation with optional renewed expiry; tests cover
+  expired-key rejection and renewal.
+- Explicit Alembic deprecation documentation pointing to
+  `hippocampai-metadata`; removed the unused `ollama` SDK extra/dependency.
+
+### Fixed
+- Legacy compatibility entrypoint no longer starts with missing app-state auth
+  metadata; docs now direct runtime usage to `async_app`.
+- Dependency lockfile no longer installs the unused Ollama SDK (`provider_ollama`
+  uses the built-in HTTP adapter).
+
 ## 2026-12-26 — Phase 21 pending gap closure
 
 ### Added

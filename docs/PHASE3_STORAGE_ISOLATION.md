@@ -114,10 +114,10 @@ extensions. No ontology or memory-identity semantics were changed.
   `CREATE TABLE IF NOT EXISTS` (fresh DBs). There is no Alembic/SQLAlchemy
   migration version table for altering an existing SQLite metadata DB; the old
   branch's SQLAlchemy/Alembic files were not ported.
-- **Legacy sync entrypoint** `hippocampai.api.app` was left untouched (no
-  lifespan SQLite/cache/job initialization); compose/Dockerfile now target
-  `async_app`, but `docs/USER_GUIDE.md` and some scripts still reference the
-  old entrypoint.
+- **Legacy sync entrypoint** `hippocampai.api.app` now has a Phase 22
+  compatibility lifespan bridging cache/auth/metadata initialization; canonical
+  runtime remains `async_app`, and compose/Dockerfile target `async_app`.
+  Background job processing remains owned by `async_app`.
 - **Audit write coverage is partial**: memory CRUD/batch and admin login/logout
   emit audit events; not every admin user/API-key mutation or read path emits
   one yet. Retention policy objects remain in-memory; retention cleanup/report

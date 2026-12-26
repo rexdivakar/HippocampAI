@@ -3,7 +3,7 @@
 from typing import Any, List, Optional, cast
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from hippocampai.api.middleware import require_admin
 from hippocampai.auth.auth_service import AuthService
@@ -507,6 +507,9 @@ async def delete_api_key(
 )
 async def rotate_api_key(
     key_id: UUID,
+    expires_in_days: Optional[int] = Query(
+        default=None, ge=1, le=3650, description="Optional renewed lifetime in days"
+    ),
     auth_service: AuthService = Depends(get_auth_service),
 ) -> APIKeyResponse:
     """Rotate an API key - generates new secret while preserving metadata (admin only).
@@ -524,7 +527,7 @@ async def rotate_api_key(
     Raises:
         HTTPException: If key not found
     """
-    key_response = await auth_service.rotate_api_key(key_id)
+    key_response = await auth_service.rotate_api_key(key_id, expires_in_days=expires_in_days)
     if not key_response:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

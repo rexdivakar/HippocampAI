@@ -94,7 +94,7 @@ class APIKeyCreate(BaseModel):
     name: Optional[str] = None
     scopes: list[str] = Field(default_factory=lambda: ["memories:read", "memories:write"])
     rate_limit_tier: str = "free"
-    expires_in_days: Optional[int] = None  # None = no expiration
+    expires_in_days: Optional[int] = Field(default=None, ge=1, le=3650)  # None = no expiration
 
 
 class APIKeyResponse(BaseModel):

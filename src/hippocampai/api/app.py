@@ -1,9 +1,10 @@
 """FastAPI application."""
 
 import logging
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 
 import socketio
 import uvicorn
@@ -14,6 +15,12 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from hippocampai.api.deps import get_memory_client
+from hippocampai.api.runtime import (
+    close_runtime_state,
+    configure_websocket_runtime,
+    initialize_audit_runtime,
+    initialize_auth_runtime,
+)
 from hippocampai.api.tenant_scope import (
     owned_memory_ids,
     require_batch_create_users,
@@ -32,10 +39,66 @@ load_dotenv(dotenv_path=env_path)
 
 logger = logging.getLogger(__name__)
 
+
+@asynccontextmanager
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    """Initialize deployment metadata/auth state for the legacy compatibility API.
+
+    The canonical runtime is ``hippocampai.api.async_app``; this bridge keeps the
+    legacy ``api.app`` entrypoint fail-closed and backed by the same SQLite/
+    metadata auth bootstrap instead of silently authenticating against missing
+    app state. Memory access remains lazy through ``get_memory_client`` and
+    background/job processing is intentionally owned by the async app.
+    """
+    config = get_config()
+    from hippocampai.deployment import validate_deployment_profile
+
+    profile_report = validate_deployment_profile(config, api_server=True)
+    if not profile_report.valid:
+        raise RuntimeError(
+            "Invalid deployment profile configuration: " + "; ".join(profile_report.errors)
+        )
+    for warning in profile_report.warnings:
+        logger.warning("Deployment profile warning: %s", warning)
+    application.state.deployment_profile = profile_report.resolved
+
+    from hippocampai.storage.local_store import create_memory_kv_store
+
+    cache_store = await create_memory_kv_store(
+        redis_url=config.redis_url,
+        cache_ttl=config.redis_cache_ttl,
+        max_connections=config.redis_max_connections,
+        min_idle=config.redis_min_idle,
+        backend=config.cache_backend,
+        max_entries=config.local_cache_max_entries,
+        max_bytes=config.local_cache_max_bytes,
+    )
+    application.state.cache_store = cache_store
+    application.state.cache_backend = cache_store.backend_name
+    raw_redis_client = cache_store.raw_client
+
+    try:
+        await initialize_auth_runtime(application, config, raw_redis_client=raw_redis_client)
+        await initialize_audit_runtime(application)
+        configure_websocket_runtime(application)
+        application.state.prometheus_enabled = False
+        logger.info(
+            "Legacy API bootstrap ready (profile=%s, db_type=%s, cache=%s)",
+            profile_report.resolved,
+            config.db_type,
+            cache_store.backend_name,
+        )
+        yield
+    finally:
+        await cache_store.close()
+        await close_runtime_state(application)
+
+
 app = FastAPI(
     title="HippocampAI API",
     description="Autonomous memory engine with hybrid retrieval",
     version="0.6.1",
+    lifespan=lifespan,
 )
 
 # Mount Socket.IO app

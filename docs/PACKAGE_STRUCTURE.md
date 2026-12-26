@@ -229,7 +229,7 @@ apscheduler>=3.10
 duckdb>=1.0
 alembic>=1.13
 sqlalchemy[asyncio]>=2.0
-anthropic/openai/groq/ollama providers
+anthropic/openai/groq providers (Ollama uses the built-in HTTP adapter)
 ```
 
 ### Lightweight optional extras

@@ -63,7 +63,7 @@ owns them. Do not rely on transitive resolution for top-level core imports.
 | `psycopg2` in `consolidation/db.py` | Lazy import for PostgreSQL consolidation mode; error message suggests `psycopg2-binary`. | Add a PostgreSQL extra (e.g. `psycopg2-binary`) or document the manual dependency. |
 | `rq` in `saas/tasks.py` | Lazy import when backend `"rq"` selected; falls back to inline with warning. | Add `rq` to the SaaS/worker extra or document it. |
 | Integration frameworks: `langchain_core`, `langchain_classic`, `llama_index`, `crewai`, `autogen`/`autogen_agentchat`, `pydantic_ai` | Lazy imports inside `hippocampai/integrations/*`; no extras are declared. | Add per-framework extras or document install commands; test import contracts independently. |
-| `ollama` | Declared in `ollama`/`saas`/`all` extras, but `src/` imports `ollama` nowhere (provider uses `httpx`). | Verify whether the SDK is intentionally offered for ecosystem compatibility before removing. |
+| `ollama` | Removed from `ollama`/`saas`/`all` extras and `uv.lock` in Phase 22; `src/` never imported the SDK because `provider_ollama.py` uses `httpx` directly. | No action; install Ollama server and point `LLM_BASE_URL` at it. |
 | `flask`, `flask-cors`, `flower`, `alembic`, `sqlalchemy`, `email-validator` | Not imported directly in `src/`. `email-validator` is required by Pydantic `EmailStr` in `auth/models.py`; `duckdb` is lazily exported by `storage/__init__` (do not let core import trigger it). `flask`/`flower`/`alembic`/`sqlalchemy` may be deployment or legacy extras. | Keep `email-validator` with auth/SaaS; review legacy extras with consumer/docs evidence before removal. |
 
 ## Extras consistency findings

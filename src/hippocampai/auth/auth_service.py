@@ -2,7 +2,7 @@
 
 import json
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, cast
 from uuid import UUID, uuid4
 
@@ -266,7 +266,7 @@ class AuthService:
 
         expires_at = None
         if key_data.expires_in_days:
-            expires_at = datetime.utcnow() + timedelta(days=key_data.expires_in_days)
+            expires_at = datetime.now(timezone.utc) + timedelta(days=key_data.expires_in_days)
 
         async with self.db_pool.acquire() as conn:
             row = await conn.fetchrow(
@@ -390,18 +390,25 @@ class AuthService:
             result = await conn.execute("DELETE FROM api_keys WHERE id = $1", key_id)
             return cast(bool, result.endswith("1"))
 
-    async def rotate_api_key(self, key_id: UUID) -> Optional[APIKeyResponse]:
+    async def rotate_api_key(
+        self, key_id: UUID, *, expires_in_days: Optional[int] = None
+    ) -> Optional[APIKeyResponse]:
         """Rotate an API key - generates new secret while preserving metadata.
 
-        This revokes the old key and creates a new one with the same settings.
-        The old key becomes immediately invalid.
+        This immediately invalidates the old key and creates a new secret with
+        the same settings. If ``expires_in_days`` is supplied, the rotated key's
+        expiry is refreshed from now; otherwise the existing expiry is preserved.
 
         Args:
             key_id: API key ID to rotate
+            expires_in_days: Optional renewed lifetime in days (1-3650)
 
         Returns:
             New API key response with secret (shown only once), None if key not found
         """
+        if expires_in_days is not None and not (1 <= expires_in_days <= 3650):
+            raise ValueError("expires_in_days must be between 1 and 3650")
+
         async with self.db_pool.acquire() as conn:
             # Get existing key details
             row = await conn.fetchrow("SELECT * FROM api_keys WHERE id = $1", key_id)
@@ -414,18 +421,34 @@ class AuthService:
 
             # Update the key in a transaction
             async with conn.transaction():
-                # Update with new hash and prefix, reset last_used
-                updated_row = await conn.fetchrow(
-                    """
-                    UPDATE api_keys
-                    SET key_hash = $1, key_prefix = $2, last_used_at = NULL, created_at = NOW()
-                    WHERE id = $3
-                    RETURNING *
-                    """,
-                    key_hash,
-                    key_prefix,
-                    key_id,
-                )
+                if expires_in_days is not None:
+                    expires_at = datetime.now(timezone.utc) + timedelta(days=expires_in_days)
+                    updated_row = await conn.fetchrow(
+                        """
+                        UPDATE api_keys
+                        SET key_hash = $1, key_prefix = $2, last_used_at = NULL,
+                            created_at = NOW(), expires_at = $3
+                        WHERE id = $4
+                        RETURNING *
+                        """,
+                        key_hash,
+                        key_prefix,
+                        expires_at,
+                        key_id,
+                    )
+                else:
+                    # Update with new hash and prefix, reset last_used
+                    updated_row = await conn.fetchrow(
+                        """
+                        UPDATE api_keys
+                        SET key_hash = $1, key_prefix = $2, last_used_at = NULL, created_at = NOW()
+                        WHERE id = $3
+                        RETURNING *
+                        """,
+                        key_hash,
+                        key_prefix,
+                        key_id,
+                    )
 
                 if not updated_row:
                     return None
