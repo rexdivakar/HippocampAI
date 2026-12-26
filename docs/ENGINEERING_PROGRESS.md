@@ -5,7 +5,7 @@ Update it after each completed phase, PR, or blocker. Never mark work verified
 without running the referenced tests/checks.
 
 - **Baseline:** `main` at `7fc1c71` (Phase 1–10 PRs #64–#76 merged).
-- **Current phase:** Phase 11 — lease-fenced background worker wiring and dead-letter admin routes (PR pending).
+- **Current phase:** Phase 11 — lease-fenced background worker wiring and dead-letter admin routes (PR [#77](https://github.com/rexdivakar/HippocampAI/pull/77) open).
 - **Last updated:** 2026-12-26
 
 ## Phase status
@@ -23,7 +23,7 @@ without running the referenced tests/checks.
 | 8 | Durable mutation coordination, tombstones, idempotency, optimistic versions and reconciliation | COMPLETE | PR [#74](https://github.com/rexdivakar/HippocampAI/pull/74) stacked/merged (`80cc39d`): durable SQLite mutation outbox/tombstones/versions, migration 0002, idempotency/If-Match/ETag, reconciliation, tombstone filters/resurrection guards, admin consistency routes; new tests 10, E2E 29 checks, targeted 130, full suite 987 passed. |
 | 9 | Durable lifecycle state (feedback, TMS beliefs/links/revisions, retention policies) | COMPLETE | PR [#75](https://github.com/rexdivakar/HippocampAI/pull/75) merged (`3b088a4`): LifecycleStateStore + migration 0003, persistent feedback/TMS beliefs+links/revisions/retention policies, restart recovery; new tests 5, E2E 8 checks, targeted 43, full suite 992 passed. |
 | 10 | Bounded local TTL/LRU cache and durable job leases/fencing/dead-letter | COMPLETE | PR [#76](https://github.com/rexdivakar/HippocampAI/pull/76) merged (`7fc1c71`): LocalRedisKVStore LRU + entry/byte limits + TTL/set accounting + config/factory wiring; SQLiteJobQueue lease columns/migration, claim lease/fencing token, heartbeat, fenced complete/fail, expired lease recovery, dead-letter move/list/requeue; new tests 7, local script 10 checks, full local suite 999 passed / 20 skipped / 58 deselected. |
-| 11 | Lease-fenced background worker + dead-letter admin endpoints | PR PENDING | Worker identity/lease/heartbeat/config wiring; fencing-token complete/fail; lease-loss cancellation; graceful-stop lease release; max concurrency backpressure; dead-letter admin REST list/move/requeue; 8 new tests, 8 local checks, full local suite 1007 passed / 20 skipped / 58 deselected. |
+| 11 | Lease-fenced background worker + dead-letter admin endpoints | PR OPEN | PR [#77](https://github.com/rexdivakar/HippocampAI/pull/77): Worker identity/lease/heartbeat/config wiring; fencing-token complete/fail; lease-loss cancellation; graceful-stop lease release; max concurrency backpressure; dead-letter admin REST list/move/requeue; 8 new tests, 8 local checks, full local suite 1007 passed / 20 skipped / 58 deselected. |
 | 12 | Providers, MCP, SDK/REST completion | PENDING | |
 | 13 | Performance, frontend, operational diagnostics | PENDING | |
 | 14 | Comprehensive tests/benchmarks, docs, release readiness | PENDING | |
