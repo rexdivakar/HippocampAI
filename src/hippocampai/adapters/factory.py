@@ -1,5 +1,6 @@
 """Single model-provider selection policy for SDK, API and classifiers."""
 
+import ipaddress
 import os
 from typing import Optional
 from urllib.parse import urlsplit
@@ -10,6 +11,89 @@ from hippocampai.adapters.provider_groq import GroqLLM
 from hippocampai.adapters.provider_ollama import OllamaLLM
 from hippocampai.adapters.provider_openai import OpenAILLM
 from hippocampai.config import Config
+
+# Explicit OpenAI-compatible providers/presets. All still require explicit
+# operator opt-in via ALLOW_CLOUD=true; private endpoints are supported when
+# configured by the operator.
+_COMPATIBLE_PROVIDERS = frozenset(
+    {
+        "openai-compatible",
+        "vllm",
+        "sglang",
+        "openrouter",
+        "deepseek",
+        "qwen",
+        "lmstudio",
+        "litellm",
+    }
+)
+_COMPATIBLE_DEFAULT_BASE_URLS = {
+    "openrouter": "https://openrouter.ai/api/v1",
+    "deepseek": "https://api.deepseek.com/v1",
+}
+
+
+def _env_name(provider: str, suffix: str) -> str:
+    return f"{provider.upper().replace('-', '_')}_{suffix}"
+
+
+def _is_loopback_host(hostname: str) -> bool:
+    if hostname.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
+def _validate_compatible_url(url: Optional[str]) -> str:
+    parsed = urlsplit(url or "")
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("OPENAI_COMPATIBLE_BASE_URL must be an explicit HTTP(S) API URL")
+    return url  # type: ignore[return-value]
+
+
+def _resolve_compatible_base_url(provider: str, config: Config) -> str:
+    env_base = os.getenv(_env_name(provider, "BASE_URL"))
+    url = config.openai_compatible_base_url or env_base
+    if not url and provider in _COMPATIBLE_DEFAULT_BASE_URLS:
+        url = _COMPATIBLE_DEFAULT_BASE_URLS[provider]
+    if not url:
+        raise ValueError(
+            f"Provider {provider!r} requires an explicit endpoint: set "
+            "OPENAI_COMPATIBLE_BASE_URL or "
+            f"{_env_name(provider, 'BASE_URL')}"
+        )
+    return _validate_compatible_url(url)
+
+
+def _resolve_compatible_api_key(provider: str, url: str) -> str:
+    api_key = os.getenv("OPENAI_COMPATIBLE_API_KEY") or os.getenv(_env_name(provider, "API_KEY"))
+    if api_key:
+        return api_key
+    # Local inference servers (vLLM/SGLang/LM Studio) commonly run without an
+    # API key; permit loopback-only endpoints while requiring a key for remote
+    # hosts and named cloud presets.
+    hostname = urlsplit(url).hostname or ""
+    if provider in {
+        "openai-compatible",
+        "vllm",
+        "sglang",
+        "lmstudio",
+        "litellm",
+    } and _is_loopback_host(hostname):
+        return "local-no-key"
+    raise ValueError(
+        "OPENAI_COMPATIBLE_API_KEY must be set for the selected endpoint "
+        f"(or {_env_name(provider, 'API_KEY')})"
+    )
 
 
 def create_llm(config: Config) -> Optional[BaseLLM]:
@@ -22,23 +106,11 @@ def create_llm(config: Config) -> Optional[BaseLLM]:
     if not config.allow_cloud:
         return None
 
-    if provider == "openai-compatible":
+    if provider in _COMPATIBLE_PROVIDERS:
         # Arbitrary operator-configured endpoints are opt-in, including private
         # endpoints; do not reuse another provider's key or accept request URLs.
-        url = config.openai_compatible_base_url
-        parsed = urlsplit(url or "")
-        if (
-            parsed.scheme not in ("http", "https")
-            or not parsed.hostname
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError("OPENAI_COMPATIBLE_BASE_URL must be an explicit HTTP(S) API URL")
-        api_key = os.getenv("OPENAI_COMPATIBLE_API_KEY")
-        if not api_key:
-            raise ValueError("OPENAI_COMPATIBLE_API_KEY must be set for the selected endpoint")
+        url = _resolve_compatible_base_url(provider, config)
+        api_key = _resolve_compatible_api_key(provider, url)
         return OpenAILLM(api_key=api_key, model=config.llm_model, base_url=url)
 
     providers = {"openai": OpenAILLM, "groq": GroqLLM, "anthropic": AnthropicLLM}

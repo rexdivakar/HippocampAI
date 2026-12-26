@@ -7370,6 +7370,11 @@ class MemoryClient:
 
         return result
 
+    def get_bitemporal_fact(self, fact_id: str) -> Optional["BiTemporalFact"]:
+        """Get a single bi-temporal fact version by its storage ID."""
+        store = self._get_bitemporal_store()
+        return store.get_fact_by_id(fact_id)
+
     def get_bitemporal_fact_history(self, fact_id: str) -> list["BiTemporalFact"]:
         """Get all versions of a logical fact.
 

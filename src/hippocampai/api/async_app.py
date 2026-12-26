@@ -337,6 +337,28 @@ try:
 except ImportError as e:
     logger.warning(f"Could not load audit routes: {e}")
 
+# Feature routers: mount the same customer-facing APIs exposed by the legacy
+# app on the async/standalone API surface (tenant scope is enforced globally by
+# AuthMiddleware and by route-level ownership checks where path-only IDs exist).
+for _module_name, _router_name in (
+    ("context_routes", "router"),
+    ("feedback_routes", "router"),
+    ("bitemporal_routes", "router"),
+    ("prospective_routes", "router"),
+    ("procedural_routes", "router"),
+    ("trigger_routes", "router"),
+    ("consolidation_routes", "router"),
+    ("compaction_routes", "router"),
+    ("dashboard_routes", "router"),
+    ("session_routes", "router"),
+    ("migration_routes", "router"),
+):
+    try:
+        _module = __import__(f"hippocampai.api.{_module_name}", fromlist=[_router_name])
+        app.include_router(getattr(_module, _router_name))
+    except ImportError as e:
+        logger.warning("Could not load %s: %s", _module_name, e)
+
 
 # Dependency to get service
 def get_service() -> MemoryManagementService:
@@ -1157,6 +1179,92 @@ async def extract(
 ) -> list[Memory]:
     """Legacy endpoint: Extract from conversation."""
     return await extract_from_conversation(request, service)
+
+
+class LegacyUpdateMemoryRequest(BaseModel):
+    """Legacy PATCH /v1/memories:update request with memory_id in the body."""
+
+    memory_id: str
+    text: Optional[str] = None
+    importance: Optional[float] = Field(default=None, ge=0.0, le=10.0)
+    tags: Optional[list[str]] = None
+    metadata: Optional[dict[str, Any]] = None
+    expires_at: Optional[datetime] = None
+
+
+@app.post(
+    "/v1/memories:get",
+    response_model=list[Memory],
+    dependencies=[Depends(require_read_user)],
+)
+async def legacy_get_memories(
+    request: MemoryQuery, service: MemoryManagementService = Depends(get_service)
+) -> list[Memory]:
+    """Legacy endpoint: get memories with filtering (RemoteBackend/SDK parity)."""
+    return await service.get_memories(
+        user_id=request.user_id,
+        filters=request.filters,
+        limit=request.limit,
+        memory_type=request.memory_type,
+        tags=request.tags,
+        importance_min=request.importance_min,
+        importance_max=request.importance_max,
+        created_after=request.created_after,
+        created_before=request.created_before,
+        updated_after=request.updated_after,
+        updated_before=request.updated_before,
+        search_text=request.search_text,
+    )
+
+
+@app.patch(
+    "/v1/memories:update",
+    response_model=Memory,
+    dependencies=[Depends(_require_owned_write)],
+)
+async def legacy_update_memory(
+    request: LegacyUpdateMemoryRequest,
+    service: MemoryManagementService = Depends(get_service),
+) -> Memory:
+    """Legacy endpoint: update a memory by body memory_id."""
+    memory = await service.update_memory(
+        memory_id=request.memory_id,
+        text=request.text,
+        importance=request.importance,
+        tags=request.tags,
+        metadata=request.metadata,
+        expires_at=request.expires_at,
+    )
+    if not memory:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return memory
+
+
+@app.delete(
+    "/v1/memories:delete",
+    dependencies=[Depends(_require_owned_write)],
+)
+async def legacy_delete_memory(
+    request: MemoryDelete,
+    service: MemoryManagementService = Depends(get_service),
+) -> dict[str, Any]:
+    """Legacy endpoint: delete a memory by body memory_id."""
+    deleted = await service.delete_memory(request.memory_id, request.user_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Memory not found or unauthorized")
+    return {"success": True, "memory_id": request.memory_id}
+
+
+@app.post(
+    "/v1/memories/batch/delete",
+    dependencies=[Depends(_require_owned_write)],
+)
+async def legacy_batch_delete_memories(
+    request: BatchDeleteRequest,
+    service: MemoryManagementService = Depends(get_service),
+) -> dict[str, Any]:
+    """Legacy endpoint: batch delete (POST body) alias for DELETE /v1/memories/batch."""
+    return await batch_delete_memories(request, service)
 
 
 # ============================================================================

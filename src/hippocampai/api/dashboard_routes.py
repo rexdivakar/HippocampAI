@@ -4,10 +4,11 @@ import logging
 from datetime import datetime
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from hippocampai.api.deps import get_memory_client
+from hippocampai.api.tenant_scope import authenticated_owner, require_owner
 from hippocampai.client import MemoryClient
 
 logger = logging.getLogger(__name__)
@@ -187,6 +188,7 @@ def _count_archived(memories: list[Any]) -> int:
 @router.get("/stats")
 async def get_dashboard_stats(
     user_id: str,
+    http_request: Request,
     client: MemoryClient = Depends(get_memory_client),
 ) -> DashboardStats:
     """
@@ -194,11 +196,12 @@ async def get_dashboard_stats(
 
     Returns aggregated metrics about memories, entities, concepts, and system health.
     """
+    actor = authenticated_owner(http_request, write=False)
+    if actor is not None:
+        require_owner(actor, user_id)
     try:
         # Get all memories for the user
-        memories = client.get_memories(
-            user_id=user_id, limit=10000
-        )
+        memories = client.get_memories(user_id=user_id, limit=10000)
         total_memories = len(memories)
 
         # Get entity and concept counts
@@ -255,6 +258,7 @@ async def get_dashboard_stats(
 @router.get("/recent-activity")
 async def get_recent_activity(
     user_id: str,
+    http_request: Request,
     client: MemoryClient = Depends(get_memory_client),
     limit: int = 20,
 ) -> RecentActivity:
@@ -263,6 +267,9 @@ async def get_recent_activity(
 
     Returns a timeline of recent actions: memories created, sleep runs, etc.
     """
+    actor = authenticated_owner(http_request, write=False)
+    if actor is not None:
+        require_owner(actor, user_id)
     try:
         activities: list[ActivityItem] = []
 

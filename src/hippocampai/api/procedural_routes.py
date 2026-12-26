@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from hippocampai.api.deps import get_memory_client
-from hippocampai.api.tenant_scope import authenticated_owner
+from hippocampai.api.tenant_scope import authenticated_owner, require_owner
 from hippocampai.client import MemoryClient
 
 logger = logging.getLogger(__name__)
@@ -46,10 +46,14 @@ class RuleFeedbackRequest(BaseModel):
 
 @router.get("/rules", response_model=list[RuleResponse])
 def list_rules(
+    http_request: Request,
     user_id: str = Query(...),
     client: MemoryClient = Depends(get_memory_client),
 ) -> list[RuleResponse]:
     """List active procedural rules for a user."""
+    actor = authenticated_owner(http_request, write=False)
+    if actor is not None:
+        require_owner(actor, user_id)
     if not client.config.enable_procedural_memory:
         raise HTTPException(status_code=400, detail="Procedural memory is disabled")
 
@@ -70,9 +74,13 @@ def list_rules(
 @router.post("/extract", response_model=list[RuleResponse])
 def extract_rules(
     request: ExtractRequest,
+    http_request: Request,
     client: MemoryClient = Depends(get_memory_client),
 ) -> list[RuleResponse]:
     """Extract procedural rules from interactions."""
+    actor = authenticated_owner(http_request, write=True)
+    if actor is not None:
+        require_owner(actor, request.user_id)
     if not client.config.enable_procedural_memory:
         raise HTTPException(status_code=400, detail="Procedural memory is disabled")
 
@@ -96,9 +104,13 @@ def extract_rules(
 @router.post("/inject", response_model=InjectResponse)
 def inject_rules(
     request: InjectRequest,
+    http_request: Request,
     client: MemoryClient = Depends(get_memory_client),
 ) -> InjectResponse:
     """Inject procedural rules into a prompt."""
+    actor = authenticated_owner(http_request, write=False)
+    if actor is not None:
+        require_owner(actor, request.user_id)
     if not client.config.enable_procedural_memory:
         raise HTTPException(status_code=400, detail="Procedural memory is disabled")
 
@@ -141,10 +153,14 @@ def update_rule_effectiveness(
 
 @router.post("/consolidate")
 def consolidate_rules(
+    http_request: Request,
     user_id: str = Query(...),
     client: MemoryClient = Depends(get_memory_client),
 ) -> dict[str, Any]:
     """Consolidate (merge redundant) rules for a user."""
+    actor = authenticated_owner(http_request, write=True)
+    if actor is not None:
+        require_owner(actor, user_id)
     if not client.config.enable_procedural_memory:
         raise HTTPException(status_code=400, detail="Procedural memory is disabled")
 
