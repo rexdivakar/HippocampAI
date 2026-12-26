@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="360" viewBox="0 0 960 360">
+<title>BM25 index rebuild passes: cached vs legacy per-switch rebuild</title>
+<rect width="960" height="360" rx="14" fill="#111827"/>
+<text x="28" y="38" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="22" font-weight="bold">BM25 index rebuild passes: cached vs legacy per-switch rebuild</text>
+<text x="28" y="61" fill="#9ca3af" font-family="Arial,sans-serif" font-size="12" font-weight="normal">5 repeated query rounds per tenant | 500 memories/tenant | 2026-12-26 16:22 UTC | commit a3761be668f5</text>
+<line x1="28" y1="326" x2="932" y2="326" stroke="#374151"/>
+<text x="28" y="346" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">Synthetic in-memory BM25 microbenchmark; not an end-to-end Qdrant/vector/reranker or production-capacity claim.</text>
+<text x="28" y="80" fill="#9ca3af" font-family="Arial,sans-serif" font-size="12" font-weight="normal">Qdrant collection scroll passes</text>
+<line x1="76" y1="278.0" x2="926" y2="278.0" stroke="#374151" stroke-width="1"/>
+<text x="68" text-anchor="end" y="282.0" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">0</text>
+<line x1="76" y1="230.5" x2="926" y2="230.5" stroke="#374151" stroke-width="1"/>
+<text x="68" text-anchor="end" y="234.5" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">54</text>
+<line x1="76" y1="183.0" x2="926" y2="183.0" stroke="#374151" stroke-width="1"/>
+<text x="68" text-anchor="end" y="187.0" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">108</text>
+<line x1="76" y1="135.5" x2="926" y2="135.5" stroke="#374151" stroke-width="1"/>
+<text x="68" text-anchor="end" y="139.5" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">161</text>
+<line x1="76" y1="88.0" x2="926" y2="88.0" stroke="#374151" stroke-width="1"/>
+<text x="68" text-anchor="end" y="92.0" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">215</text>
+<rect x="155.0" y="235.6" width="58.0" height="42.4" rx="4" fill="#fb923c"/>
+<text x="184.02666666666664" y="228.58928571428572" fill="#fb923c" font-family="Arial,sans-serif" font-size="11" font-weight="bold">48</text>
+<rect x="222.3" y="270.9" width="58.0" height="7.1" rx="4" fill="#2dd4bf"/>
+<text x="251.30666666666667" y="263.9315476190476" fill="#2dd4bf" font-family="Arial,sans-serif" font-size="11" font-weight="bold">8</text>
+<text x="217.66666666666666" y="298" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="12" font-weight="normal">4 tenants</text>
+<text x="217.66666666666666" y="315" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">2,000 docs | -83.3% rebuilds</text>
+<rect x="438.4" y="193.2" width="58.0" height="84.8" rx="4" fill="#fb923c"/>
+<text x="467.36" y="186.17857142857144" fill="#fb923c" font-family="Arial,sans-serif" font-size="11" font-weight="bold">96</text>
+<rect x="505.6" y="263.9" width="58.0" height="14.1" rx="4" fill="#2dd4bf"/>
+<text x="534.64" y="256.86309523809524" fill="#2dd4bf" font-family="Arial,sans-serif" font-size="11" font-weight="bold">16</text>
+<text x="501.0" y="298" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="12" font-weight="normal">8 tenants</text>
+<text x="501.0" y="315" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">4,000 docs | -83.3% rebuilds</text>
+<rect x="721.7" y="108.4" width="58.0" height="169.6" rx="4" fill="#fb923c"/>
+<text x="750.6933333333333" y="101.35714285714286" fill="#fb923c" font-family="Arial,sans-serif" font-size="11" font-weight="bold">192</text>
+<rect x="789.0" y="249.7" width="58.0" height="28.3" rx="4" fill="#2dd4bf"/>
+<text x="817.9733333333332" y="242.72619047619048" fill="#2dd4bf" font-family="Arial,sans-serif" font-size="11" font-weight="bold">32</text>
+<text x="784.3333333333333" y="298" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="12" font-weight="normal">16 tenants</text>
+<text x="784.3333333333333" y="315" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">8,000 docs | -83.3% rebuilds</text>
+<rect x="600" y="40" width="14" height="14" rx="3" fill="#fb923c"/>
+<text x="620" y="51" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">Legacy: rebuild every tenant switch</text>
+<rect x="600" y="60" width="14" height="14" rx="3" fill="#2dd4bf"/>
+<text x="620" y="71" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">Phase 20: bounded per-tenant cache</text>
+</svg>

@@ -1,0 +1,144 @@
+{
+  "cache_by_tenants": [
+    {
+      "cached_query_ms": {
+        "mean": 1.9238457499938022,
+        "p50": 1.9047704999763937,
+        "p95": 2.054183999973702
+      },
+      "cached_tenant_cache_size": 4,
+      "documents": 2000,
+      "first_build_ms": {
+        "mean": 4.948342000005823,
+        "p95": 5.7615640000108215
+      },
+      "legacy_scroll_passes": 48,
+      "memories_per_tenant": 500,
+      "queries": 20,
+      "queries_per_second": 519.7921922811231,
+      "rebuild_reduction_pct": 83.3,
+      "scroll_passes": 8,
+      "tenants": 4
+    },
+    {
+      "cached_query_ms": {
+        "mean": 2.0673283749999882,
+        "p50": 2.055351999985078,
+        "p95": 2.1354459999542996
+      },
+      "cached_tenant_cache_size": 8,
+      "documents": 4000,
+      "first_build_ms": {
+        "mean": 5.058073374996752,
+        "p95": 5.247432000032859
+      },
+      "legacy_scroll_passes": 96,
+      "memories_per_tenant": 500,
+      "queries": 40,
+      "queries_per_second": 483.7160908218104,
+      "rebuild_reduction_pct": 83.3,
+      "scroll_passes": 16,
+      "tenants": 8
+    },
+    {
+      "cached_query_ms": {
+        "mean": 2.4836227124978905,
+        "p50": 2.341432500003293,
+        "p95": 3.6250250000193773
+      },
+      "cached_tenant_cache_size": 16,
+      "documents": 8000,
+      "first_build_ms": {
+        "mean": 5.790390875002771,
+        "p95": 6.074329000000489
+      },
+      "legacy_scroll_passes": 192,
+      "memories_per_tenant": 500,
+      "queries": 80,
+      "queries_per_second": 402.63764498845933,
+      "rebuild_reduction_pct": 83.3,
+      "scroll_passes": 32,
+      "tenants": 16
+    }
+  ],
+  "commit": "a3761be668f5c215c884b45d689f4da126024b97",
+  "disclaimer": "Synthetic BM25-cache microbenchmark; not an end-to-end Qdrant/vector/reranker result or production-capacity claim.",
+  "environment": "Isolated GitHub Actions, no external LLM",
+  "run_url": "https://github.com/rexdivakar/HippocampAI/actions/runs/51974310269",
+  "scale_by_corpus": [
+    {
+      "cached_query_ms": {
+        "mean": 1.8216633999983856,
+        "p50": 1.8082619999688632,
+        "p95": 1.9403780000288862
+      },
+      "cached_tenant_cache_size": 8,
+      "documents": 2000,
+      "first_build_ms": {
+        "mean": 3.2443766249841133,
+        "p95": 3.4411350000027596
+      },
+      "memories_per_tenant": 250,
+      "queries": 40,
+      "queries_per_second": 548.9488343460632,
+      "scroll_passes": 16,
+      "tenants": 8
+    },
+    {
+      "cached_query_ms": {
+        "mean": 2.30566287499272,
+        "p50": 2.083911999989141,
+        "p95": 3.503542999965248
+      },
+      "cached_tenant_cache_size": 8,
+      "documents": 4000,
+      "first_build_ms": {
+        "mean": 34.70061474998687,
+        "p95": 238.94785799996043
+      },
+      "memories_per_tenant": 500,
+      "queries": 40,
+      "queries_per_second": 433.71475112256275,
+      "scroll_passes": 16,
+      "tenants": 8
+    },
+    {
+      "cached_query_ms": {
+        "mean": 2.608274824996215,
+        "p50": 2.5941214999818385,
+        "p95": 2.7560450000123637
+      },
+      "cached_tenant_cache_size": 8,
+      "documents": 8000,
+      "first_build_ms": {
+        "mean": 8.439192375021776,
+        "p95": 8.63772500002824
+      },
+      "memories_per_tenant": 1000,
+      "queries": 40,
+      "queries_per_second": 383.39518152633747,
+      "scroll_passes": 16,
+      "tenants": 8
+    },
+    {
+      "cached_query_ms": {
+        "mean": 3.6579925749947506,
+        "p50": 3.645212500003936,
+        "p95": 3.854509000007056
+      },
+      "cached_tenant_cache_size": 8,
+      "documents": 16000,
+      "first_build_ms": {
+        "mean": 16.15709612501348,
+        "p95": 17.76696800004629
+      },
+      "memories_per_tenant": 2000,
+      "queries": 40,
+      "queries_per_second": 273.37398299706365,
+      "scroll_passes": 16,
+      "tenants": 8
+    }
+  ],
+  "timestamp": "2026-12-26T16:22:06.323650+00:00",
+  "workload": "synthetic in-memory keyword retrieval with bounded per-tenant BM25 cache"
+}
