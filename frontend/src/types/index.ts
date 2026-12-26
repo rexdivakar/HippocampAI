@@ -488,3 +488,62 @@ export interface EmbeddingMigration {
   migrated_count: number;
   failed_count: number;
 }
+
+// ============================================================================
+// OPERATIONS / DIAGNOSTICS TYPES
+// ============================================================================
+
+export interface BackgroundJob {
+  id: string;
+  job_key?: string | null;
+  job_type: string;
+  payload: Record<string, unknown>;
+  status: string;
+  priority: number;
+  run_at: string;
+  interval_seconds: number;
+  attempts: number;
+  max_retries: number;
+  enabled: boolean;
+  result?: unknown;
+  last_error?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  lease_owner?: string | null;
+  lease_expires_at?: string | null;
+  fencing_token: number;
+}
+
+export interface BackgroundJobsResponse {
+  durable_jobs: boolean;
+  jobs: BackgroundJob[];
+  stats?: {
+    total?: number;
+    by_status?: Record<string, number>;
+    enabled?: number;
+    db_path?: string;
+    [key: string]: unknown;
+  } | null;
+}
+
+export interface BackgroundStatus {
+  running: boolean;
+  active_tasks: number;
+  total_tasks: number;
+  durable_jobs: boolean;
+  jobs?: Record<string, unknown>;
+  config: Record<string, unknown>;
+}
+
+export interface ConsistencyStatus {
+  enabled: boolean;
+  pending_operations?: number;
+  completed_operations?: number;
+  failed_operations?: number;
+  compensated_operations?: number;
+  tombstone_count?: number;
+  tracked_entities?: number;
+  [key: string]: unknown;
+}
