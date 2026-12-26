@@ -53,6 +53,10 @@ class ContradictionResolveRequest(BaseModel):
     strategy: str = "manual"
 
 
+class QuarantineRequest(BaseModel):
+    reason: str = Field(default="policy_violation", min_length=1, max_length=500)
+
+
 class RetentionPolicyCreateRequest(BaseModel):
     name: str = Field(min_length=1)
     retention_days: int = Field(ge=1)
@@ -62,6 +66,8 @@ class RetentionPolicyCreateRequest(BaseModel):
     min_access_count: Optional[int] = Field(default=None, ge=0)
     tags_to_preserve: list[str] = Field(default_factory=list)
     min_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    min_utility_score: Optional[float] = Field(default=None, ge=0.0)
+    min_novelty_score: Optional[float] = Field(default=None, ge=0.0)
     enabled: bool = True
 
 
@@ -72,6 +78,8 @@ class RetentionPolicyUpdateRequest(BaseModel):
     min_access_count: Optional[int] = Field(default=None, ge=0)
     tags_to_preserve: Optional[list[str]] = None
     min_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    min_utility_score: Optional[float] = Field(default=None, ge=0.0)
+    min_novelty_score: Optional[float] = Field(default=None, ge=0.0)
     enabled: Optional[bool] = None
 
 
@@ -90,6 +98,57 @@ async def _require_policy_access(request: Request, policy: Any, *, write: bool) 
 def _require_belief_access(actor: Optional[str], belief: Any) -> None:
     if belief is None or (actor is not None and belief.user_id != actor):
         raise HTTPException(status_code=404, detail="Belief not found")
+
+
+# ---------------------------------------------------------------------------
+# Trust / quarantine controls
+# ---------------------------------------------------------------------------
+
+
+@router.post("/memories/{memory_id}/quarantine")
+async def quarantine_lifecycle_memory(
+    memory_id: str,
+    payload: QuarantineRequest,
+    request: Request,
+    service: MemoryManagementService = Depends(get_service),
+) -> dict[str, Any]:
+    actor = authenticated_owner(request, write=True)
+    memory = await service.get_memory(memory_id, track_access=False)
+    if memory is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    if actor is not None:
+        require_memory_owner(actor, memory)
+    updated = await service.quarantine_memory(
+        memory_id,
+        user_id=actor,
+        reason=payload.reason,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return _dump(updated)
+
+
+@router.post("/memories/{memory_id}/release")
+async def release_lifecycle_memory(
+    memory_id: str,
+    request: Request,
+    reason: str = Query(default="manual_release", max_length=500),
+    service: MemoryManagementService = Depends(get_service),
+) -> dict[str, Any]:
+    actor = authenticated_owner(request, write=True)
+    memory = await service.get_memory(memory_id, track_access=False)
+    if memory is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    if actor is not None:
+        require_memory_owner(actor, memory)
+    updated = await service.release_memory(
+        memory_id,
+        user_id=actor,
+        reason=reason,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return _dump(updated)
 
 
 # ---------------------------------------------------------------------------
@@ -350,6 +409,8 @@ async def create_lifecycle_retention_policy(
         min_access_count=payload.min_access_count,
         tags_to_preserve=payload.tags_to_preserve,
         min_confidence=payload.min_confidence,
+        min_utility_score=payload.min_utility_score,
+        min_novelty_score=payload.min_novelty_score,
         enabled=payload.enabled,
     )
     return _dump(policy)

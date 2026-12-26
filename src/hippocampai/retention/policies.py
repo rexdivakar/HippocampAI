@@ -77,6 +77,8 @@ class RetentionPolicyManager:
         min_access_count: Optional[int] = None,
         tags_to_preserve: Optional[list[str]] = None,
         min_confidence: Optional[float] = None,
+        min_utility_score: Optional[float] = None,
+        min_novelty_score: Optional[float] = None,
         enabled: bool = True,
     ) -> RetentionPolicy:
         """
@@ -103,6 +105,8 @@ class RetentionPolicyManager:
             min_importance=min_importance,
             min_access_count=min_access_count,
             min_confidence=min_confidence,
+            min_utility_score=min_utility_score,
+            min_novelty_score=min_novelty_score,
             tags_to_preserve=tags_to_preserve or [],
             enabled=enabled,
         )
@@ -155,6 +159,8 @@ class RetentionPolicyManager:
         min_access_count: Optional[int] = None,
         tags_to_preserve: Optional[list[str]] = None,
         min_confidence: Optional[float] = None,
+        min_utility_score: Optional[float] = None,
+        min_novelty_score: Optional[float] = None,
         enabled: Optional[bool] = None,
     ) -> Optional[RetentionPolicy]:
         """
@@ -177,6 +183,10 @@ class RetentionPolicyManager:
             policy.min_access_count = min_access_count
         if min_confidence is not None:
             policy.min_confidence = min_confidence
+        if min_utility_score is not None:
+            policy.min_utility_score = min_utility_score
+        if min_novelty_score is not None:
+            policy.min_novelty_score = min_novelty_score
         if tags_to_preserve is not None:
             policy.tags_to_preserve = tags_to_preserve
         if enabled is not None:

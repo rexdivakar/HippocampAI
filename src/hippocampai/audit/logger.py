@@ -110,6 +110,16 @@ class AuditLogger:
             Created audit event
         """
         safe_description = redact_secrets(str(description))
+        safe_metadata = dict(metadata or {})
+        if "request_id" not in safe_metadata:
+            try:
+                from hippocampai.utils.structured_logging import get_request_id
+
+                request_id = get_request_id()
+                if request_id:
+                    safe_metadata["request_id"] = request_id
+            except Exception:  # noqa: BLE001
+                logger.debug("Could not attach request_id to audit event", exc_info=True)
         event = AuditEvent(
             action=action,
             description=safe_description,
@@ -126,7 +136,7 @@ class AuditLogger:
             severity=severity,
             old_value=redact_value(old_value),
             new_value=redact_value(new_value),
-            metadata=redact_value(metadata) if metadata else {},
+            metadata=redact_value(safe_metadata),
             success=success,
             error_message=redact_secrets(error_message) if error_message else error_message,
         )

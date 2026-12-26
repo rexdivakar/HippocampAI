@@ -67,6 +67,10 @@ class Config(BaseSettings):
     retention_policy_interval_seconds: int = Field(
         default=3600, gt=0, validation_alias="RETENTION_POLICY_INTERVAL_SECONDS"
     )
+    jobs_retention_days: int = Field(default=30, ge=1, validation_alias="JOBS_RETENTION_DAYS")
+    jobs_prune_interval_seconds: int = Field(
+        default=86400, gt=0, validation_alias="JOBS_PRUNE_INTERVAL_SECONDS"
+    )
 
     # Security: request body limits and login/session-validation throttling.
     max_request_body_bytes: int = Field(
@@ -133,6 +137,10 @@ class Config(BaseSettings):
     top_k_qdrant: int = Field(default=200, validation_alias="TOP_K_QDRANT")
     top_k_final: int = Field(default=20, validation_alias="TOP_K_FINAL")
     rrf_k: int = Field(default=60, validation_alias="RRF_K")
+    retrieval_max_per_session: int = Field(
+        default=0, ge=0, validation_alias="RETRIEVAL_MAX_PER_SESSION"
+    )
+    retrieval_max_per_type: int = Field(default=0, ge=0, validation_alias="RETRIEVAL_MAX_PER_TYPE")
 
     # Scoring weights (must sum to ~1.0)
     weight_sim: float = Field(default=0.55, validation_alias="WEIGHT_SIM")

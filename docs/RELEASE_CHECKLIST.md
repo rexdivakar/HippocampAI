@@ -1,0 +1,60 @@
+# Release Readiness Checklist
+
+Use this checklist before tagging/publishing a HippocampAI release. Do not mark
+items complete unless the referenced command/run actually produced evidence.
+
+## 1. Source and hygiene
+- [ ] `git status` clean on the release commit; no secrets in tracked files.
+- [ ] `ruff check .` passes.
+- [ ] `python -m pytest tests/test_public_memory_contract.py -m "not integration" -q`
+      passes (public SDK contract guard).
+- [ ] `npm run build` in `frontend/` passes (`tsc && vite build`).
+- [ ] Add/verify ESLint tooling before claiming frontend lint (current package
+      script expects `eslint`, not installed in the local environment).
+- [ ] Review `docs/GAP_REGISTER.md` and update statuses/blockers honestly.
+
+## 2. Unit/integration/security gates
+- [ ] Full local unit suite with disposable local Qdrant:
+      `pytest tests/ -m "not integration and not benchmark" --timeout=60 -q`.
+- [ ] CI Python 3.10/3.11/3.12 matrix, integration tests, lint/type checks, build
+      package, security scans (Semgrep/Trivy/CodeQL), SBOM upload, and
+      standalone/core-compose job are green on the release commit.
+- [ ] Verify disposable test resources are cleaned: local Qdrant stopped/deleted,
+      temp SQLite files removed, test Redis DBs empty, remote Qdrant/Redis untouched.
+
+## 3. Deployment profiles and migrations
+- [ ] `DEPLOYMENT_PROFILE=standalone` startup works with SQLite/local cache/jobs
+      and no PostgreSQL/Redis.
+- [ ] `DEPLOYMENT_PROFILE=distributed` validation works; non-default
+      `POSTGRES_PASSWORD`, shared Redis, and single-owner SQLite job/Celery
+      expectations documented.
+- [ ] `hippocampai-metadata migrate --dry-run` / `status` verified against a copy.
+- [ ] Backup/restore drill on SQLite metadata + job DB with manifest/checksum
+      verification and pre-restore safety copy.
+- [ ] PostgreSQL migration/backup/outbox/lifecycle validation on disposable PG
+      before distributed production release (blocked in environments without PG).
+
+## 4. Configuration and security review
+- [ ] No default secrets in deployed environment (`POSTGRES_PASSWORD`,
+      `MCP_AUTH_TOKEN` for non-loopback remote MCP, API keys).
+- [ ] `LLM_PROVIDER=none` works for memory write/read without LLM.
+- [ ] Cloud provider consent (`ALLOW_CLOUD`) and explicit fallback provider
+      reviewed; circuit breaker settings tuned.
+- [ ] Authentication/admin/tenant ownership tests pass; request body limits and
+      login throttling configured.
+
+## 5. Benchmarks and claims
+- [ ] Only cite benchmarks from a pinned commit with reproducible artifacts,
+      provenance, hardware, dataset licenses, and measured metrics
+      (Recall@5/Hit@5/MRR/nDCG, P50/P95/P99, throughput, storage amplification).
+- [ ] Run deterministic smoke baseline/eval on release candidate; do not publish
+      superiority claims without matched reproducible runs.
+- [ ] Licensed LongMemEval/LoCoMo/MemoryAgentBench runs remain scheduled/blocked
+      until datasets and environment are available.
+
+## 6. Publishing (requires explicit approval)
+- [ ] Build wheel/sdist and inspect metadata;
+      verify install in a clean environment.
+- [ ] Update CHANGELOG/release notes with verified commit/evidence.
+- [ ] Tag and publish via approved workflow (`publish-pypi.yml` /
+      `publish-test-pypi.yml`) only after explicit maintainer approval.

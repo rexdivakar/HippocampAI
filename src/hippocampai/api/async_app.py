@@ -160,6 +160,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         half_lives=config.get_half_lives(),
         mutation_store=mutation_store,
         lifecycle_store=lifecycle_store,
+        retrieval_max_per_session=config.retrieval_max_per_session,
+        retrieval_max_per_type=config.retrieval_max_per_type,
     )
     if mutation_store is not None:
         try:
@@ -202,11 +204,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_concurrent_jobs=config.jobs_max_concurrency,
             reconciliation_interval_seconds=config.reconciliation_interval_seconds,
             retention_policy_interval_seconds=config.retention_policy_interval_seconds,
+            job_retention_days=config.jobs_retention_days,
+            job_prune_interval_seconds=config.jobs_prune_interval_seconds,
         )
         await _background_tasks.start()
+        app.state.background_tasks = _background_tasks
         logger.info("Background tasks enabled and started (jobs_backend=%s)", config.jobs_backend)
     else:
+        app.state.background_tasks = None
         logger.info("Background tasks disabled by configuration")
+
+    app.state.prometheus_enabled = PROMETHEUS_AVAILABLE
 
     # Initialize AuthService/RateLimiter for auth and admin metadata.
     import os
@@ -315,6 +323,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _redis_store = None
     _background_tasks = None
     _job_queue = None
+    app.state.background_tasks = None
 
 
 app = FastAPI(
@@ -451,6 +460,14 @@ try:
     logger.info("Lifecycle routes registered successfully")
 except ImportError as e:
     logger.warning("Could not load lifecycle routes: %s", e)
+
+try:
+    from hippocampai.api.diagnostics_routes import router as diagnostics_router
+
+    app.include_router(diagnostics_router)
+    logger.info("Diagnostics routes registered successfully")
+except ImportError as e:
+    logger.warning("Could not load diagnostics routes: %s", e)
 
 
 async def _audit_event(
