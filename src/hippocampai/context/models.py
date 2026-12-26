@@ -31,6 +31,7 @@ class SelectedItem(BaseModel):
     token_count: int
     tags: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    score_breakdown: dict[str, Any] = Field(default_factory=dict)
 
 
 class DroppedItem(BaseModel):

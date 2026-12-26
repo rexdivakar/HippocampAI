@@ -93,19 +93,28 @@ class FeedbackManager:
         )
         return event
 
-    def get_memory_feedback_score(self, memory_id: str) -> float:
+    def get_memory_feedback_score(
+        self,
+        memory_id: str,
+        user_id: Optional[str] = None,
+    ) -> float:
         """Compute the exponentially-weighted rolling average feedback score.
 
         Recent feedback is weighted more heavily using exponential decay
-        with the configured half-life.
+        with the configured half-life. When ``user_id`` is supplied, only
+        feedback from that user contributes; this prevents one tenant's
+        ratings from influencing another tenant's ranking.
 
         Args:
             memory_id: The memory to score.
+            user_id: Optional user/tenant scope.
 
         Returns:
             Score in [0, 1]. Returns 0.5 (neutral) if no feedback exists.
         """
         events = self._feedback.get(memory_id, [])
+        if user_id is not None:
+            events = [event for event in events if event.user_id == user_id]
         if not events:
             return 0.5
 
@@ -133,17 +142,21 @@ class FeedbackManager:
         self,
         memory_id: str,
         limit: int = 100,
+        user_id: Optional[str] = None,
     ) -> list[FeedbackEvent]:
         """Get feedback events for a memory.
 
         Args:
             memory_id: The memory ID.
             limit: Max events to return.
+            user_id: Optional user/tenant scope.
 
         Returns:
             List of FeedbackEvent objects, newest first.
         """
         events = self._feedback.get(memory_id, [])
+        if user_id is not None:
+            events = [event for event in events if event.user_id == user_id]
         sorted_events = sorted(events, key=lambda e: e.timestamp, reverse=True)
         return sorted_events[:limit]
 
@@ -173,17 +186,21 @@ class FeedbackManager:
 
         return stats
 
-    def get_aggregated_score(self, memory_id: str) -> Optional[dict[str, float]]:
+    def get_aggregated_score(
+        self, memory_id: str, user_id: Optional[str] = None
+    ) -> Optional[dict[str, float]]:
         """Get aggregated feedback info for a memory.
 
         Returns:
             Dict with score, event_count, and breakdown, or None if no feedback.
         """
         events = self._feedback.get(memory_id, [])
+        if user_id is not None:
+            events = [event for event in events if event.user_id == user_id]
         if not events:
             return None
 
-        score = self.get_memory_feedback_score(memory_id)
+        score = self.get_memory_feedback_score(memory_id, user_id=user_id)
         breakdown: dict[str, int] = {}
         for ft in FeedbackType:
             breakdown[ft.value] = sum(1 for e in events if e.feedback_type == ft)

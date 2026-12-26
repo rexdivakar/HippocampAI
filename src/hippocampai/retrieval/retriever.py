@@ -118,7 +118,13 @@ class HybridRetriever:
         self.feedback_manager = feedback_manager
         self._intent_detector = QueryIntentDetector()
 
-        self.weights = weights or {"sim": 0.55, "rerank": 0.20, "recency": 0.15, "importance": 0.10}
+        self.weights = weights or {
+            "sim": 0.55,
+            "rerank": 0.20,
+            "recency": 0.15,
+            "importance": 0.10,
+            "feedback": 0.10,
+        }
 
         self.half_lives = half_lives or {
             "preference": 90,
@@ -149,17 +155,27 @@ class HybridRetriever:
             rebuild_started = time.time()
             # Fetch all memories for user
             facts_data = self.qdrant.scroll(
-                collection_name=self.qdrant.collection_facts, filters={"user_id": user_id}, limit=10000
+                collection_name=self.qdrant.collection_facts,
+                filters={"user_id": user_id},
+                limit=10000,
             )
             prefs_data = self.qdrant.scroll(
-                collection_name=self.qdrant.collection_prefs, filters={"user_id": user_id}, limit=10000
+                collection_name=self.qdrant.collection_prefs,
+                filters={"user_id": user_id},
+                limit=10000,
             )
 
             self._bm25_owner = None
-            self.corpus_facts = [(d["id"], d["payload"]["text"]) for d in facts_data
-                                 if d["payload"].get("user_id") == user_id and is_active_payload(d["payload"])]
-            self.corpus_prefs = [(d["id"], d["payload"]["text"]) for d in prefs_data
-                                 if d["payload"].get("user_id") == user_id and is_active_payload(d["payload"])]
+            self.corpus_facts = [
+                (d["id"], d["payload"]["text"])
+                for d in facts_data
+                if d["payload"].get("user_id") == user_id and is_active_payload(d["payload"])
+            ]
+            self.corpus_prefs = [
+                (d["id"], d["payload"]["text"])
+                for d in prefs_data
+                if d["payload"].get("user_id") == user_id and is_active_payload(d["payload"])
+            ]
 
             # Always reset the BM25 index to match the rebuilt corpus.
             # If corpus is empty, set to None so _perform_bm25_search skips it
@@ -175,7 +191,9 @@ class HybridRetriever:
 
             self._bm25_owner = user_id
             self._bm25_last_rebuild = {user_id: rebuild_started}
-            logger.info(f"Rebuilt BM25: facts={len(self.corpus_facts)}, prefs={len(self.corpus_prefs)}")
+            logger.info(
+                f"Rebuilt BM25: facts={len(self.corpus_facts)}, prefs={len(self.corpus_prefs)}"
+            )
             self._bm25_dirty = False
 
     def add_to_corpus(
@@ -341,6 +359,14 @@ class HybridRetriever:
             return bm25_ranking
         return vector_ranking if vector_ranking else bm25_ranking
 
+    def _feedback_score(self, payload: dict, doc_id: Optional[str]) -> float:
+        """Return user-scoped feedback score, or neutral 0.5 when unavailable."""
+        if self.feedback_manager is None or doc_id is None:
+            return 0.5
+        return float(
+            self.feedback_manager.get_memory_feedback_score(doc_id, user_id=payload.get("user_id"))
+        )
+
     def _compute_final_score(
         self,
         payload: dict,
@@ -366,10 +392,7 @@ class HybridRetriever:
         rerank_norm = (rerank_score + 10) / 20
         rerank_norm = max(0, min(1, rerank_norm))
 
-        # Feedback score (neutral 0.5 if no feedback manager)
-        feedback_score = 0.5
-        if self.feedback_manager is not None and doc_id is not None:
-            feedback_score = self.feedback_manager.get_memory_feedback_score(doc_id)
+        feedback_score = self._feedback_score(payload, doc_id)
 
         weights = effective_weights if effective_weights is not None else self.weights
         if not enable_reranking:
@@ -417,8 +440,7 @@ class HybridRetriever:
 
         # Hydrate lexical-only hits in one round trip, not one request per candidate.
         id_to_result = {
-            r["id"]: r for r in vector_results
-            if self._matches_filters(r["payload"], final_filters)
+            r["id"]: r for r in vector_results if self._matches_filters(r["payload"], final_filters)
         }
         missing = [doc_id for doc_id, _ in bm25_ranking if doc_id not in id_to_result]
         if missing:
@@ -563,6 +585,7 @@ class HybridRetriever:
                 graph_score=graph_scores.get(doc_id, 0.0),
                 effective_weights=effective_weights,
             )
+            feedback_score = self._feedback_score(payload, doc_id)
 
             mem_type = payload.get("type", "fact")
             created_at = parse_iso_datetime(payload["created_at"])
@@ -589,6 +612,8 @@ class HybridRetriever:
                     "rerank": rerank_norm if enable_reranking else 0.0,
                     "recency": recency,
                     "importance": importance_norm,
+                    "feedback": feedback_score,
+                    "graph": graph_scores.get(doc_id, 0.0),
                     "final": final_score,
                     "search_mode": search_mode.value,
                     "reranking_enabled": enable_reranking,

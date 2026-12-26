@@ -25,7 +25,7 @@ from hippocampai.models.memory import Memory, MemoryType, RetrievalResult
 from hippocampai.models.search import SearchMode
 from hippocampai.models.session import Session, SessionSearchResult, SessionStatus
 from hippocampai.multiagent import MultiAgentManager
-from hippocampai.pipeline.consolidate import MemoryConsolidator
+from hippocampai.pipeline.consolidate import MemoryConsolidator, is_protected_memory
 from hippocampai.pipeline.conversation_memory import ConversationSummary, ConversationTurn
 from hippocampai.pipeline.dedup import MemoryDeduplicator, same_memory_identity
 from hippocampai.pipeline.entity_recognition import (
@@ -2483,76 +2483,210 @@ class MemoryClient:
             return status
         return {"status": "not_initialized", "jobs": []}
 
-    def consolidate_all_memories(self, similarity_threshold: float = 0.85) -> int:
-        """Consolidate similar memories across all users.
+    def _build_consolidation_plans(
+        self,
+        similarity_threshold: float = 0.85,
+        user_id: Optional[str] = None,
+        *,
+        use_llm: bool = True,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Build consolidation plans without mutating storage."""
+        consolidator = self.consolidator if use_llm else MemoryConsolidator(llm=None)
+        all_memories: list[Memory] = []
+        for coll in [self.config.collection_facts, self.config.collection_prefs]:
+            results = self.qdrant.scroll(
+                collection_name=coll,
+                filters={"user_id": user_id} if user_id else {},
+                limit=10000,
+            )
+            for data in results:
+                memory = Memory(**data["payload"])
+                if memory.is_expired() or memory.is_archived:
+                    continue
+                if user_id is not None and memory.user_id != user_id:
+                    continue
+                all_memories.append(memory)
 
-        This method is called by the scheduler for periodic consolidation.
+        by_user: dict[str, list[Memory]] = {}
+        for memory in all_memories:
+            by_user.setdefault(memory.user_id, []).append(memory)
+
+        plans: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        for owner, memories in by_user.items():
+            if len(memories) < 2:
+                continue
+            for cluster in self._find_similar_clusters(memories, similarity_threshold):
+                if len(cluster) < 2:
+                    continue
+                cluster_ids = [memory.id for memory in cluster]
+                if any(is_protected_memory(memory) for memory in cluster):
+                    skipped.append(
+                        {
+                            "user_id": owner,
+                            "memory_ids": cluster_ids,
+                            "reason": "protected_memory",
+                        }
+                    )
+                    continue
+                consolidated = consolidator.consolidate(cluster)
+                if consolidated is None:
+                    skipped.append(
+                        {
+                            "user_id": owner,
+                            "memory_ids": cluster_ids,
+                            "reason": "consolidation_failed",
+                        }
+                    )
+                    continue
+                plans.append(
+                    {
+                        "user_id": owner,
+                        "cluster": cluster,
+                        "consolidated": consolidated,
+                        "memory_ids": cluster_ids,
+                        "tokens_before": sum(
+                            memory.token_count or Memory.estimate_tokens(memory.text)
+                            for memory in cluster
+                        ),
+                        "tokens_after": Memory.estimate_tokens(consolidated.text),
+                    }
+                )
+        return plans, skipped
+
+    def preview_consolidation(
+        self,
+        similarity_threshold: float = 0.85,
+        user_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Preview consolidation decisions, evidence and provenance without writes."""
+        plans, skipped = self._build_consolidation_plans(
+            similarity_threshold, user_id, use_llm=False
+        )
+        return {
+            "dry_run": True,
+            "clusters_found": len(plans),
+            "would_consolidate": len(plans),
+            "clusters": [
+                {
+                    "user_id": plan["user_id"],
+                    "memory_ids": plan["memory_ids"],
+                    "merged_text": plan["consolidated"].text,
+                    "merged_type": plan["consolidated"].type.value,
+                    "importance": plan["consolidated"].importance,
+                    "tags": plan["consolidated"].tags,
+                    "tokens_before": plan["tokens_before"],
+                    "tokens_after": plan["tokens_after"],
+                    "provenance": plan["consolidated"].metadata,
+                    "decision": "consolidate",
+                }
+                for plan in plans
+            ],
+            "skipped": skipped,
+        }
+
+    def consolidate_all_memories(
+        self,
+        similarity_threshold: float = 0.85,
+        dry_run: bool = False,
+        user_id: Optional[str] = None,
+    ) -> int:
+        """Consolidate similar memories with evidence preservation and safe ordering.
 
         Args:
             similarity_threshold: Minimum similarity score to consider memories for consolidation
+            dry_run: Preview and count eligible clusters without changing storage
+            user_id: Optional owner scope; when omitted, all users are processed
 
         Returns:
-            Number of memory clusters consolidated
+            Number of memory clusters consolidated (or eligible when dry_run=True)
         """
         consolidated_count = 0
 
         try:
-            # Get all memories from both collections
-            all_memories = []
-            for coll in [self.config.collection_facts, self.config.collection_prefs]:
-                results = self.qdrant.scroll(
-                    collection_name=coll,
-                    filters={},
-                    limit=10000,
-                )
-                all_memories.extend(results)
+            plans, _ = self._build_consolidation_plans(
+                similarity_threshold, user_id, use_llm=not dry_run
+            )
+            if dry_run:
+                return len(plans)
 
-            if not all_memories:
-                logger.info("No memories to consolidate")
-                return 0
+            for plan in plans:
+                owner = plan["user_id"]
+                cluster = plan["cluster"]
+                consolidated = plan["consolidated"]
+                old_ids = [memory.id for memory in cluster]
 
-            # Group by user
-            user_memories: dict[str, list[Memory]] = {}
-            for data in all_memories:
-                memory = Memory(**data["payload"])
-                user_id = memory.user_id
-                if user_id not in user_memories:
-                    user_memories[user_id] = []
-                user_memories[user_id].append(memory)
-
-            # Consolidate for each user
-            for user_id, memories in user_memories.items():
-                if len(memories) < 2:
+                # Store the merged memory first with a temporary identity, then
+                # attach provenance metadata. Originals are deleted only after
+                # the merged record and provenance are durably persisted.
+                try:
+                    stored = self.remember(
+                        text=consolidated.text,
+                        user_id=consolidated.user_id,
+                        session_id=consolidated.session_id,
+                        type=consolidated.type.value,
+                        importance=consolidated.importance,
+                        tags=consolidated.tags,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Consolidation store failed for user %s: %s", owner, exc)
+                    continue
+                if stored is None:
                     continue
 
-                # Find similar memory clusters
-                clusters = self._find_similar_clusters(memories, similarity_threshold)
+                reused_source = stored.id in old_ids
+                try:
+                    updated = self.update_memory(
+                        stored.id,
+                        importance=consolidated.importance,
+                        tags=consolidated.tags,
+                        metadata=dict(consolidated.metadata),
+                        raise_on_error=False,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Consolidation provenance update failed: %s", exc)
+                    updated = None
+                if updated is None:
+                    if not reused_source:
+                        try:
+                            self.delete_memory(stored.id, user_id=owner)
+                        except Exception as rollback_exc:  # noqa: BLE001
+                            logger.warning(
+                                "Rollback of unprovenanced consolidated memory %s failed: %s",
+                                stored.id,
+                                rollback_exc,
+                            )
+                    logger.warning(
+                        "Preserved originals for user %s because provenance update failed", owner
+                    )
+                    continue
 
-                for cluster in clusters:
-                    if len(cluster) < 2:
-                        continue
+                to_delete = [memory_id for memory_id in old_ids if memory_id != stored.id]
+                deleted = 0
+                if to_delete:
+                    try:
+                        deleted = self.delete_memories(to_delete, owner)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("Consolidation cleanup failed for user %s: %s", owner, exc)
+                        deleted = 0
+                if to_delete and deleted != len(to_delete):
+                    logger.warning(
+                        "Consolidation partially cleaned user %s: %d/%d originals deleted",
+                        owner,
+                        deleted,
+                        len(to_delete),
+                    )
+                    continue
 
-                    # Consolidate cluster
-                    consolidated = self.consolidator.consolidate(cluster)
-                    if consolidated:
-                        # Delete old memories
-                        old_ids = [m.id for m in cluster]
-                        self.delete_memories(old_ids, user_id)
+                consolidated_count += 1
+                logger.info(
+                    "Consolidated %d memories for user %s (strategy=%s)",
+                    len(cluster),
+                    owner,
+                    consolidated.metadata.get("consolidation_strategy", "unknown"),
+                )
 
-                        # Store consolidated memory
-                        self.remember(
-                            text=consolidated.text,
-                            user_id=consolidated.user_id,
-                            session_id=consolidated.session_id,
-                            type=consolidated.type.value,
-                            importance=consolidated.importance,
-                            tags=consolidated.tags,
-                        )
-
-                        consolidated_count += 1
-                        logger.info(f"Consolidated {len(cluster)} memories for user {user_id}")
-
-            logger.info(f"Total consolidation completed: {consolidated_count} clusters")
+            logger.info("Total consolidation completed: %d clusters", consolidated_count)
             return consolidated_count
 
         except Exception as e:

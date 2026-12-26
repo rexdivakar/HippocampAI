@@ -18,7 +18,7 @@ from hippocampai.pipeline.conflict_resolution import (
     ConflictResolutionStrategy,
     MemoryConflictResolver,
 )
-from hippocampai.pipeline.consolidate import MemoryConsolidator
+from hippocampai.pipeline.consolidate import MemoryConsolidator, is_protected_memory
 from hippocampai.pipeline.conversation_memory import (
     ConversationMemoryManager,
     ConversationSummary,
@@ -1082,42 +1082,79 @@ class MemoryManagementService:
         # Get all memories for user
         memories = await self.get_memories(user_id, limit=10000)
 
-        consolidation_groups = []
+        consolidation_groups: list[list[Memory]] = []
         consolidated_count = 0
+        deleted_originals = 0
+        skipped: list[dict[str, Any]] = []
+        preview_groups: list[dict[str, Any]] = []
 
-        # Group similar memories
-        processed = set()
+        # Group similar memories using embeddings (encoded once per memory)
+        vectors: dict[str, np.ndarray] = {}
+
+        def _vector(memory: Memory) -> np.ndarray:
+            if memory.id not in vectors:
+                vectors[memory.id] = np.asarray(
+                    self.embedder.encode_single(memory.text), dtype=float
+                )
+            return vectors[memory.id]
+
+        processed: set[str] = set()
         for i, memory in enumerate(memories):
             if memory.id in processed:
                 continue
 
             similar_group = [memory]
-            for j, other_memory in enumerate(memories[i + 1 :], start=i + 1):
+            for other_memory in memories[i + 1 :]:
                 if other_memory.id in processed:
                     continue
 
-                # Check similarity using embeddings
-                vec1 = self.embedder.encode_single(memory.text)
-                vec2 = self.embedder.encode_single(other_memory.text)
-
-                # Simple cosine similarity
-                import numpy as np
-
-                similarity = np.dot(vec1, vec2) / (np.linalg.norm(vec1) * np.linalg.norm(vec2))
+                if memory.type != other_memory.type:
+                    continue
+                vec1 = _vector(memory)
+                vec2 = _vector(other_memory)
+                denom = float(np.linalg.norm(vec1) * np.linalg.norm(vec2))
+                similarity = float(np.dot(vec1, vec2) / denom) if denom > 0 else 0.0
 
                 if similarity >= similarity_threshold:
                     similar_group.append(other_memory)
-                    processed.add(other_memory.id)
 
             if len(similar_group) >= 2:
+                for member in similar_group:
+                    processed.add(member.id)
                 consolidation_groups.append(similar_group)
+                group_ids = [member.id for member in similar_group]
+                if any(is_protected_memory(member) for member in similar_group):
+                    skipped.append({"memory_ids": group_ids, "reason": "protected_memory"})
+                    continue
+
+                # Preview with deterministic evidence-preserving merge (never calls LLM).
+                preview = MemoryConsolidator(llm=None).consolidate(similar_group)
+                if preview is None:
+                    skipped.append({"memory_ids": group_ids, "reason": "consolidation_failed"})
+                    continue
+                preview_groups.append(
+                    {
+                        "memory_ids": group_ids,
+                        "merged_preview": preview.text,
+                        "merged_type": preview.type.value,
+                        "importance": preview.importance,
+                        "tags": preview.tags,
+                        "tokens_before": sum(
+                            member.token_count or Memory.estimate_tokens(member.text)
+                            for member in similar_group
+                        ),
+                        "tokens_after": Memory.estimate_tokens(preview.text),
+                        "provenance": preview.metadata,
+                    }
+                )
 
                 if not dry_run:
-                    # Consolidate the group
                     consolidated = self.consolidator.consolidate(similar_group)
-                    if consolidated:
-                        # Create consolidated memory
-                        await self.create_memory(
+                    if consolidated is None:
+                        skipped.append({"memory_ids": group_ids, "reason": "consolidation_failed"})
+                        continue
+                    try:
+                        stored = await self.create_memory(
                             text=consolidated.text,
                             user_id=user_id,
                             memory_type=consolidated.type.value,
@@ -1126,21 +1163,46 @@ class MemoryManagementService:
                             metadata=consolidated.metadata,
                             check_duplicate=False,
                         )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("Consolidation store failed for user %s: %s", user_id, exc)
+                        skipped.append({"memory_ids": group_ids, "reason": "store_failed"})
+                        continue
 
-                        # Delete original memories
-                        for mem in similar_group:
-                            await self.delete_memory(mem.id)
-
+                    # Delete originals only after merged record persists.
+                    group_deleted = 0
+                    for mem in similar_group:
+                        if mem.id == stored.id:
+                            continue
+                        try:
+                            if await self.delete_memory(mem.id):
+                                group_deleted += 1
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning(
+                                "Failed to delete consolidated source %s: %s", mem.id, exc
+                            )
+                    deleted_originals += group_deleted
+                    expected_delete = sum(1 for mem in similar_group if mem.id != stored.id)
+                    if group_deleted == expected_delete:
                         consolidated_count += 1
-
-            processed.add(memory.id)
+                    else:
+                        logger.warning(
+                            "Partially cleaned consolidated sources for user %s: %d/%d",
+                            user_id,
+                            group_deleted,
+                            expected_delete,
+                        )
+                processed.add(memory.id)
 
         result = {
             "user_id": user_id,
             "total_memories": len(memories),
             "groups_found": len(consolidation_groups),
+            "proposed_consolidations": len(preview_groups),
             "memories_consolidated": consolidated_count if not dry_run else 0,
+            "deleted_originals": deleted_originals,
             "dry_run": dry_run,
+            "groups": preview_groups,
+            "skipped": skipped,
         }
 
         logger.info(f"Consolidation for user {user_id}: {result}")
