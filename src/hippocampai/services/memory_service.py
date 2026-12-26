@@ -12,6 +12,13 @@ from typing import Any, Optional, cast
 import numpy as np
 
 from hippocampai.adapters.llm_base import BaseLLM
+from hippocampai.consistency import (
+    IdempotencyConflictError,
+    MemoryMutationCoordinator,
+    MutationStore,
+    TombstonedMemoryError,
+    request_hash,
+)
 from hippocampai.embed.embedder import Embedder
 from hippocampai.models.memory import Memory, MemoryType, RetrievalResult
 from hippocampai.pipeline.conflict_resolution import (
@@ -167,6 +174,7 @@ class MemoryManagementService:
         conflict_similarity_threshold: float = 0.75,
         lifecycle_config: Optional[LifecycleConfig] = None,
         enable_lifecycle_management: bool = True,
+        mutation_store: Optional[MutationStore] = None,
     ):
         """
         Initialize memory management service.
@@ -190,6 +198,9 @@ class MemoryManagementService:
         self.embedder = embedder
         self.redis = redis_store
         self.llm = llm
+        self.mutation_coordinator = (
+            MemoryMutationCoordinator(mutation_store) if mutation_store is not None else None
+        )
         self.enable_conflict_resolution = enable_conflict_resolution
         self.conflict_resolution_strategy = conflict_resolution_strategy
         self.enable_lifecycle_management = enable_lifecycle_management
@@ -413,6 +424,8 @@ class MemoryManagementService:
         check_conflicts: bool = True,
         auto_resolve_conflicts: bool = False,
         resolution_strategy: Optional[ConflictResolutionStrategy] = None,
+        idempotency_key: Optional[str] = None,
+        operation_id: Optional[str] = None,
     ) -> Memory:
         """
         Create a new memory with optional deduplication and conflict resolution.
@@ -430,6 +443,8 @@ class MemoryManagementService:
             check_conflicts: Whether to check for conflicting memories
             auto_resolve_conflicts: Explicitly opt in to automatic conflict resolution
             resolution_strategy: Optional request-local conflict resolution policy
+            idempotency_key: Optional caller-supplied idempotency key
+            operation_id: Optional externally supplied operation ID
 
         Returns:
             Created memory
@@ -448,11 +463,91 @@ class MemoryManagementService:
             memory.expires_at = datetime.now(timezone.utc) + timedelta(days=ttl_days)
         memory.calculate_size_metrics()
 
-        async with self.qdrant.write_lock(user_id) as lock:
-            return await self._store_unless_duplicate(
-                memory, metadata, check_duplicate, check_conflicts, auto_resolve_conflicts,
-                lock, resolution_strategy
+        coordinator = getattr(self, "mutation_coordinator", None)
+        durable_operation_id: Optional[str] = None
+        if coordinator is not None:
+            request_data = {
+                "op": "create",
+                "text": text,
+                "user_id": user_id,
+                "session_id": session_id,
+                "memory_type": memory_type,
+                "importance": importance,
+                "tags": tags,
+                "ttl_days": ttl_days,
+                "metadata": metadata,
+                "check_duplicate": check_duplicate,
+                "check_conflicts": check_conflicts,
+                "auto_resolve_conflicts": auto_resolve_conflicts,
+                "resolution_strategy": (
+                    resolution_strategy.value if resolution_strategy is not None else None
+                ),
+            }
+            collection = memory.collection_name(
+                self.qdrant.collection_facts, self.qdrant.collection_prefs
             )
+            record, created = coordinator.begin(
+                user_id=user_id,
+                memory_id=memory.id,
+                operation="create",
+                payload={
+                    "memory": memory.model_dump(mode="json"),
+                    "collection": collection,
+                },
+                idempotency_key=idempotency_key,
+                operation_id=operation_id,
+                request_digest=request_hash(request_data),
+            )
+            durable_operation_id = record.operation_id
+            if not created:
+                if record.status == "completed" and isinstance(record.result, dict):
+                    return Memory(**record.result)
+                if record.status == "compensated":
+                    raise TombstonedMemoryError(
+                        f"Memory {record.memory_id} was deleted before replay"
+                    )
+                memory.id = record.memory_id
+                if record.status == "failed":
+                    coordinator.store.retry_operation(record.operation_id)
+            if coordinator.is_tombstoned(memory.id):
+                coordinator.store.compensate_operation(
+                    record.operation_id, "tombstoned_before_create"
+                )
+                raise TombstonedMemoryError(f"Memory {memory.id} is durably deleted")
+
+        try:
+            async with self.qdrant.write_lock(user_id) as lock:
+                stored = await self._store_unless_duplicate(
+                    memory,
+                    metadata,
+                    check_duplicate,
+                    check_conflicts,
+                    auto_resolve_conflicts,
+                    lock,
+                    resolution_strategy,
+                )
+        except Exception as exc:
+            if coordinator is not None and durable_operation_id is not None:
+                coordinator.fail(durable_operation_id, str(exc), retryable=True)
+            raise
+
+        if coordinator is not None and durable_operation_id is not None:
+            result_json = stored.model_dump(mode="json")
+            if stored.id == memory.id:
+                coordinator.complete(
+                    durable_operation_id,
+                    result=result_json,
+                    mark_version={
+                        "memory_id": stored.id,
+                        "user_id": stored.user_id,
+                        "create": True,
+                    },
+                )
+            else:
+                coordinator.complete(durable_operation_id, result=result_json)
+                if coordinator.store.get_current_version(stored.id) == 0:
+                    coordinator.store.set_created_version(stored.id, stored.user_id)
+        return stored
 
     async def _store_unless_duplicate(
         self,
@@ -522,6 +617,9 @@ class MemoryManagementService:
         Returns:
             Memory object or None if not found
         """
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None and coordinator.is_tombstoned(memory_id):
+            return None
         # Try Redis cache first
         cached = await self.redis.get_memory(memory_id)
         if cached:
@@ -564,6 +662,38 @@ class MemoryManagementService:
         tags: Optional[list[str]] = None,
         metadata: Optional[dict[str, Any]] = None,
         expires_at: Optional[datetime] = None,
+        expected_version: Optional[int] = None,
+        idempotency_key: Optional[str] = None,
+        operation_id: Optional[str] = None,
+    ) -> Optional[Memory]:
+        """Serialize updates per memory ID before applying mutation coordination."""
+        lock = await _memory_lock_manager.acquire(memory_id)
+        try:
+            return await self._update_memory_locked(
+                memory_id=memory_id,
+                text=text,
+                importance=importance,
+                tags=tags,
+                metadata=metadata,
+                expires_at=expires_at,
+                expected_version=expected_version,
+                idempotency_key=idempotency_key,
+                operation_id=operation_id,
+            )
+        finally:
+            await _memory_lock_manager.release(memory_id, lock)
+
+    async def _update_memory_locked(
+        self,
+        memory_id: str,
+        text: Optional[str] = None,
+        importance: Optional[float] = None,
+        tags: Optional[list[str]] = None,
+        metadata: Optional[dict[str, Any]] = None,
+        expires_at: Optional[datetime] = None,
+        expected_version: Optional[int] = None,
+        idempotency_key: Optional[str] = None,
+        operation_id: Optional[str] = None,
     ) -> Optional[Memory]:
         """
         Update an existing memory.
@@ -575,14 +705,53 @@ class MemoryManagementService:
             tags: Optional new tags
             metadata: Optional new metadata
             expires_at: Optional new expiration date
+            expected_version: Optional optimistic-concurrency version
+            idempotency_key: Optional caller-supplied idempotency key
+            operation_id: Optional externally supplied operation ID
 
         Returns:
             Updated memory or None if not found
         """
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None and coordinator.is_tombstoned(memory_id):
+            return None
         # Get existing memory (don't track access to avoid race condition with cache update)
         memory = await self.get_memory(memory_id, track_access=False)
         if not memory:
             return None
+
+        durable_operation_id: Optional[str] = None
+        request_digest: Optional[str] = None
+        if coordinator is not None:
+            request_data = {
+                "op": "update",
+                "memory_id": memory_id,
+                "text": text,
+                "importance": importance,
+                "tags": tags,
+                "metadata": metadata,
+                "expires_at": expires_at.isoformat() if expires_at else None,
+            }
+            request_digest = request_hash(request_data)
+            if idempotency_key is not None:
+                existing = coordinator.store.get_operation_by_idempotency(
+                    memory.user_id, idempotency_key
+                )
+                if existing is not None:
+                    if existing.request_hash != request_digest:
+                        raise IdempotencyConflictError(
+                            "Idempotency key was reused with a different request payload"
+                        )
+                    if existing.status == "completed" and isinstance(existing.result, dict):
+                        return Memory(**existing.result)
+                    if existing.memory_id != memory_id:
+                        raise IdempotencyConflictError(
+                            "Idempotency key belongs to a different memory"
+                        )
+                    durable_operation_id = existing.operation_id
+                    if existing.status == "failed":
+                        coordinator.store.retry_operation(existing.operation_id)
+            coordinator.store.check_version(memory_id, expected_version)
 
         # Update fields
         if text is not None:
@@ -603,34 +772,103 @@ class MemoryManagementService:
         collection = memory.collection_name(
             self.qdrant.collection_facts, self.qdrant.collection_prefs
         )
+        if coordinator is not None:
+            payload = {
+                "memory": memory.model_dump(mode="json"),
+                "collection": collection,
+            }
+            if durable_operation_id is None:
+                record, _ = coordinator.begin(
+                    user_id=memory.user_id,
+                    memory_id=memory_id,
+                    operation="update",
+                    payload=payload,
+                    idempotency_key=idempotency_key,
+                    operation_id=operation_id,
+                    request_digest=request_digest,
+                )
+                durable_operation_id = record.operation_id
 
         # Always re-upsert with re-embedding (simpler and ensures consistency)
         vector = self.embedder.encode_single(memory.text)
-        self.qdrant.upsert(
-            collection_name=collection,
-            id=memory.id,
-            vector=vector,
-            payload=memory.model_dump(mode="json"),
-        )
+        try:
+            self.qdrant.upsert(
+                collection_name=collection,
+                id=memory.id,
+                vector=vector,
+                payload=memory.model_dump(mode="json"),
+            )
 
-        # Update cache
-        await self.redis.set_memory(memory.id, memory.model_dump(mode="json"))
-        await self._mark_bm25_dirty(memory.user_id)
+            # Update cache
+            await self.redis.set_memory(memory.id, memory.model_dump(mode="json"))
+            await self._mark_bm25_dirty(memory.user_id)
+        except Exception as exc:
+            if coordinator is not None and durable_operation_id is not None:
+                coordinator.fail(durable_operation_id, str(exc), retryable=True)
+            raise
+
+        if coordinator is not None and durable_operation_id is not None:
+            if coordinator.is_tombstoned(memory_id):
+                # Lost a race with deletion: remove the stale upsert and do not
+                # advance the entity as live/visible.
+                try:
+                    self.qdrant.delete(collection_name=collection, ids=[memory_id])
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Failed to remove stale upsert for %s: %s", memory_id, exc)
+                coordinator.store.compensate_operation(
+                    durable_operation_id, "tombstoned_during_update"
+                )
+                await self.redis.delete_memory(memory_id)
+                return None
+            coordinator.complete(
+                durable_operation_id,
+                result=memory.model_dump(mode="json"),
+                mark_version={
+                    "memory_id": memory.id,
+                    "user_id": memory.user_id,
+                    "deleted": False,
+                    "create": False,
+                },
+            )
 
         logger.info(f"Updated memory {memory_id}")
         return memory
 
-    async def delete_memory(self, memory_id: str, user_id: Optional[str] = None) -> bool:
+    async def delete_memory(
+        self,
+        memory_id: str,
+        user_id: Optional[str] = None,
+        expected_version: Optional[int] = None,
+        idempotency_key: Optional[str] = None,
+        operation_id: Optional[str] = None,
+        reason: str = "deleted",
+    ) -> bool:
         """
         Delete a memory.
 
         Args:
             memory_id: Memory identifier
             user_id: Optional user ID for authorization
+            expected_version: Optional optimistic-concurrency version
+            idempotency_key: Optional caller-supplied idempotency key
+            operation_id: Optional externally supplied operation ID
+            reason: Durable tombstone reason (deleted, expired, retention, ...)
 
         Returns:
             True if deleted, False otherwise
         """
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None and coordinator.is_tombstoned(memory_id):
+            if coordinator is not None and idempotency_key and user_id:
+                existing = coordinator.store.get_operation_by_idempotency(user_id, idempotency_key)
+                if (
+                    existing is not None
+                    and existing.memory_id == memory_id
+                    and existing.status == "completed"
+                ):
+                    return True
+            return False
+
         # Acquire lock using the lock manager (atomic operation)
         lock = await _memory_lock_manager.acquire(memory_id)
 
@@ -651,14 +889,82 @@ class MemoryManagementService:
             collection = memory.collection_name(
                 self.qdrant.collection_facts, self.qdrant.collection_prefs
             )
-            self.qdrant.delete(collection_name=collection, ids=[memory_id])
-            self.retriever.remove_from_corpus([memory_id], collection)
+            durable_operation_id: Optional[str] = None
+            if coordinator is not None:
+                request_data = {
+                    "op": "delete",
+                    "memory_id": memory_id,
+                    "user_id": memory.user_id,
+                    "expected_version": expected_version,
+                    "reason": reason,
+                }
+                request_digest = request_hash(request_data)
+                if idempotency_key is not None:
+                    existing = coordinator.store.get_operation_by_idempotency(
+                        memory.user_id, idempotency_key
+                    )
+                    if existing is not None:
+                        if existing.request_hash != request_digest:
+                            raise IdempotencyConflictError(
+                                "Idempotency key was reused with a different request payload"
+                            )
+                        if existing.status == "completed":
+                            return True
+                        if existing.memory_id != memory_id:
+                            raise IdempotencyConflictError(
+                                "Idempotency key belongs to a different memory"
+                            )
+                        durable_operation_id = existing.operation_id
+                        if existing.status == "failed":
+                            coordinator.store.retry_operation(existing.operation_id)
+                coordinator.store.check_version(memory_id, expected_version)
+                payload = {
+                    "memory": memory.model_dump(mode="json"),
+                    "collection": collection,
+                    "reason": reason,
+                }
+                if durable_operation_id is None:
+                    record, _ = coordinator.begin(
+                        user_id=memory.user_id,
+                        memory_id=memory_id,
+                        operation="delete",
+                        payload=payload,
+                        idempotency_key=idempotency_key,
+                        operation_id=operation_id,
+                        request_digest=request_digest,
+                        tombstone_reason=reason,
+                        tombstone_metadata={
+                            "expected_version": expected_version,
+                            "reason": reason,
+                        },
+                    )
+                    durable_operation_id = record.operation_id
 
-            # Delete from Redis cache
-            await self.redis.delete_memory(memory_id)
+            try:
+                self.qdrant.delete(collection_name=collection, ids=[memory_id])
+                self.retriever.remove_from_corpus([memory_id], collection)
 
-            # Invalidate BM25 corpus for this user across all workers
-            await self._mark_bm25_dirty(memory.user_id)
+                # Delete from Redis cache
+                await self.redis.delete_memory(memory_id)
+
+                # Invalidate BM25 corpus for this user across all workers
+                await self._mark_bm25_dirty(memory.user_id)
+            except Exception as exc:
+                if coordinator is not None and durable_operation_id is not None:
+                    coordinator.fail(durable_operation_id, str(exc), retryable=True)
+                raise
+
+            if coordinator is not None and durable_operation_id is not None:
+                coordinator.complete(
+                    durable_operation_id,
+                    result={"deleted": True, "memory_id": memory_id, "reason": reason},
+                    mark_version={
+                        "memory_id": memory_id,
+                        "user_id": memory.user_id,
+                        "deleted": True,
+                        "create": False,
+                    },
+                )
 
             logger.info(f"Deleted memory {memory_id}")
             return True
@@ -702,6 +1008,10 @@ class MemoryManagementService:
             List of memories
         """
         memories = []
+        coordinator = getattr(self, "mutation_coordinator", None)
+        tombstoned_ids = (
+            coordinator.store.get_tombstone_ids(user_id) if coordinator is not None else set()
+        )
 
         # Build filter
         query_filter = dict(filters or {})
@@ -715,12 +1025,14 @@ class MemoryManagementService:
                 results = self.qdrant.scroll(
                     collection_name=collection,
                     filters=query_filter,
-                    limit=limit * 2,  # Get more for filtering
+                    limit=limit * 2 + len(tombstoned_ids),  # Get more for filtering
                 )
                 for result in results:
                     payload = result["payload"]
                     memory = Memory(**payload)
                     if memory.user_id != user_id:
+                        continue
+                    if memory.id in tombstoned_ids:
                         continue
 
                     # Apply advanced filters
@@ -965,6 +1277,10 @@ class MemoryManagementService:
         """
         # Cache entries are scoped to a user write version; mutations supersede
         # existing query cache entries without scanning Redis keys.
+        coordinator = getattr(self, "mutation_coordinator", None)
+        tombstoned_ids = (
+            coordinator.store.get_tombstone_ids(user_id) if coordinator is not None else set()
+        )
         bm25_ts_key = f"hippocampai:bm25_write_ts:{user_id}"
         last_write_raw = await self.redis.store.get(bm25_ts_key)
         last_write_ts = float(last_write_raw) if last_write_raw is not None else 0.0
@@ -977,6 +1293,7 @@ class MemoryManagementService:
             results = [RetrievalResult(**result) for result in cached_results]
             if all(
                 result.memory.user_id == user_id
+                and result.memory.id not in tombstoned_ids
                 and not result.memory.is_expired()
                 and not result.memory.is_archived
                 and (session_id is None or result.memory.session_id == session_id)
@@ -989,14 +1306,19 @@ class MemoryManagementService:
             await loop.run_in_executor(None, self.retriever.rebuild_bm25, user_id)
             logger.debug(f"BM25 rebuilt for user {user_id} (write_ts={last_write_ts:.3f})")
 
+        candidate_k = k
+        if tombstoned_ids:
+            candidate_k = min(k + len(tombstoned_ids), max(k, self.retriever.top_k_qdrant))
         results = self.retriever.retrieve(
             query=query,
             user_id=user_id,
             session_id=session_id,
-            k=k,
+            k=candidate_k,
             filters=filters,
             weight_overrides=custom_weights,
         )
+        if tombstoned_ids:
+            results = [result for result in results if result.memory.id not in tombstoned_ids][:k]
 
         # Cache the results
         serialized_results = [result.model_dump(mode="json") for result in results]
@@ -1288,11 +1610,164 @@ JSON:"""
 
         for memory in memories:
             if memory.expires_at and now > memory.expires_at:
-                await self.delete_memory(memory.id)
+                await self.delete_memory(memory.id, reason="expired")
                 expired_count += 1
 
         logger.info(f"Expired {expired_count} memories")
         return expired_count
+
+    async def reconcile_pending_mutations(self, limit: int = 100) -> dict[str, Any]:
+        """Replay durable pending mutations into Qdrant/cache idempotently.
+
+        This is intentionally eventual consistency: metadata/tombstone writes
+        and Qdrant writes are not one atomic transaction. Pending operations are
+        replayed until completion; create/update replays are compensated if the
+        memory has since been tombstoned so deleted memories cannot resurrect.
+        """
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is None:
+            return {
+                "enabled": False,
+                "checked": 0,
+                "completed": 0,
+                "compensated": 0,
+                "failed": 0,
+                "errors": [],
+            }
+        result: dict[str, Any] = {
+            "enabled": True,
+            "checked": 0,
+            "completed": 0,
+            "compensated": 0,
+            "failed": 0,
+            "errors": [],
+        }
+        # Import request data classes locally to avoid circular imports.
+        for record in coordinator.store.list_pending_operations(limit=limit):
+            result["checked"] += 1
+            if record.operation in {"create", "update"} and coordinator.is_tombstoned(
+                record.memory_id
+            ):
+                coordinator.store.compensate_operation(
+                    record.operation_id, "tombstoned_before_replay"
+                )
+                result["compensated"] += 1
+                continue
+            try:
+                payload = record.payload
+                if record.operation in {"create", "update"}:
+                    memory_data = payload.get("memory")
+                    if not isinstance(memory_data, dict):
+                        raise ValueError("Pending mutation payload missing memory snapshot")
+                    memory = Memory(**memory_data)
+                    collection = payload.get("collection") or memory.collection_name(
+                        self.qdrant.collection_facts, self.qdrant.collection_prefs
+                    )
+                    vector = self.embedder.encode_single(memory.text)
+                    self.qdrant.upsert(
+                        collection_name=collection,
+                        id=memory.id,
+                        vector=vector,
+                        payload=memory.model_dump(mode="json"),
+                    )
+                    await self.redis.set_memory(memory.id, memory.model_dump(mode="json"))
+                    await self._mark_bm25_dirty(memory.user_id)
+                    is_new = (
+                        record.operation == "create"
+                        and coordinator.store.get_current_version(memory.id) == 0
+                    )
+                    coordinator.complete(
+                        record.operation_id,
+                        result=memory.model_dump(mode="json"),
+                        mark_version={
+                            "memory_id": memory.id,
+                            "user_id": memory.user_id,
+                            "deleted": False,
+                            "create": is_new,
+                        },
+                    )
+                elif record.operation == "delete":
+                    memory_data = payload.get("memory")
+                    collection = payload.get("collection")
+                    if not collection:
+                        if not isinstance(memory_data, dict):
+                            raise ValueError("Delete payload missing collection")
+                        collection = Memory(**memory_data).collection_name(
+                            self.qdrant.collection_facts, self.qdrant.collection_prefs
+                        )
+                    self.qdrant.delete(collection_name=collection, ids=[record.memory_id])
+                    self.retriever.remove_from_corpus([record.memory_id], collection)
+                    await self.redis.delete_memory(record.memory_id)
+                    await self._mark_bm25_dirty(record.user_id)
+                    coordinator.complete(
+                        record.operation_id,
+                        result={"deleted": True, "memory_id": record.memory_id},
+                        mark_version={
+                            "memory_id": record.memory_id,
+                            "user_id": record.user_id,
+                            "deleted": True,
+                            "create": False,
+                        },
+                    )
+                else:
+                    raise ValueError(f"Unsupported pending operation: {record.operation}")
+                result["completed"] += 1
+            except Exception as exc:  # noqa: BLE001
+                coordinator.fail(record.operation_id, str(exc), retryable=True)
+                result["failed"] += 1
+                result["errors"].append(
+                    {
+                        "operation_id": record.operation_id,
+                        "memory_id": record.memory_id,
+                        "operation": record.operation,
+                        "error": type(exc).__name__,
+                    }
+                )
+        return result
+
+    def reconcile_orphan_memories(
+        self, user_id: Optional[str] = None, limit: int = 10000
+    ) -> dict[str, Any]:
+        """Detect and purge Qdrant records hidden by durable tombstones."""
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is None:
+            return {
+                "enabled": False,
+                "orphans_found": 0,
+                "orphans_deleted": 0,
+                "collections": [],
+            }
+        result = coordinator.purge_orphans(self.qdrant, user_id=user_id, limit=limit)
+        return {"enabled": True, **result}
+
+    def consistency_status(self) -> dict[str, Any]:
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is None:
+            return {"enabled": False}
+        return {"enabled": True, **coordinator.status()}
+
+    def list_consistency_operations(
+        self,
+        *,
+        status: Optional[str] = None,
+        user_id: Optional[str] = None,
+        memory_id: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is None:
+            return []
+        return coordinator.list_operations(
+            status=status, user_id=user_id, memory_id=memory_id, limit=limit
+        )
+
+    def list_tombstones(
+        self, user_id: Optional[str] = None, limit: int = 1000
+    ) -> list[dict[str, Any]]:
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is None:
+            return []
+        return [item.to_dict() for item in coordinator.store.list_tombstones(user_id, limit=limit)]
 
     async def detect_memory_conflicts(
         self,

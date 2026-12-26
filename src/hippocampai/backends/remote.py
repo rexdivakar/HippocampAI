@@ -302,8 +302,8 @@ class RemoteBackend(BaseBackend):
         """Delete multiple memories via API."""
         payload = {"memory_ids": memory_ids}
         try:
-            self._post("/v1/memories/batch/delete", payload)
-            return True
+            result = self._delete("/v1/memories/batch", payload)
+            return bool(result.get("success", False)) if isinstance(result, dict) else True
         except Exception as e:
             logger.error(f"Batch delete failed: {e}")
             return False

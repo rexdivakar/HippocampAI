@@ -1,15 +1,84 @@
 """Trigger manager for event-driven memory actions."""
 
+import ipaddress
 import logging
+import os
 import re
+import socket
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
+
+
+def validate_webhook_url(url: str, allow_private: Optional[bool] = None) -> str:
+    """Validate a webhook URL and reject SSRF targets by default.
+
+    Allows only explicit HTTP(S) URLs without credentials. Unless private
+    webhooks are explicitly opted into via ``allow_private=True`` or
+    ``TRIGGER_WEBHOOK_ALLOW_PRIVATE=true``, localhost/loopback/private/link-local/
+    reserved/multicast/unspecified IP targets are rejected, including hostnames
+    that resolve to them. Redirects and environment proxies are disabled by the
+    HTTP client when firing so internal targets cannot be reached via redirect.
+    """
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("Webhook URL must be a non-empty string")
+    url = url.strip()
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Webhook URL must be an explicit http(s) URL")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Webhook URL must not contain credentials")
+
+    if allow_private is None:
+        allow_private = os.getenv("TRIGGER_WEBHOOK_ALLOW_PRIVATE", "false").lower() == "true"
+    if allow_private:
+        return url
+
+    hostname = parsed.hostname.rstrip(".").lower()
+    if hostname == "localhost" or hostname.endswith(".localhost"):
+        raise ValueError("Webhook URL must not target localhost or private networks")
+
+    def _reject_forbidden(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            raise ValueError("Webhook URL must not target localhost or private networks")
+
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as exc:
+        raise ValueError("Webhook URL has an invalid port") from exc
+
+    try:
+        literal = ipaddress.ip_address(hostname)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        _reject_forbidden(literal)
+        return url
+
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError(f"Webhook hostname could not be resolved: {hostname}") from exc
+    if not infos:
+        raise ValueError(f"Webhook hostname could not be resolved: {hostname}")
+    for info in infos:
+        _reject_forbidden(ipaddress.ip_address(info[4][0]))
+    return url
 
 
 class TriggerEvent(str, Enum):
@@ -83,6 +152,8 @@ class TriggerManager:
         Returns:
             The registered Trigger.
         """
+        if trigger.action == TriggerAction.WEBHOOK:
+            validate_webhook_url(str(trigger.action_config.get("url") or ""))
         self._triggers[trigger.id] = trigger
         logger.info(
             f"Registered trigger '{trigger.name}' (id={trigger.id}) "
@@ -255,6 +326,7 @@ class TriggerManager:
         url = trigger.action_config.get("url")
         if not url:
             raise ValueError("Webhook trigger missing 'url' in action_config")
+        validate_webhook_url(str(url))
 
         try:
             import httpx
@@ -266,8 +338,10 @@ class TriggerManager:
                 "memory": memory_data,
                 "fired_at": datetime.now(timezone.utc).isoformat(),
             }
-            with httpx.Client(timeout=self.webhook_timeout) as http_client:
-                response = http_client.post(url, json=payload)
+            with httpx.Client(
+                timeout=self.webhook_timeout, follow_redirects=False, trust_env=False
+            ) as http_client:
+                response = http_client.post(str(url), json=payload)
                 response.raise_for_status()
             logger.info(f"Webhook fired to {url}, status={response.status_code}")
         except ImportError:

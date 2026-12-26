@@ -6,6 +6,7 @@ from hippocampai.triggers.trigger_manager import (
     TriggerCondition,
     TriggerEvent,
     TriggerManager,
+    validate_webhook_url,
 )
 
 __all__ = [
@@ -14,4 +15,5 @@ __all__ = [
     "TriggerCondition",
     "TriggerEvent",
     "TriggerManager",
+    "validate_webhook_url",
 ]

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from hippocampai.api.deps import get_memory_client
-from hippocampai.api.tenant_scope import authenticated_owner
+from hippocampai.api.tenant_scope import authenticated_owner, require_owner
 from hippocampai.client import MemoryClient
 
 logger = logging.getLogger(__name__)
@@ -110,9 +110,13 @@ def _check_enabled(client: MemoryClient) -> None:
 @router.post("/intents", response_model=IntentResponse)
 def create_intent(
     request: CreateIntentRequest,
+    http_request: Request,
     client: MemoryClient = Depends(get_memory_client),
 ) -> IntentResponse:
     """Create a prospective intent with explicit fields."""
+    actor = authenticated_owner(http_request, write=True)
+    if actor is not None:
+        require_owner(actor, request.user_id)
     _check_enabled(client)
 
     from hippocampai.prospective.prospective_memory import (
@@ -147,9 +151,13 @@ def create_intent(
 @router.post("/intents:parse", response_model=IntentResponse)
 def parse_intent(
     request: ParseIntentRequest,
+    http_request: Request,
     client: MemoryClient = Depends(get_memory_client),
 ) -> IntentResponse:
     """Create a prospective intent from natural language."""
+    actor = authenticated_owner(http_request, write=True)
+    if actor is not None:
+        require_owner(actor, request.user_id)
     _check_enabled(client)
     intent = client.prospective.create_intent_from_natural_language(
         user_id=request.user_id,
@@ -160,11 +168,15 @@ def parse_intent(
 
 @router.get("/intents", response_model=list[IntentResponse])
 def list_intents(
+    http_request: Request,
     user_id: str = Query(...),
     status: Optional[str] = Query(default=None),
     client: MemoryClient = Depends(get_memory_client),
 ) -> list[IntentResponse]:
     """List prospective intents for a user."""
+    actor = authenticated_owner(http_request, write=False)
+    if actor is not None:
+        require_owner(actor, user_id)
     _check_enabled(client)
 
     status_filter = None
@@ -197,10 +209,14 @@ def get_intent(
 @router.put("/intents/{intent_id}/cancel", response_model=IntentResponse)
 def cancel_intent(
     intent_id: str,
+    http_request: Request,
     user_id: str = Query(...),
     client: MemoryClient = Depends(get_memory_client),
 ) -> IntentResponse:
     """Cancel a pending intent."""
+    actor = authenticated_owner(http_request, write=True)
+    if actor is not None:
+        require_owner(actor, user_id)
     _check_enabled(client)
     intent = client.prospective.cancel_intent(intent_id, user_id)
     if intent is None:
@@ -211,10 +227,14 @@ def cancel_intent(
 @router.put("/intents/{intent_id}/complete", response_model=IntentResponse)
 def complete_intent(
     intent_id: str,
+    http_request: Request,
     user_id: str = Query(...),
     client: MemoryClient = Depends(get_memory_client),
 ) -> IntentResponse:
     """Mark a triggered intent as completed."""
+    actor = authenticated_owner(http_request, write=True)
+    if actor is not None:
+        require_owner(actor, user_id)
     _check_enabled(client)
     intent = client.prospective.complete_intent(intent_id, user_id)
     if intent is None:
@@ -225,9 +245,13 @@ def complete_intent(
 @router.post("/evaluate", response_model=list[IntentResponse])
 def evaluate_context(
     request: EvaluateContextRequest,
+    http_request: Request,
     client: MemoryClient = Depends(get_memory_client),
 ) -> list[IntentResponse]:
     """Evaluate context against pending event-based intents."""
+    actor = authenticated_owner(http_request, write=True)
+    if actor is not None:
+        require_owner(actor, request.user_id)
     _check_enabled(client)
     triggered = client.prospective.evaluate_context(
         user_id=request.user_id,
@@ -240,9 +264,13 @@ def evaluate_context(
 @router.post("/consolidate")
 def consolidate_intents(
     request: ConsolidateRequest,
+    http_request: Request,
     client: MemoryClient = Depends(get_memory_client),
 ) -> dict[str, Any]:
     """Consolidate redundant intents for a user."""
+    actor = authenticated_owner(http_request, write=True)
+    if actor is not None:
+        require_owner(actor, request.user_id)
     _check_enabled(client)
     consolidated = client.prospective.consolidate_intents(request.user_id)
     return {
@@ -254,9 +282,13 @@ def consolidate_intents(
 @router.post("/expire")
 def expire_intents(
     request: ExpireRequest,
+    http_request: Request,
     client: MemoryClient = Depends(get_memory_client),
 ) -> dict[str, Any]:
     """Force-expire stale intents."""
+    actor = authenticated_owner(http_request, write=True)
+    if actor is not None and request.user_id is not None:
+        require_owner(actor, request.user_id)
     _check_enabled(client)
     expired_count = client.prospective.expire_stale_intents(user_id=request.user_id)
     return {

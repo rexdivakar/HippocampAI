@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from hippocampai.api.deps import get_memory_client
-from hippocampai.api.tenant_scope import authenticated_owner
+from hippocampai.api.tenant_scope import authenticated_owner, require_owner
 from hippocampai.client import MemoryClient
 from hippocampai.triggers.trigger_manager import (
     Trigger,
@@ -43,9 +43,13 @@ class TriggerResponse(BaseModel):
 @router.post("/triggers", response_model=TriggerResponse)
 def register_trigger(
     request: TriggerCreateRequest,
+    http_request: Request,
     client: MemoryClient = Depends(get_memory_client),
 ) -> TriggerResponse:
     """Register a new trigger."""
+    actor = authenticated_owner(http_request, write=True)
+    if actor is not None:
+        require_owner(actor, request.user_id)
     try:
         event = TriggerEvent(request.event)
     except ValueError:
@@ -82,7 +86,10 @@ def register_trigger(
         action_config=request.action_config,
     )
 
-    registered = client.trigger_manager.register_trigger(trigger)
+    try:
+        registered = client.trigger_manager.register_trigger(trigger)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return TriggerResponse(
         id=registered.id,
@@ -97,10 +104,14 @@ def register_trigger(
 
 @router.get("/triggers")
 def list_triggers(
+    http_request: Request,
     user_id: str = Query(...),
     client: MemoryClient = Depends(get_memory_client),
 ) -> list[TriggerResponse]:
     """List all triggers for a user."""
+    actor = authenticated_owner(http_request, write=False)
+    if actor is not None:
+        require_owner(actor, user_id)
     triggers = client.trigger_manager.list_triggers(user_id)
     return [
         TriggerResponse(
@@ -119,10 +130,14 @@ def list_triggers(
 @router.delete("/triggers/{trigger_id}")
 def remove_trigger(
     trigger_id: str,
+    http_request: Request,
     user_id: str = Query(...),
     client: MemoryClient = Depends(get_memory_client),
 ) -> dict[str, Any]:
     """Remove a trigger."""
+    actor = authenticated_owner(http_request, write=True)
+    if actor is not None:
+        require_owner(actor, user_id)
     removed = client.trigger_manager.remove_trigger(trigger_id, user_id)
     if not removed:
         raise HTTPException(status_code=404, detail="Trigger not found or unauthorized")

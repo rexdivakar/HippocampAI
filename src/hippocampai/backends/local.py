@@ -168,7 +168,20 @@ class LocalBackend(BaseBackend):
             ):
                 kwargs["ttl_days"] = int(ttl_val) if ttl_val is not None else None
 
-        return self._client.remember(text, user_id, **kwargs)
+        stored = self._client.remember(text, user_id, **kwargs)
+        if stored is None:
+            return stored
+        updates: dict[str, Any] = {}
+        metadata_updates = {key: value for key, value in (metadata or {}).items() if key != "type"}
+        if metadata_updates:
+            updates["metadata"] = metadata_updates
+        if expires_at is not None:
+            updates["expires_at"] = expires_at
+        if updates:
+            updated = self._client.update_memory(stored.id, **updates)
+            if updated is not None:
+                return updated
+        return stored
 
     def recall(
         self,
@@ -191,11 +204,8 @@ class LocalBackend(BaseBackend):
 
     def get_memory(self, memory_id: str) -> Optional[Memory]:
         """Get a memory by ID using MemoryClient."""
-        # MemoryClient doesn't have get_memory, so we'll use get_memories with a filter
         try:
-            # This is a workaround - we don't have a direct way to get by ID
-            # For now, return None as we can't efficiently implement this
-            return None
+            return self._client.get_memory(memory_id)
         except Exception:
             return None
 

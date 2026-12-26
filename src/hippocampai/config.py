@@ -34,6 +34,10 @@ class Config(BaseSettings):
     # Auth/admin metadata database: SQLite standalone default, PostgreSQL optional.
     db_type: Literal["sqlite", "postgres"] = Field(default="sqlite", validation_alias="DB_TYPE")
     sqlite_path: str = Field(default="data/hippocampai_auth.db", validation_alias="SQLITE_PATH")
+    # Durable mutation coordination (SQLite outbox/tombstones/versions in SQLITE_PATH).
+    enable_mutation_coordination: bool = Field(
+        default=True, validation_alias="ENABLE_MUTATION_COORDINATION"
+    )
 
     # Durable background jobs: SQLite default, in-memory legacy mode optional.
     jobs_backend: Literal["sqlite", "memory"] = Field(

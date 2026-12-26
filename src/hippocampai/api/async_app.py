@@ -22,6 +22,11 @@ from hippocampai.api.tenant_scope import (
     require_write_user,
 )
 from hippocampai.config import get_config
+from hippocampai.consistency import (
+    IdempotencyConflictError,
+    TombstonedMemoryError,
+    VersionConflictError,
+)
 from hippocampai.embed.embedder import get_embedder
 from hippocampai.models.memory import Memory, RetrievalResult
 from hippocampai.pipeline.conflict_resolution import ConflictResolutionStrategy
@@ -123,6 +128,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "No LLM configured. Conversation extraction and LLM-based consolidation will not be available."
         )
 
+    # Initialize durable mutation coordination (SQLite metadata DB by default).
+    mutation_store = None
+    if config.enable_mutation_coordination:
+        from hippocampai.consistency import MutationStore
+
+        mutation_store = MutationStore(config.sqlite_path)
+        app.state.mutation_store = mutation_store
+        logger.info(
+            "Mutation coordination initialized (sqlite=%s)",
+            config.sqlite_path,
+        )
+    else:
+        app.state.mutation_store = None
+
     # Initialize service
     _service = MemoryManagementService(
         qdrant_store=qdrant,
@@ -132,7 +151,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         llm=llm,
         weights=config.get_weights(),
         half_lives=config.get_half_lives(),
+        mutation_store=mutation_store,
     )
+    if mutation_store is not None:
+        try:
+            replayed = await _service.reconcile_pending_mutations(limit=100)
+            if replayed.get("checked"):
+                logger.info("Reconciled pending memory mutations at startup: %s", replayed)
+        except Exception as reconcile_err:  # noqa: BLE001
+            logger.warning(
+                "Startup mutation reconciliation deferred: %s", type(reconcile_err).__name__
+            )
 
     # Initialize background tasks (if enabled)
     if config.enable_background_tasks:
@@ -337,6 +366,28 @@ try:
 except ImportError as e:
     logger.warning(f"Could not load audit routes: {e}")
 
+# Feature routers: mount the same customer-facing APIs exposed by the legacy
+# app on the async/standalone API surface (tenant scope is enforced globally by
+# AuthMiddleware and by route-level ownership checks where path-only IDs exist).
+for _module_name, _router_name in (
+    ("context_routes", "router"),
+    ("feedback_routes", "router"),
+    ("bitemporal_routes", "router"),
+    ("prospective_routes", "router"),
+    ("procedural_routes", "router"),
+    ("trigger_routes", "router"),
+    ("consolidation_routes", "router"),
+    ("compaction_routes", "router"),
+    ("dashboard_routes", "router"),
+    ("session_routes", "router"),
+    ("migration_routes", "router"),
+):
+    try:
+        _module = __import__(f"hippocampai.api.{_module_name}", fromlist=[_router_name])
+        app.include_router(getattr(_module, _router_name))
+    except ImportError as e:
+        logger.warning("Could not load %s: %s", _module_name, e)
+
 
 # Dependency to get service
 def get_service() -> MemoryManagementService:
@@ -344,6 +395,16 @@ def get_service() -> MemoryManagementService:
     if _service is None:
         raise HTTPException(status_code=500, detail="Service not initialized")
     return _service
+
+
+# Register consistency routes after get_service exists (avoids circular import).
+try:
+    from hippocampai.api.consistency_routes import router as consistency_router
+
+    app.include_router(consistency_router)
+    logger.info("Consistency routes registered successfully")
+except ImportError as e:
+    logger.warning(f"Could not load consistency routes: {e}")
 
 
 async def _audit_event(
@@ -401,6 +462,49 @@ async def _require_owned_write(
     if actor is not None:
         for memory_id in ids:
             require_memory_owner(actor, await service.get_memory(memory_id, track_access=False))
+
+
+def _idempotency_key(request: Optional[Request]) -> Optional[str]:
+    if request is None:
+        return None
+    key = request.headers.get("Idempotency-Key")
+    if key is None:
+        return None
+    key = key.strip()
+    if not key or len(key) > 255:
+        raise HTTPException(
+            status_code=400, detail="Idempotency-Key must be 1-255 non-whitespace chars"
+        )
+    return key
+
+
+def _expected_version(request: Optional[Request]) -> Optional[int]:
+    if request is None:
+        return None
+    raw = request.headers.get("If-Match") or request.headers.get("X-Expected-Version")
+    if not raw:
+        return None
+    raw = raw.strip()
+    if raw.startswith("W/"):
+        raw = raw[2:].strip()
+    raw = raw.strip('"')
+    if raw in {"", "*"}:
+        return None
+    try:
+        version = int(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Expected-version must be an integer") from exc
+    if version < 0:
+        raise HTTPException(status_code=400, detail="Expected-version must be >= 0")
+    return version
+
+
+def _set_etag(
+    response: Optional[Response], service: MemoryManagementService, memory_id: str
+) -> None:
+    coordinator = getattr(service, "mutation_coordinator", None)
+    if response is not None and coordinator is not None:
+        response.headers["ETag"] = f'"{coordinator.store.get_current_version(memory_id)}"'
 
 
 # ============================================================================
@@ -554,10 +658,12 @@ async def get_stats(service: MemoryManagementService = Depends(get_service)) -> 
 )
 async def create_memory(
     request: MemoryCreate,
+    http_request: Request = None,  # type: ignore[assignment]
     skip_duplicate_check: bool = False,
     service: MemoryManagementService = Depends(get_service),
 ) -> Memory:
     """Create a new memory with optional deduplication check."""
+    idempotency_key = _idempotency_key(http_request)
     try:
         # Resolve policy per request; never mutate the shared service.
         strategy = None
@@ -594,6 +700,7 @@ async def create_memory(
                 check_conflicts=True,
                 auto_resolve_conflicts=auto_resolve,
                 resolution_strategy=strategy,
+                idempotency_key=idempotency_key,
             )
             await _audit_event(
                 "memory_create",
@@ -629,6 +736,10 @@ async def create_memory(
 
     except HTTPException:
         raise
+    except IdempotencyConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except TombstonedMemoryError as e:
+        raise HTTPException(status_code=410, detail=str(e)) from e
     except ValueError as e:
         # Handle validation errors
         logger.warning(f"Validation error in create_memory: {e}")
@@ -981,9 +1092,13 @@ async def get_memory(
 async def update_memory(
     memory_id: str,
     request: MemoryUpdate,
+    http_request: Request = None,  # type: ignore[assignment]
+    response: Response = None,  # type: ignore[assignment]
     service: MemoryManagementService = Depends(get_service),
 ) -> Memory:
-    """Update an existing memory."""
+    """Update an existing memory with optional optimistic concurrency (If-Match)."""
+    expected_version = _expected_version(http_request)
+    idempotency_key = _idempotency_key(http_request)
     try:
         memory = await service.update_memory(
             memory_id=memory_id,
@@ -992,9 +1107,12 @@ async def update_memory(
             tags=request.tags,
             metadata=request.metadata,
             expires_at=request.expires_at,
+            expected_version=expected_version,
+            idempotency_key=idempotency_key,
         )
         if not memory:
             raise HTTPException(status_code=404, detail="Memory not found")
+        _set_etag(response, service, memory_id)
         await _audit_event(
             "memory_update",
             f"Memory updated: {memory_id}",
@@ -1005,6 +1123,12 @@ async def update_memory(
         return memory
     except HTTPException:
         raise
+    except VersionConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except IdempotencyConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except TombstonedMemoryError as e:
+        raise HTTPException(status_code=410, detail=str(e)) from e
     except Exception as e:
         logger.error(f"Update memory failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
@@ -1013,12 +1137,21 @@ async def update_memory(
 @app.delete("/v1/memories/{memory_id}", dependencies=[Depends(_require_owned_write)])
 async def delete_memory(
     memory_id: str,
+    http_request: Request = None,  # type: ignore[assignment]
     user_id: Optional[str] = None,
     service: MemoryManagementService = Depends(get_service),
 ) -> dict[str, Any]:
-    """Delete a memory."""
+    """Delete a memory with durable tombstone and optional version/idempotency checks."""
+    expected_version = _expected_version(http_request)
+    idempotency_key = _idempotency_key(http_request)
     try:
-        deleted = await service.delete_memory(memory_id, user_id)
+        deleted = await service.delete_memory(
+            memory_id,
+            user_id,
+            expected_version=expected_version,
+            idempotency_key=idempotency_key,
+            reason="deleted",
+        )
         if not deleted:
             raise HTTPException(status_code=404, detail="Memory not found or unauthorized")
         await _audit_event(
@@ -1031,6 +1164,10 @@ async def delete_memory(
         return {"success": True, "memory_id": memory_id}
     except HTTPException:
         raise
+    except VersionConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except IdempotencyConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except Exception as e:
         logger.error(f"Delete memory failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
@@ -1129,10 +1266,17 @@ async def trigger_background_consolidate(
     dependencies=[Depends(require_write_user)],
 )
 async def remember(
-    request: MemoryCreate, service: MemoryManagementService = Depends(get_service)
+    request: MemoryCreate,
+    http_request: Request = None,  # type: ignore[assignment]
+    service: MemoryManagementService = Depends(get_service),
 ) -> Memory:
     """Legacy endpoint: Create a memory."""
-    return await create_memory(request, skip_duplicate_check=False, service=service)
+    return await create_memory(
+        request,
+        http_request,
+        skip_duplicate_check=False,
+        service=service,
+    )
 
 
 @app.post(
@@ -1157,6 +1301,120 @@ async def extract(
 ) -> list[Memory]:
     """Legacy endpoint: Extract from conversation."""
     return await extract_from_conversation(request, service)
+
+
+class LegacyUpdateMemoryRequest(BaseModel):
+    """Legacy PATCH /v1/memories:update request with memory_id in the body."""
+
+    memory_id: str
+    text: Optional[str] = None
+    importance: Optional[float] = Field(default=None, ge=0.0, le=10.0)
+    tags: Optional[list[str]] = None
+    metadata: Optional[dict[str, Any]] = None
+    expires_at: Optional[datetime] = None
+
+
+@app.post(
+    "/v1/memories:get",
+    response_model=list[Memory],
+    dependencies=[Depends(require_read_user)],
+)
+async def legacy_get_memories(
+    request: MemoryQuery, service: MemoryManagementService = Depends(get_service)
+) -> list[Memory]:
+    """Legacy endpoint: get memories with filtering (RemoteBackend/SDK parity)."""
+    return await service.get_memories(
+        user_id=request.user_id,
+        filters=request.filters,
+        limit=request.limit,
+        memory_type=request.memory_type,
+        tags=request.tags,
+        importance_min=request.importance_min,
+        importance_max=request.importance_max,
+        created_after=request.created_after,
+        created_before=request.created_before,
+        updated_after=request.updated_after,
+        updated_before=request.updated_before,
+        search_text=request.search_text,
+    )
+
+
+@app.patch(
+    "/v1/memories:update",
+    response_model=Memory,
+    dependencies=[Depends(_require_owned_write)],
+)
+async def legacy_update_memory(
+    request: LegacyUpdateMemoryRequest,
+    http_request: Request = None,  # type: ignore[assignment]
+    response: Response = None,  # type: ignore[assignment]
+    service: MemoryManagementService = Depends(get_service),
+) -> Memory:
+    """Legacy endpoint: update a memory by body memory_id."""
+    expected_version = _expected_version(http_request)
+    idempotency_key = _idempotency_key(http_request)
+    try:
+        memory = await service.update_memory(
+            memory_id=request.memory_id,
+            text=request.text,
+            importance=request.importance,
+            tags=request.tags,
+            metadata=request.metadata,
+            expires_at=request.expires_at,
+            expected_version=expected_version,
+            idempotency_key=idempotency_key,
+        )
+        if not memory:
+            raise HTTPException(status_code=404, detail="Memory not found")
+        _set_etag(response, service, request.memory_id)
+        return memory
+    except HTTPException:
+        raise
+    except (VersionConflictError, IdempotencyConflictError) as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except TombstonedMemoryError as e:
+        raise HTTPException(status_code=410, detail=str(e)) from e
+
+
+@app.delete(
+    "/v1/memories:delete",
+    dependencies=[Depends(_require_owned_write)],
+)
+async def legacy_delete_memory(
+    request: MemoryDelete,
+    http_request: Request = None,  # type: ignore[assignment]
+    service: MemoryManagementService = Depends(get_service),
+) -> dict[str, Any]:
+    """Legacy endpoint: delete a memory by body memory_id."""
+    expected_version = _expected_version(http_request)
+    idempotency_key = _idempotency_key(http_request)
+    try:
+        deleted = await service.delete_memory(
+            request.memory_id,
+            request.user_id,
+            expected_version=expected_version,
+            idempotency_key=idempotency_key,
+            reason="deleted",
+        )
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Memory not found or unauthorized")
+        return {"success": True, "memory_id": request.memory_id}
+    except HTTPException:
+        raise
+    except (VersionConflictError, IdempotencyConflictError) as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+
+
+@app.post(
+    "/v1/memories/batch/delete",
+    dependencies=[Depends(_require_owned_write)],
+)
+async def legacy_batch_delete_memories(
+    request: BatchDeleteRequest,
+    service: MemoryManagementService = Depends(get_service),
+) -> dict[str, Any]:
+    """Legacy endpoint: batch delete (POST body) alias for DELETE /v1/memories/batch."""
+    return await batch_delete_memories(request, service)
 
 
 # ============================================================================

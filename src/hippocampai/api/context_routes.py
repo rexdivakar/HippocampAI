@@ -3,10 +3,11 @@
 import logging
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from hippocampai.api.deps import get_memory_client
+from hippocampai.api.tenant_scope import authenticated_owner, require_owner
 from hippocampai.client import MemoryClient
 from hippocampai.context.models import ContextPack
 
@@ -36,6 +37,7 @@ class AssembleContextRequest(BaseModel):
 @router.post(":assemble", response_model=ContextPack)
 def assemble_context(
     request: AssembleContextRequest,
+    http_request: Request,
     client: MemoryClient = Depends(get_memory_client),
 ) -> ContextPack:
     """Assemble a context pack for LLM prompts.
@@ -54,6 +56,9 @@ def assemble_context(
     - selected_items: Structured list of selected memories
     - dropped_items: Items that were dropped (for debugging)
     """
+    actor = authenticated_owner(http_request, write=False)
+    if actor is not None:
+        require_owner(actor, request.user_id)
     try:
         pack = client.assemble_context(
             query=request.query,
@@ -79,12 +84,16 @@ def assemble_context(
 @router.post(":assemble/text")
 def assemble_context_text(
     request: AssembleContextRequest,
+    http_request: Request,
     client: MemoryClient = Depends(get_memory_client),
 ) -> dict[str, Any]:
     """Assemble context and return just the text (simplified response).
 
     Returns only the essential fields for quick integration.
     """
+    actor = authenticated_owner(http_request, write=False)
+    if actor is not None:
+        require_owner(actor, request.user_id)
     try:
         pack = client.assemble_context(
             query=request.query,

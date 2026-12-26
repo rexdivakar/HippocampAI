@@ -23,9 +23,24 @@ from typing import Any, Optional
 
 BASELINE_VERSION = "0001"
 BASELINE_NAME = "auth/audit/tenant metadata baseline"
+MUTATION_COORDINATION_VERSION = "0002"
+MUTATION_COORDINATION_NAME = "memory mutation outbox, tombstones and entity versions"
+LIFECYCLE_STATE_VERSION = "0003"
+LIFECYCLE_STATE_NAME = "persistent feedback, truth-maintenance beliefs and retention policies"
 
-SQLITE_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "auth" / "schema_sqlite.sql"
-POSTGRES_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "auth" / "schema.sql"
+AUTH_DIR = Path(__file__).resolve().parents[1] / "auth"
+SQLITE_SCHEMA_PATH = AUTH_DIR / "schema_sqlite.sql"
+POSTGRES_SCHEMA_PATH = AUTH_DIR / "schema.sql"
+SQLITE_MUTATIONS_PATH = AUTH_DIR / "migrations" / "0002_mutation_coordination.sqlite.sql"
+POSTGRES_MUTATIONS_PATH = AUTH_DIR / "migrations" / "0002_mutation_coordination.postgres.sql"
+SQLITE_MUTATIONS_DOWN_PATH = AUTH_DIR / "migrations" / "0002_mutation_coordination_down.sqlite.sql"
+POSTGRES_MUTATIONS_DOWN_PATH = (
+    AUTH_DIR / "migrations" / "0002_mutation_coordination_down.postgres.sql"
+)
+SQLITE_LIFECYCLE_PATH = AUTH_DIR / "migrations" / "0003_lifecycle_state.sqlite.sql"
+POSTGRES_LIFECYCLE_PATH = AUTH_DIR / "migrations" / "0003_lifecycle_state.postgres.sql"
+SQLITE_LIFECYCLE_DOWN_PATH = AUTH_DIR / "migrations" / "0003_lifecycle_state_down.sqlite.sql"
+POSTGRES_LIFECYCLE_DOWN_PATH = AUTH_DIR / "migrations" / "0003_lifecycle_state_down.postgres.sql"
 
 REQUIRED_TABLES = {
     "users",
@@ -97,7 +112,25 @@ class Migration:
     postgres_down_sql: str = _POSTGRES_DOWN_SQL
 
 
-MIGRATIONS: tuple[Migration, ...] = (Migration(BASELINE_VERSION, BASELINE_NAME),)
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(BASELINE_VERSION, BASELINE_NAME),
+    Migration(
+        MUTATION_COORDINATION_VERSION,
+        MUTATION_COORDINATION_NAME,
+        sqlite_up_path=SQLITE_MUTATIONS_PATH,
+        postgres_up_path=POSTGRES_MUTATIONS_PATH,
+        sqlite_down_sql=SQLITE_MUTATIONS_DOWN_PATH.read_text(encoding="utf-8"),
+        postgres_down_sql=POSTGRES_MUTATIONS_DOWN_PATH.read_text(encoding="utf-8"),
+    ),
+    Migration(
+        LIFECYCLE_STATE_VERSION,
+        LIFECYCLE_STATE_NAME,
+        sqlite_up_path=SQLITE_LIFECYCLE_PATH,
+        postgres_up_path=POSTGRES_LIFECYCLE_PATH,
+        sqlite_down_sql=SQLITE_LIFECYCLE_DOWN_PATH.read_text(encoding="utf-8"),
+        postgres_down_sql=POSTGRES_LIFECYCLE_DOWN_PATH.read_text(encoding="utf-8"),
+    ),
+)
 MIGRATION_BY_VERSION = {migration.version: migration for migration in MIGRATIONS}
 
 
@@ -471,6 +504,24 @@ async def _postgres_upgrade(config: Any, *, target: str, dry_run: bool) -> dict[
             )
             applied.add(BASELINE_VERSION)
             applied_now.append(BASELINE_VERSION)
+        for migration in MIGRATIONS:
+            if migration.version == BASELINE_VERSION:
+                continue
+            if migration.version in applied or migration.version > target_version:
+                continue
+            if not migration.postgres_up_path.exists():
+                raise MigrationError(
+                    f"PostgreSQL metadata migration file missing: {migration.postgres_up_path}"
+                )
+            await conn.execute(migration.postgres_up_path.read_text(encoding="utf-8"))
+            await conn.execute(
+                "INSERT INTO schema_migrations (version, name) VALUES ($1, $2) "
+                "ON CONFLICT (version) DO NOTHING",
+                migration.version,
+                migration.name,
+            )
+            applied.add(migration.version)
+            applied_now.append(migration.version)
         status = await _postgres_migration_status(config)
         status.update(
             {

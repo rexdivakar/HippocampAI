@@ -154,3 +154,193 @@ class AsyncMemoryClient(MemoryClient):
             None,
             lambda: self.inject_context(prompt, query, user_id, k, template),
         )
+
+    async def get_memory_async(
+        self, memory_id: str, raise_on_error: bool = False
+    ) -> Optional[Memory]:
+        """Get a single memory asynchronously."""
+        return await asyncio.to_thread(self.get_memory, memory_id, raise_on_error=raise_on_error)
+
+    async def forget_memory_async(
+        self,
+        memory_id: str,
+        user_id: Optional[str] = None,
+        raise_on_error: bool = False,
+    ) -> bool:
+        """Forget a memory with full derivation invalidation asynchronously."""
+        return await asyncio.to_thread(
+            self.forget_memory,
+            memory_id,
+            user_id=user_id,
+            raise_on_error=raise_on_error,
+        )
+
+    async def assemble_context_async(
+        self,
+        query: str,
+        user_id: str,
+        session_id: Optional[str] = None,
+        **constraints: Any,
+    ) -> Any:
+        """Assemble an LLM context pack asynchronously."""
+        return await asyncio.to_thread(
+            self.assemble_context,
+            query=query,
+            user_id=user_id,
+            session_id=session_id,
+            **constraints,
+        )
+
+    async def rate_recall_async(
+        self,
+        memory_id: str,
+        user_id: str,
+        feedback_type: str,
+        query: str = "",
+    ) -> dict[str, Any]:
+        """Record relevance feedback asynchronously."""
+        return await asyncio.to_thread(
+            self.rate_recall,
+            memory_id=memory_id,
+            user_id=user_id,
+            feedback_type=feedback_type,
+            query=query,
+        )
+
+    async def get_memory_history_async(self, memory_id: str) -> list[Any]:
+        """Get memory version history asynchronously."""
+        return await asyncio.to_thread(self.get_memory_history, memory_id)
+
+    async def rollback_memory_async(self, memory_id: str, version_number: int) -> Optional[Memory]:
+        """Rollback a memory to a previous version asynchronously."""
+        return await asyncio.to_thread(self.rollback_memory, memory_id, version_number)
+
+    async def preview_consolidation_async(
+        self,
+        similarity_threshold: float = 0.85,
+        user_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Preview consolidation decisions without writes or LLM calls."""
+        return await asyncio.to_thread(
+            self.preview_consolidation,
+            similarity_threshold=similarity_threshold,
+            user_id=user_id,
+        )
+
+    async def consolidate_all_memories_async(
+        self,
+        similarity_threshold: float = 0.85,
+        dry_run: bool = False,
+        user_id: Optional[str] = None,
+    ) -> int:
+        """Consolidate similar memories asynchronously."""
+        return await asyncio.to_thread(
+            self.consolidate_all_memories,
+            similarity_threshold=similarity_threshold,
+            dry_run=dry_run,
+            user_id=user_id,
+        )
+
+    async def create_retention_policy_async(
+        self,
+        name: str,
+        retention_days: int,
+        user_id: Optional[str] = None,
+        memory_type: Optional[str] = None,
+        min_importance: Optional[float] = None,
+        min_access_count: Optional[int] = None,
+        tags_to_preserve: Optional[list[str]] = None,
+        min_confidence: Optional[float] = None,
+        enabled: bool = True,
+    ) -> Any:
+        """Create a retention policy asynchronously."""
+        return await asyncio.to_thread(
+            self.create_retention_policy,
+            name=name,
+            retention_days=retention_days,
+            user_id=user_id,
+            memory_type=memory_type,
+            min_importance=min_importance,
+            min_access_count=min_access_count,
+            tags_to_preserve=tags_to_preserve,
+            min_confidence=min_confidence,
+            enabled=enabled,
+        )
+
+    async def list_retention_policies_async(
+        self, user_id: Optional[str] = None, enabled_only: bool = True
+    ) -> list[Any]:
+        """List retention policies asynchronously."""
+        return await asyncio.to_thread(
+            self.list_retention_policies, user_id=user_id, enabled_only=enabled_only
+        )
+
+    async def delete_retention_policy_async(self, policy_id: str) -> bool:
+        """Delete a retention policy asynchronously."""
+        return await asyncio.to_thread(self.delete_retention_policy, policy_id)
+
+    async def apply_retention_policies_async(
+        self, user_id: Optional[str] = None, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """Apply retention policies asynchronously."""
+        return await asyncio.to_thread(
+            self.apply_retention_policies, user_id=user_id, dry_run=dry_run
+        )
+
+    async def get_retention_statistics_async(self) -> dict[str, Any]:
+        """Get retention policy statistics asynchronously."""
+        return await asyncio.to_thread(self.get_retention_statistics)
+
+    async def evaluate_belief_async(
+        self,
+        memory_id: str,
+        text: str,
+        user_id: str,
+        confidence: float = 1.0,
+        justification_type: str = "direct_observation",
+        source_memory_ids: Optional[list[str]] = None,
+    ) -> Any:
+        """Evaluate a TMS belief asynchronously."""
+        return await asyncio.to_thread(
+            self.evaluate_belief,
+            memory_id=memory_id,
+            text=text,
+            user_id=user_id,
+            confidence=confidence,
+            justification_type=justification_type,
+            source_memory_ids=source_memory_ids,
+        )
+
+    async def get_belief_state_async(self, memory_id: str) -> Any:
+        """Get a TMS belief state asynchronously."""
+        return await asyncio.to_thread(self.get_belief_state, memory_id)
+
+    async def revise_belief_async(
+        self,
+        belief_id: str,
+        new_state: str,
+        reason: str = "",
+        triggered_by: Optional[str] = None,
+    ) -> Any:
+        """Revise a TMS belief state asynchronously."""
+        return await asyncio.to_thread(
+            self.revise_belief,
+            belief_id=belief_id,
+            new_state=new_state,
+            reason=reason,
+            triggered_by=triggered_by,
+        )
+
+    async def consistency_status_async(self) -> dict[str, Any]:
+        """Get durable mutation coordination status asynchronously."""
+        return await asyncio.to_thread(self.consistency_status)
+
+    async def reconcile_pending_mutations_async(self, limit: int = 100) -> dict[str, Any]:
+        """Replay pending durable mutations asynchronously."""
+        return await asyncio.to_thread(self.reconcile_pending_mutations, limit=limit)
+
+    async def reconcile_orphan_memories_async(
+        self, user_id: Optional[str] = None, limit: int = 10000
+    ) -> dict[str, Any]:
+        """Purge tombstoned Qdrant records asynchronously."""
+        return await asyncio.to_thread(self.reconcile_orphan_memories, user_id=user_id, limit=limit)

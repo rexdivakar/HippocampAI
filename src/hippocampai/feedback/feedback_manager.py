@@ -8,6 +8,8 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from hippocampai.consistency.lifecycle_store import LifecycleStateStore
+
 logger = logging.getLogger(__name__)
 
 
@@ -52,10 +54,34 @@ class FeedbackManager:
         self,
         feedback_window_days: int = 90,
         half_life_days: int = 30,
+        state_store: Optional[LifecycleStateStore] = None,
     ) -> None:
         self.feedback_window_days = feedback_window_days
         self.half_life_days = half_life_days
         self._feedback: dict[str, list[FeedbackEvent]] = {}
+        self._state_store = state_store
+        if state_store is not None:
+            try:
+                for memory_id, data in state_store.list("feedback").items():
+                    event_rows = data.get("events", []) if isinstance(data, dict) else data
+                    events = [FeedbackEvent(**row) for row in event_rows]
+                    if events:
+                        self._feedback[memory_id] = events
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not load persisted feedback: %s", type(exc).__name__)
+
+    def _persist_memory(self, memory_id: str) -> None:
+        if self._state_store is None:
+            return
+        events = self._feedback.get(memory_id, [])
+        try:
+            self._state_store.put(
+                "feedback",
+                memory_id,
+                {"events": [event.model_dump(mode="json") for event in events]},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not persist feedback for %s: %s", memory_id, type(exc).__name__)
 
     def record_feedback(
         self,
@@ -87,6 +113,7 @@ class FeedbackManager:
         if memory_id not in self._feedback:
             self._feedback[memory_id] = []
         self._feedback[memory_id].append(event)
+        self._persist_memory(memory_id)
 
         logger.debug(
             f"Recorded feedback for memory {memory_id}: {feedback_type.value} (score={score:.2f})"
@@ -163,6 +190,15 @@ class FeedbackManager:
     def remove_memory(self, memory_id: str) -> bool:
         """Purge all feedback events for a deleted memory."""
         events = self._feedback.pop(memory_id, None)
+        if self._state_store is not None and events:
+            try:
+                self._state_store.delete("feedback", memory_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Could not delete persisted feedback for %s: %s",
+                    memory_id,
+                    type(exc).__name__,
+                )
         return bool(events)
 
     def get_user_feedback_stats(self, user_id: str) -> dict[str, int]:

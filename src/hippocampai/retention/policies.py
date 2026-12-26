@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
+from hippocampai.consistency.lifecycle_store import LifecycleStateStore
 from hippocampai.models.search import RetentionPolicy
 from hippocampai.vector.qdrant_store import QdrantStore
 
@@ -17,6 +18,7 @@ class RetentionPolicyManager:
         self,
         qdrant_store: QdrantStore,
         delete_callback: Optional[Callable[[str], bool]] = None,
+        state_store: Optional[LifecycleStateStore] = None,
     ):
         """
         Initialize retention policy manager.
@@ -26,11 +28,43 @@ class RetentionPolicyManager:
             delete_callback: Optional full-deletion callback (e.g. MemoryClient.delete_memory)
                 used instead of direct Qdrant deletion so graph/TMS/caches/session derivations
                 are invalidated consistently.
+            state_store: Optional durable lifecycle state store for policies
         """
         self.qdrant = qdrant_store
         self._delete_callback = delete_callback
+        self._state_store = state_store
         self._policies: dict[str, RetentionPolicy] = {}  # policy_id -> RetentionPolicy
         self._user_policies: dict[str, list[str]] = {}  # user_id -> [policy_ids]
+        if state_store is not None:
+            try:
+                for policy_id, data in state_store.list("retention_policy").items():
+                    try:
+                        policy = RetentionPolicy(**data)
+                    except Exception:  # noqa: BLE001
+                        logger.warning("Skipping invalid persisted retention policy %s", policy_id)
+                        continue
+                    self._policies[policy.id] = policy
+                    if policy.user_id:
+                        self._user_policies.setdefault(policy.user_id, []).append(policy.id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Could not load persisted retention policies: %s", type(exc).__name__
+                )
+
+    def _persist_policy(self, policy: RetentionPolicy) -> None:
+        if self._state_store is None:
+            return
+        try:
+            self._state_store.put(
+                "retention_policy",
+                policy.id,
+                policy.model_dump(mode="json"),
+                user_id=policy.user_id,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Could not persist retention policy %s: %s", policy.id, type(exc).__name__
+            )
 
     def create_policy(
         self,
@@ -79,6 +113,7 @@ class RetentionPolicyManager:
                 self._user_policies[user_id] = []
             self._user_policies[user_id].append(policy.id)
 
+        self._persist_policy(policy)
         logger.info(f"Created retention policy '{name}' (retention: {retention_days} days)")
         return policy
 
@@ -146,6 +181,7 @@ class RetentionPolicyManager:
         if enabled is not None:
             policy.enabled = enabled
 
+        self._persist_policy(policy)
         logger.info(f"Updated retention policy {policy_id}")
         return policy
 
@@ -167,6 +203,15 @@ class RetentionPolicyManager:
             self._user_policies[policy.user_id] = [
                 pid for pid in self._user_policies[policy.user_id] if pid != policy_id
             ]
+        if self._state_store is not None:
+            try:
+                self._state_store.delete("retention_policy", policy_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Could not delete persisted retention policy %s: %s",
+                    policy_id,
+                    type(exc).__name__,
+                )
 
         logger.info(f"Deleted retention policy {policy_id}")
         return True
@@ -280,6 +325,7 @@ class RetentionPolicyManager:
             if not dry_run:
                 policy.deleted_count += policy_deleted
                 policy.last_run_at = datetime.now(timezone.utc)
+                self._persist_policy(policy)
 
             deleted_by_policy[policy.name] = policy_deleted
             policies_applied += 1
