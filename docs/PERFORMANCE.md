@@ -7,8 +7,9 @@ winning a selectively configured microbenchmark.
 
 The [measured comparison](https://github.com/rexdivakar/HippocampAI/tree/comparison-results)
 is produced by the existing GitHub Actions Memory framework comparison workflow.
-Mem0 OSS and LangGraph InMemoryStore have different storage semantics; the chart
-is an evidence-retrieval comparison, not an official question-answering leaderboard.
+Mem0 OSS, LangGraph InMemoryStore, Zep/Graphiti OSS (Neo4j) and optional Zep Cloud
+(when `ZEP_API_KEY` is configured) have different storage semantics; the chart is an
+evidence-retrieval comparison, not an official question-answering leaderboard.
 The public report includes the commit, run URL, dataset/model revisions, raw
 measurements, question counts, Recall@5, Hit@5, MRR@5, latency, and ingestion rate.
 The category chart shows where retrieval fails. Smaller subsets are not definitive.
@@ -49,8 +50,9 @@ its timings are **not** used in the public framework comparison.
    end-to-end performance improves, including serialization overhead.
    Retain a Python fallback and test platform wheels before release.
 
-Further evaluation targets: Zep/Graphiti with a verified, like-for-like
-configuration; full held-out long-memory evaluation; temporal updates and
+Further evaluation targets: full hosted Zep Cloud validation when a repository
+`ZEP_API_KEY` is configured (Zep/Graphiti OSS is included in the pipeline);
+full held-out long-memory evaluation; temporal updates and
 contradictions; multi-hop recall; deletion/tenant isolation; batches and
 concurrent reads/writes. Add licensed datasets and comparable adapters rather
 than mixing published vendor claims with local measurements.

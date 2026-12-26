@@ -11,11 +11,15 @@ LABELS = {
     "hippocampai": "HippocampAI",
     "mem0": "Mem0 OSS",
     "langgraph": "LangGraph InMemoryStore",
+    "graphiti": "Zep/Graphiti OSS (Neo4j)",
+    "zep": "Zep Cloud",
 }
 COLORS = {
     "hippocampai": "#38bdf8",
     "mem0": "#a78bfa",
     "langgraph": "#34d399",
+    "graphiti": "#fb923c",
+    "zep": "#f472b6",
 }
 
 
@@ -41,6 +45,7 @@ def breakdown(data):
 
 def render(directory):
     data = json.loads((directory / "comparison.json").read_text())
+    expected_backends = {backend["backend"] for backend in data["backends"]}
     rows = breakdown(data)
     groups = defaultdict(list)
     for row in rows:
@@ -72,7 +77,9 @@ def render(directory):
         "|---|---|---|---:|---:|",
     ]
     for i, ((suite, category), group) in enumerate(sorted(groups.items())):
-        if set(item["backend"] for item in group) != set(LABELS) or len(group) != len(LABELS):
+        if set(item["backend"] for item in group) != expected_backends or len(group) != len(
+            expected_backends
+        ):
             raise ValueError(f"Incomplete category: {suite}/{category}")
         if len({item["questions"] for item in group}) != 1:
             raise ValueError("Backend category question counts differ")

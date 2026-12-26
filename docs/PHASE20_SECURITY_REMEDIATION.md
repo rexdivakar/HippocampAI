@@ -109,7 +109,10 @@ public SDK contracts intact.
   (`client.export_telemetry_langfuse()`); no background network calls unless
   invoked or configured.
 - Added `bench/scalable_retrieval.py` for configurable multi-tenant keyword
-  cache benchmark tiers (`--tenants`, `--memories`, `--queries`).
+  cache benchmark tiers (`--tenants`, `--memories`, `--queries`), CI runner
+  `bench/ci_scalable_benchmark.py`, graph renderer
+  `scripts/render_phase20_scalable_report.py`, and benchmark-results publication
+  wiring in `qdrant-cloud.yml`; README embeds the pipeline-published graphs.
 
 ## Branch reconciliation note
 
