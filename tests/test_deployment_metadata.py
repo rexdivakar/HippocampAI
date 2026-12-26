@@ -127,23 +127,23 @@ class TestMetadataMigrations:
         config = _cfg(sqlite_path=str(db_path))
         assert migration_status(config)["initialized"] is False
         dry = migrate_metadata(config, dry_run=True)
-        assert dry["would_apply"] == ["0001", "0002"]
+        assert dry["would_apply"] == ["0001", "0002", "0003"]
         assert not db_path.exists()
 
         applied = migrate_metadata(config)
-        assert applied["applied_now"] == ["0001", "0002"]
+        assert applied["applied_now"] == ["0001", "0002", "0003"]
         assert applied["adopted_existing"] is False
-        assert applied["current"] == "0002"
+        assert applied["current"] == "0003"
         assert applied["initialized"] is True
         assert applied["integrity"] == "ok"
         assert applied["missing_objects"] == []
 
         again = migrate_metadata(config)
         assert again["applied_now"] == []
-        assert again["current"] == "0002"
+        assert again["current"] == "0003"
 
         status = migration_status(config)
-        assert status["applied"] == ["0001", "0002"]
+        assert status["applied"] == ["0001", "0002", "0003"]
         assert status["pending"] == []
 
     def test_existing_phase3_database_is_adopted_without_data_loss(self, tmp_path):
@@ -166,7 +166,7 @@ class TestMetadataMigrations:
 
         result = migrate_metadata(_cfg(sqlite_path=str(db_path)))
         assert result["adopted_existing"] is True
-        assert result["applied_now"] == ["0001", "0002"]
+        assert result["applied_now"] == ["0001", "0002", "0003"]
         conn = sqlite3.connect(db_path)
         try:
             row = conn.execute("SELECT email FROM users").fetchone()
@@ -197,11 +197,11 @@ class TestMetadataMigrations:
             rollback_metadata(config)
 
         plan = rollback_metadata(config, allow_destructive=True, dry_run=True)
-        assert plan["would_rollback"] == ["0002", "0001"]
-        assert migration_status(config)["current"] == "0002"
+        assert plan["would_rollback"] == ["0003", "0002", "0001"]
+        assert migration_status(config)["current"] == "0003"
 
         rolled = rollback_metadata(config, allow_destructive=True)
-        assert rolled["rolled_back"] == ["0002", "0001"]
+        assert rolled["rolled_back"] == ["0003", "0002", "0001"]
         status = migration_status(config)
         assert status["applied"] == []
         assert status["current"] is None
@@ -251,7 +251,7 @@ class TestMetadataBackupRestore:
         assert manifest["kind"] == "hippocampai-metadata-backup"
         assert manifest["format"] == 1
         files = {entry["kind"]: entry for entry in manifest["files"]}
-        assert files["auth"]["schema_version"] == "0002"
+        assert files["auth"]["schema_version"] == "0003"
         assert files["jobs"]["kind"] == "jobs"
         assert len(files["auth"]["sha256"]) == 64
         assert (backup_dir / "manifest.json").exists()
@@ -330,7 +330,7 @@ class TestDeploymentCLI:
 
         assert deployment_cli.main(["--sqlite-path", str(auth_path), "--json", "migrate"]) == 0
         migrated = json.loads(capsys.readouterr().out)
-        assert migrated["current"] == "0002"
+        assert migrated["current"] == "0003"
 
         assert deployment_cli.main(["--sqlite-path", str(auth_path), "--json", "status"]) == 0
         status = json.loads(capsys.readouterr().out)

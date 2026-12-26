@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
+from hippocampai.consistency.lifecycle_store import LifecycleStateStore
 from hippocampai.pipeline.conflict_resolution import MemoryConflictResolver
 
 logger = logging.getLogger(__name__)
@@ -99,21 +100,64 @@ class TruthMaintenanceSystem:
         self,
         conflict_resolver: MemoryConflictResolver,
         config: object,
+        state_store: Optional[LifecycleStateStore] = None,
     ) -> None:
         self.conflict_resolver = conflict_resolver
         self.config = config
+        self._state_store = state_store
 
-        # In-memory storage
+        # In-memory storage (hydrated from durable state when configured)
         self._beliefs: dict[str, BeliefRecord] = {}
         self._beliefs_by_memory: dict[str, str] = {}
         self._contradictions: dict[str, ContradictionLink] = {}
         self._user_beliefs: dict[str, list[str]] = {}
+
+        if state_store is not None:
+            try:
+                for belief_id, data in state_store.list("tms_belief").items():
+                    try:
+                        belief = BeliefRecord(**data)
+                    except Exception:  # noqa: BLE001
+                        logger.warning("Skipping invalid persisted belief %s", belief_id)
+                        continue
+                    self._beliefs[belief.belief_id] = belief
+                    self._beliefs_by_memory[belief.memory_id] = belief.belief_id
+                    self._user_beliefs.setdefault(belief.user_id, []).append(belief.belief_id)
+                for link_id, data in state_store.list("tms_contradiction").items():
+                    try:
+                        link = ContradictionLink(**data)
+                    except Exception:  # noqa: BLE001
+                        logger.warning("Skipping invalid persisted contradiction %s", link_id)
+                        continue
+                    self._contradictions[link.link_id] = link
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not load persisted TMS state: %s", type(exc).__name__)
 
         # Config values with defaults
         self._retraction_threshold: float = getattr(
             config, "tms_retraction_confidence_threshold", 0.3
         )
         self._contradiction_penalty: float = getattr(config, "tms_contradiction_penalty", 0.5)
+
+    def _persist_all(self) -> None:
+        if self._state_store is None:
+            return
+        try:
+            for belief in self._beliefs.values():
+                self._state_store.put(
+                    "tms_belief",
+                    belief.belief_id,
+                    belief.model_dump(mode="json"),
+                    user_id=belief.user_id,
+                )
+            for link in self._contradictions.values():
+                self._state_store.put(
+                    "tms_contradiction",
+                    link.link_id,
+                    link.model_dump(mode="json"),
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not persist TMS state: %s", type(exc).__name__)
 
     def evaluate_belief(
         self,
@@ -176,6 +220,7 @@ class TruthMaintenanceSystem:
             f"Evaluated belief {belief.belief_id} for memory {memory_id}, "
             f"contradictions={len(contradictions)}"
         )
+        self._persist_all()
         return belief
 
     def get_belief(self, belief_id: str) -> Optional[BeliefRecord]:
@@ -252,6 +297,7 @@ class TruthMaintenanceSystem:
                 self._apply_contradiction_penalty(belief)
                 self._apply_contradiction_penalty(other_belief)
 
+        self._persist_all()
         return links
 
     def _apply_contradiction_penalty(self, belief: BeliefRecord) -> None:
@@ -314,6 +360,7 @@ class TruthMaintenanceSystem:
                     f"Propagated confidence reduction to belief {other_id}: "
                     f"{old_confidence:.2f} -> {other_belief.confidence:.2f}"
                 )
+        self._persist_all()
 
     def revise_belief(
         self,
@@ -373,6 +420,7 @@ class TruthMaintenanceSystem:
             self.propagate_confidence(belief_id)
 
         logger.info(f"Revised belief {belief_id}: {old_state.value} -> {parsed_state.value}")
+        self._persist_all()
         return revision
 
     def resolve_contradiction(
@@ -425,6 +473,7 @@ class TruthMaintenanceSystem:
 
         link.resolved = True
         link.resolution_strategy = strategy
+        self._persist_all()
         return link
 
     def get_user_beliefs(
@@ -481,6 +530,7 @@ class TruthMaintenanceSystem:
                     reason=reason,
                 )
             )
+        self._persist_all()
         return belief
 
     def forget_memory(self, memory_id: str, reason: str = "memory_deleted") -> bool:
@@ -500,15 +550,24 @@ class TruthMaintenanceSystem:
         user_id = belief.user_id
         self.propagate_confidence(belief_id)
 
+        removed_link_ids: list[str] = []
         for link_id, link in list(self._contradictions.items()):
             if belief_id in (link.belief_a_id, link.belief_b_id):
                 self._contradictions.pop(link_id, None)
+                removed_link_ids.append(link_id)
         for other in self._beliefs.values():
             if belief_id in other.supported_by:
                 other.supported_by.remove(belief_id)
             if belief_id in other.contradicts:
                 other.contradicts.remove(belief_id)
         self._beliefs.pop(belief_id, None)
+        if self._state_store is not None:
+            try:
+                self._state_store.delete("tms_belief", belief_id)
+                for link_id in removed_link_ids:
+                    self._state_store.delete("tms_contradiction", link_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not delete persisted TMS state: %s", type(exc).__name__)
         # Drop references from the removed object as well so it cannot retain text.
         belief.text = ""
         belief.justifications = []
@@ -520,6 +579,7 @@ class TruthMaintenanceSystem:
         if not self._user_beliefs[user_id]:
             self._user_beliefs.pop(user_id, None)
 
+        self._persist_all()
         logger.info("Forgot belief %s for memory %s (reason=%s)", belief_id, memory_id, reason)
         return True
 
