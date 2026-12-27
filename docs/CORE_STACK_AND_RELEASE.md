@@ -89,26 +89,30 @@ dimension checks; do not mix incompatible vectors in a collection.
 
 ## Benchmarks and performance
 
-The existing README reads measured graphs and JSON from benchmark-results and
-comparison-results. Keep both publisher branches. PR #53 extends comparison smoke coverage to engine changes. Run the main research profile after merging and
-record the tested commit, run IDs, backend versions, corpus and configuration.
-Keep honest results even when another framework is faster. Do not equate
-evidence recall with answer accuracy or compare a volatile in-memory store as if
-it had the same durability as a remote vector store.
+Published results are restricted to actual benchmark datasets with recorded
+provenance: [`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](PHASE26_BENCHMARK_CERTIFICATION.md)
+and the generated artifacts/dashboard under `docs/benchmarks/phase26-certification/`.
+Synthetic fixtures and the retired `benchmark-results` / `comparison-results`
+publication workflows are internal engineering diagnostics only and are not
+published benchmark claims. Keep tracks A (controlled retrieval), B (native
+engine) and C (end-to-end QA) and protocol adaptations on separate boards. Do
+not equate evidence recall with answer accuracy.
+
+The CI benchmark gate (`.github/workflows/benchmark-gates.yml`) runs the actual
+BEIR SciFact controlled baseline and fails on regressions or missing provenance.
+Record the tested commit, dataset checksums/licenses, hardware, model/config and
+failure counts before any benchmark claim:
 
 ```bash
-gh workflow run memory-comparison.yml --repo rexdivakar/HippocampAI --ref main -f profile=research
-gh workflow run qdrant-cloud.yml --repo rexdivakar/HippocampAI --ref main -f task=benchmark
+gh workflow run benchmark-gates.yml --repo rexdivakar/HippocampAI --ref main
 ```
 
 The native Rust RRF experiment is already separate from the SDK. Adopt a native
-implementation only when exact parity, packaging on supported platforms and
-an end-to-end improvement have been demonstrated. The proposed #54 fixes instead
-batch payload hydration, eliminate nonmatching keyword hits, remove an unused
-RRF set and repair cache invalidation. Phase 20 replaces the single-active-owner 10,000-point truncation with a
-bounded per-tenant BM25 LRU cache, paginated `scroll_all` rebuilds, monotonic
-Redis write versions, bounded reranking and independent graph-hit hydration;
-`bench/scalable_retrieval.py` provides configurable multi-tenant scale tiers.
+implementation only when exact parity, packaging on supported platforms and an
+end-to-end improvement have been demonstrated. Phase 20's bounded per-tenant
+BM25 cache, paginated `scroll_all` rebuilds, monotonic Redis versions, bounded
+reranking and graph hydration remain internal engineering infrastructure;
+`bench/scalable_retrieval.py` is not published as an industry benchmark.
 
 ## Release gates
 
@@ -119,10 +123,10 @@ Redis write versions, bounded reranking and independent graph-hit hydration;
    SonarQube, core stack integration and all comparison adapters. Warnings
    retained by existing lint/type baselines must be reviewed, not ignored as
    evidence of correctness.
-3. Run main research and synthetic performance workflows and verify both report
-   publishers completed for the exact candidate commit. Review per-category
-   recall, p95/p99, operation counts and errors. Add comparable repeated runs
-   and durability-equivalent backends before any superiority claim.
+3. Require the actual-dataset benchmark gate to pass for the exact candidate
+   commit and review per-category recall, coverage, latency and failure counts.
+   Do not publish synthetic scores or claim superiority without comparable
+   repeated runs and durability-equivalent backends.
 4. Before public SaaS: fail closed on auth startup, bind verified tenant identity
    to every operation (including ID-based reads, writes, exports and Socket.IO),
    validate request limits and secrets, test cross-tenant authorization and

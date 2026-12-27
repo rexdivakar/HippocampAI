@@ -115,7 +115,7 @@ contracts.
 ## Published final benchmark for `057266c`
 
 - **Memory microbenchmarks** (run 52027897375, 2026-12-26 23:57 UTC): rank fusion 3162.60 ops/s @1k / 261.16 @10k; ingestion 20.52 ops/s P95 54.27 ms; recall 22.56 ops/s P95 48.52 ms; 0 errors. Scalable BM25 cache: 4/8/16 tenants -> cached query P95 2.09/2.14/2.50 ms, rebuild reduction 83.3%; 8-tenant corpus 250→2000 memories -> P95 1.89→3.97 ms.
-- **Framework evidence retrieval** (run 52027899633, 2026-12-27 00:04 UTC): synthetic Recall@5 HippocampAI 86.5%, Mem0 76.0%, LangGraph 76.0%, Zep/Graphiti OSS 100.0%; LongMemEval-S fixed subset Recall@5 HippocampAI 91.7%, Mem0 75.0%, LangGraph 75.0%, Graphiti 91.7%. Retrieval-only subsets, not official QA leaderboard scores; timings vary by runner and are not production capacity guarantees. Published to `benchmark-results` and `comparison-results` branches and summarized in `docs/benchmarks.md`.
+- **Historical framework evidence retrieval (superseded):** the old synthetic/fixed-subset comparison run 52027899633 is historical engineering data only; its publication workflow has been retired. Current industry-standard actual-dataset certification is in `docs/PHASE26_BENCHMARK_CERTIFICATION.md` and `docs/benchmarks/phase26-certification/`; no synthetic benchmark results are published.
 
 ## Remaining external/open gaps (unchanged by this phase)
 

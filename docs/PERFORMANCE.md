@@ -1,63 +1,74 @@
 # Performance engineering
 
-HippocampAI's goal is superior memory quality and practical retrieval latency, not
-winning a selectively configured microbenchmark.
+HippocampAI's goal is memory quality and practical retrieval latency, not
+winning a selectively configured microbenchmark. Public benchmark evidence is
+restricted to actual benchmark datasets with recorded provenance; synthetic
+fixtures are internal engineering tests and are not published as benchmarks.
 
-## Current public evaluation
+## Current public evaluation (industry-standard datasets)
 
-The [measured comparison](https://github.com/rexdivakar/HippocampAI/tree/comparison-results)
-is produced by the existing GitHub Actions Memory framework comparison workflow.
-Mem0 OSS, LangGraph InMemoryStore, Zep/Graphiti OSS (Neo4j) and optional Zep Cloud
-(when `ZEP_API_KEY` is configured) have different storage semantics; the chart is an
-evidence-retrieval comparison, not an official question-answering leaderboard.
-The public report includes the commit, run URL, dataset/model revisions, raw
-measurements, question counts, Recall@5, Hit@5, MRR@5, latency, and ingestion rate.
-The category chart shows where retrieval fails. Smaller subsets are not definitive.
-The research profile does not include LoCoMo; the opt-in non-commercial LoCoMo
-profile is not automatically published.
+The current published certification is
+[`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](PHASE26_BENCHMARK_CERTIFICATION.md)
+with machine-generated artifacts and dashboard under
+[`docs/benchmarks/phase26-certification/`](benchmarks/phase26-certification/):
 
-## Phase A–F matched local evidence (PR #95 continuation)
+- **LongMemEval-S cleaned, full 500 questions** — HippocampAI Track B
+  (session-mode adaptation, retrieval-only): Recall@5 **0.9273**, Recall@20
+  **0.9908**, complete session coverage **0.8681 @5 / 0.9766 @20**, P50/P95
+  **202.0/264.9 ms**, zero failures. Matched Track A BM25 session-mode:
+  Recall@5 0.9180, Recall@20 0.9809. Target status: Recall@5 and Recall@20
+  pass; complete multi-session coverage misses 90% at @5 and passes at @20.
+- **LoCoMo, all 10 conversations / 1,986 QA** — HippocampAI Track B
+  retrieval-only: Recall@5 0.4286, Recall@20 0.6035, complete session coverage
+  0.8120/0.9199, P50/P95 **56.0/70.9 ms**, batch ingestion 200.2 records/s;
+  Track A BM25 baseline Recall@5 0.4853, Recall@20 0.6358. Official LoCoMo
+  end-to-end F1/accuracy is not measured without an answer LLM.
+- **BEIR SciFact, 5,183 docs / 300 queries** — Track A controlled baselines:
+  dense Qdrant nDCG@10 0.720, hybrid nDCG@10 0.720 / Recall@5 0.796, BM25
+  nDCG@10 0.664; Track B native HippocampAI nDCG@10 0.646 / Recall@5 0.739.
 
-See [`docs/PHASE_A_F_EVIDENCE.md`](PHASE_A_F_EVIDENCE.md) for the generated
-before/after tables from measured `perf.json` artifacts on the same local
-hardware, models, corpus and disposable Qdrant collections (baseline detached
-worktree `ac72bca` vs PR #95 branch). Key points:
+These are adapted retrieval-only protocols (not official leaderboards) on CPU
+(Apple M2 Pro, 10 cores, 16 GB RAM, local disposable Qdrant, `LLM_PROVIDER=none`,
+`BAAI/bge-small-en-v1.5`, balanced profile). Tracks A/B and ingestion
+adaptations are kept on separate dashboard boards; per-category metrics,
+bootstrap CIs, raw measurements and failure accounting are in the artifacts.
 
-- `bench/perf_benchmark.py` measures public SDK and REST recall/ingestion paths,
-  clears reranker/service query caches before and between warm-unique repeats,
-  and reports the repeated/cache-hit pass separately.
-- Smoke SDK/REST, synthetic research, held-out synthetic, LongMemEval-S fixed
-  6-question subset (explicitly non-official/statistically limited), mixed
-  fact/preference workloads, 1K/10K scale tiers and concurrency 1/8/32/64 are
-  recorded. 100K/1M scale tiers are supported by the harness but require a
-  dedicated long-running benchmark host; no local claim is made for them.
-- Persistent FTS5 lexical state is derived from Qdrant with durable tenant
-  versions/change log (migration `0005`); steady-state recall performs zero
-  full-corpus scrolls. Migration/rollback/recovery steps are in
-  [`docs/MIGRATIONS.md`](MIGRATIONS.md).
-- Optional ONNX/OpenVINO/INT8 reranker backends were evaluated with recorded
-  fallbacks (`docs/benchmarks/phaseF-after-model-backends/`); torch fallback is
-  not claimed as an ONNX/OpenVINO/INT8 speedup.
-- `py-spy` sampling on macOS requires root (blocked without elevation); cProfile
-  hotspot reports and cProfile-derived icicle SVGs are published under
-  `docs/benchmarks/phaseF-after-profiles/`.
+### Honest limits and unmet performance targets
+
+- Fast/deep/research full-dataset profile matrices were not run; balanced
+  strict first-query-per-user P95 is 264.9 ms on LongMemEval (FAIL ≤100 ms) but
+  70.9 ms on LoCoMo (PASS). Repeated same-user steady-state queries measured
+  24–25 ms after warm-up. See certification doc for details.
+- LongMemEval complete evidence/session coverage misses 90% at cutoff 5
+  (0.8830/0.8681) and passes at cutoff 20 (0.9830/0.9766).
+- End-to-end QA/abstention (Track C), MemoryAgentBench competencies, RULER,
+  MTEB, VectorDBBench, ANN-Benchmarks, SWE-bench Verified, k6/Locust and
+  competitor native engines are blocked by unavailable external
+  packages/datasets/credentials; honest BLOCKED artifacts are committed under
+  `docs/benchmarks/phase26-certification/optional_suite_status/`. No synthetic
+  score is substituted.
+- Batch ingestion ≥5× baseline, ≥70% fewer cross-encoder updates, ≥50% fewer
+  DB calls/write, ≥50% context-token reduction, 100K/1M/10M scale and
+  concurrency 128/256 are not demonstrated on actual benchmark datasets.
+
+## Historical internal Phase A–F profiling (not published benchmarks)
+
+[`docs/PHASE_A_F_EVIDENCE.md`](PHASE_A_F_EVIDENCE.md) contains prior-PR internal
+engineering profiling (smoke/synthetic/held-out fixtures, small subset and
+before/after latency experiments, cProfile/flamegraph and model-backend
+fallback artifacts). Those rows are retained as internal regression/engineering
+history and must not be cited as industry benchmark results. Synthetic
+publication workflows for `benchmark-results` / `comparison-results` have been
+retired; current CI gates use the actual BEIR SciFact benchmark
+(`.github/workflows/benchmark-gates.yml`).
 
 ## Profiling and the optional Rust experiment
 
-On pull requests and manual smoke runs, a separate job with fresh local Qdrant
-and Redis containers profiles the real HippocampAI adapter. Download the
-`performance-experiment-*` artifact from the workflow run:
-- `ingest.prof`, `recall.prof`: cProfile data; inspect with pstats or a profiler.
-- `ingest.txt`, `recall.txt`: cumulative and self-time hotspots (includes waiting).
-- `native-rrf.json`, `native-rrf.md`, `native-rrf.svg`: independent algorithm
-  comparison between Python full sort, Python heap selection and a Rust FFI
-  selection prototype, including Python conversion overhead.
-
-Rust is not currently in the SDK or wheels; the prototype has no third-party
-crates and is never invoked by the application. It uses a private benchmark ABI.
-A ranking change or compile failure fails the experiment. This must not be
-claimed as an engine speedup. The separate profile uses instrumentation and
-its timings are **not** used in the public framework comparison.
+On pull requests and manual smoke runs, a separate internal CI job with fresh
+local Qdrant and Redis containers can profile the adapter and record cProfile
+`.prof`/`.txt` outputs plus independent native-RRF algorithm comparison
+(`bench/native_rrf.rs`). Rust is not in the SDK or wheels; the prototype is
+never invoked by the application and is not claimed as an engine speedup.
 
 ## Promotion criteria for engine changes
 
@@ -65,33 +76,29 @@ its timings are **not** used in the public framework comparison.
    isolation, time/version constraints, tombstones and retention are invariants.
 2. Use category and per-question diagnostics; inspect routing, candidate recall,
    reranking and thresholds without tuning on held-out evaluation questions.
-3. Profile actual production-like workloads. Optimize Qdrant round trips,
-   embedding batching/caching, and ranking candidates only where measured.
-4. Compare main and a candidate on matched hardware, model, input and storage;
+3. Profile production-like workloads. Optimize Qdrant round trips, embedding
+   batching/caching, and ranking candidates only where measured.
+4. Compare main and candidate on matched hardware, model, input and storage;
    warm and cold runs, realistic corpus scales, concurrency, repeated seeds.
    Report distributions, not just fastest runs. Require no correctness
    regressions and no material latency or resource regressions.
-5. Only consider integrating a Rust or Python optimization into the real
-   retriever after the actual scoring/tie/filter contract matches and
-   end-to-end performance improves, including serialization overhead.
-   Retain a Python fallback and test platform wheels before release.
+5. Validate that routing searches both typed collections when automatic
+   categorization can place evidence in either collection (the retrieval defect
+   fixed in this phase); keep fast-profile single-collection behavior explicitly
+   labelled.
+6. Adopt a native/Rust or other optimization only after exact scoring/tie/filter
+   parity and end-to-end improvement, including serialization overhead.
 
-Further evaluation targets: full hosted Zep Cloud validation when a repository
-`ZEP_API_KEY` is configured (Zep/Graphiti OSS is included in the pipeline);
-full held-out long-memory evaluation; temporal updates and
-contradictions; multi-hop recall; deletion/tenant isolation; batches and
-concurrent reads/writes. Add licensed datasets and comparable adapters rather
-than mixing published vendor claims with local measurements.
+## Reproduce actual benchmark certification
 
-## Reproduce after merge
+See the full pinned-download and command block in
+[`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](PHASE26_BENCHMARK_CERTIFICATION.md)
+and [`docs/EVALUATION.md`](EVALUATION.md). The CI smoke gate for the actual BEIR
+SciFact controlled baseline runs via:
 
 ```bash
-gh workflow run memory-comparison.yml --repo rexdivakar/HippocampAI --ref main -f profile=smoke
-gh workflow run memory-comparison.yml --repo rexdivakar/HippocampAI --ref main -f profile=research
+gh workflow run benchmark-gates.yml --repo rexdivakar/HippocampAI --ref main
 ```
 
-The scheduled and successful main research runs publish the public README graphs
-and JSON via the existing `comparison-results` branch. The smoke profile is not
-published as the research leaderboard. For isolated external-service baselines
-using the same deterministic smoke protocol, see
+For isolated external-service baseline procedures, see
 [Phase 2 isolated baseline and profile](PHASE2_BASELINE.md).
