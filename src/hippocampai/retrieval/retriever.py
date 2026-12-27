@@ -1861,10 +1861,20 @@ class HybridRetriever:
             created_at = parse_iso_datetime(payload["created_at"])
             display_text = text
             excerpted = False
+            hierarchy_excerpt: Optional[dict[str, Any]] = None
             if self.excerpt_max_chars > 0 and len(text) > self.excerpt_max_chars:
-                display_text = Reranker._truncate_for_query(
-                    query, text, self.excerpt_max_chars
+                from hippocampai.hierarchy import select_hierarchy_excerpt
+
+                selection = select_hierarchy_excerpt(
+                    payload, query, self.excerpt_max_chars
                 )
+                if selection is not None:
+                    display_text, hierarchy_excerpt = selection
+                else:
+                    display_text = Reranker._truncate_for_query(
+                        query, text, self.excerpt_max_chars
+                    )
+                    hierarchy_excerpt = {"fallback": "query_window_no_hierarchy"}
                 excerpted = True
             memory = Memory(
                 id=doc_id,
@@ -1909,6 +1919,8 @@ class HybridRetriever:
                 if excerpted:
                     breakdown["excerpted"] = True
                     breakdown["original_text_chars"] = len(text)
+                    if hierarchy_excerpt is not None:
+                        breakdown["hierarchy_excerpt"] = hierarchy_excerpt
                 if duplicate_ids_by_doc.get(doc_id):
                     breakdown["duplicate_ids"] = sorted(set(duplicate_ids_by_doc[doc_id]))
                     breakdown["duplicate_sources"] = duplicate_sources_by_doc.get(

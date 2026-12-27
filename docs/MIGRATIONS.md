@@ -185,3 +185,16 @@ Benchmark runs are isolated and disposable:
   and provenance in `breakdown["excerpted"]`/`original_text_chars`. Set
   `RETRIEVAL_EXCERPT_MAX_CHARS=0` to return full raw texts.
 
+### Phase 33 canonical hierarchy payload field (additive, runtime backfill)
+
+- New optional payload field `hierarchy` (default `None` for old payloads) stores
+  exact character-offset span metadata, session link and content-indexing
+  policy. No SQL schema migration is required.
+- New writes/updates populate it automatically; old memories remain readable
+  with fallback excerpts until backfilled via
+  `client.backfill_hierarchy(user_id=None, dry_run=False)`. Rollback ignores the
+  additive field; no data rewrite is required.
+- Semantic categorization now scans full text (no 2,000-char prefix bound);
+  `GRAPH_EXTRACTION_MAX_CHARS` and `EMBED_MAX_SEQ_LENGTH` remain configurable
+  and are recorded in `hierarchy["content_indexing"]`.
+

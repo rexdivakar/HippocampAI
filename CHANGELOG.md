@@ -2,6 +2,28 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-27 — Phase 33: canonical hierarchy metadata and span-first retrieval
+
+### Added
+- Additive `Memory.hierarchy` / payload `hierarchy` descriptor from
+  `src/hippocampai/hierarchy`: memory root, session parent link, exact
+  character-offset turn/chunk spans with text SHA-256, layer/graph links and
+  content-indexing policy; rebuilt on text updates without polluting user
+  metadata.
+- `MemoryClient.get_memory_hierarchy()` and
+  `MemoryClient.backfill_hierarchy(user_id=None, dry_run=False)` for
+  idempotent paginated backfill of existing payloads.
+- Span-first recall excerpts validate hierarchy offsets/hashes, select the most
+  query-relevant compact span, expand adjacent parent context only within the
+  excerpt budget, and record selected span/root/session provenance in
+  `breakdown["hierarchy_excerpt"]`; invalid/legacy payloads fall back safely.
+- Full-text semantic categorization (removed 2,000-char prefix truncation).
+- Budget-aware context assembly now selects compact hierarchy excerpts within
+  the remaining hard token budget (labelled `excerpted` with original char
+  count/offsets), supports optional timestamps/provenance/citations and explicit
+  conflict-flagged annotations, and preserves hard budget enforcement.
+- `tests/test_phase33_hierarchy.py`, ADR 0006 and checklist updates.
+
 ## 2026-12-27 — Phase 32: real reranker deadlines and evidence-span/token-budget accounting
 
 ### Fixed

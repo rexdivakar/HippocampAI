@@ -90,7 +90,7 @@ class SemanticCategorizer:
         Returns:
             List of suggested tags
         """
-        text_lower = memory.text[:2000].lower()
+        text_lower = memory.text.lower()
         suggested = set()
 
         # Extract keywords (nouns, important words)
@@ -146,7 +146,7 @@ Tags:"""
         Returns:
             Suggested MemoryType
         """
-        text_lower = memory.text[:2000].lower()
+        text_lower = memory.text.lower()
 
         # Pattern-based category detection
         # Note: Order matters - more specific patterns first

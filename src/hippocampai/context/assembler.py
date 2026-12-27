@@ -21,6 +21,7 @@ from hippocampai.context.models import (
     DropReason,
     SelectedItem,
 )
+from hippocampai.hierarchy import build_hierarchy_metadata, select_hierarchy_excerpt
 from hippocampai.models.memory import Memory, RetrievalResult
 
 if TYPE_CHECKING:
@@ -405,17 +406,33 @@ class ContextAssembler:
 
             # Check if we'd exceed budget
             if current_tokens + tokens > constraints.token_budget:
+                remaining_tokens = constraints.token_budget - current_tokens
                 # Try summarization if allowed and an LLM is available.
                 if constraints.allow_summaries and getattr(self.client, "llm", None):
                     summarized = self._try_summarize(
                         memory,
-                        constraints.token_budget - current_tokens,
+                        remaining_tokens,
                         score,
                         result.breakdown,
                     )
                     if summarized:
                         selected.append(summarized)
                         current_tokens += summarized.token_count
+                        continue
+                # Span-first context assembly: select a compact hierarchy span
+                # within the remaining hard budget instead of pretending a
+                # truncated chunk is the complete memory.
+                if constraints.allow_span_excerpts and remaining_tokens >= 16:
+                    excerpt_item = self._try_span_excerpt(
+                        memory,
+                        remaining_tokens,
+                        query,
+                        score,
+                        result.breakdown,
+                    )
+                    if excerpt_item is not None:
+                        selected.append(excerpt_item)
+                        current_tokens += excerpt_item.token_count
                         continue
 
                 dropped.append(
@@ -448,6 +465,68 @@ class ContextAssembler:
             current_tokens += tokens
 
         return selected, dropped
+
+    def _try_span_excerpt(
+        self,
+        memory: Memory,
+        available_tokens: int,
+        query: str,
+        relevance_score: float = 0.0,
+        score_breakdown: Optional[dict[str, Any]] = None,
+    ) -> Optional[SelectedItem]:
+        """Select a compact hierarchy evidence span inside the remaining budget."""
+        if available_tokens < 16 or not memory.text:
+            return None
+        max_chars = max(16, available_tokens * 4 - 4)
+        if max_chars < 32:
+            return None
+        hierarchy = getattr(memory, "hierarchy", None)
+        if not isinstance(hierarchy, dict):
+            hierarchy = build_hierarchy_metadata(
+                memory.id,
+                memory.text,
+                memory.user_id,
+                memory.session_id,
+                tags=list(memory.tags or []),
+            )
+        selection = select_hierarchy_excerpt(
+            {"text": memory.text, "hierarchy": hierarchy},
+            query,
+            max_chars,
+        )
+        if selection is None:
+            return None
+        excerpt, prov = selection
+        display_text = excerpt
+        tokens = self._estimate_tokens(display_text)
+        if tokens > available_tokens or not display_text.strip():
+            return None
+        mem_type = memory.type.value if hasattr(memory.type, "value") else str(memory.type)
+        metadata = dict(memory.metadata or {})
+        metadata.update(
+            {
+                "excerpted": True,
+                "original_text_chars": len(memory.text),
+                "hierarchy_span_ids": list(prov.get("selected_span_ids") or []),
+                "excerpt_char_start": prov.get("char_start"),
+                "excerpt_char_end": prov.get("char_end"),
+            }
+        )
+        return SelectedItem(
+            memory_id=memory.id,
+            text=display_text,
+            memory_type=mem_type,
+            relevance_score=relevance_score,
+            importance=memory.importance,
+            created_at=memory.created_at,
+            token_count=tokens,
+            tags=memory.tags,
+            metadata=metadata,
+            score_breakdown=dict(score_breakdown or {}),
+            excerpted=True,
+            original_text_chars=len(memory.text),
+            provenance=prov,
+        )
 
     def _try_summarize(
         self,
@@ -519,8 +598,33 @@ class ContextAssembler:
         """Build the final context pack."""
         # Build context text
         lines = []
+        conflict_ids: list[str] = []
         for i, item in enumerate(selected, 1):
-            lines.append(f"{i}. {item.text}")
+            prefix_parts: list[str] = []
+            if constraints.include_timestamps and item.created_at is not None:
+                prefix_parts.append(f"[{item.created_at.isoformat()}]")
+            snippet = item.text
+            if item.excerpted:
+                start = item.provenance.get("char_start")
+                end = item.provenance.get("char_end")
+                snippet = (
+                    f"{snippet} "
+                    f"[excerpt {start}-{end} of {item.original_text_chars} chars]"
+                )
+            conflict_flag = bool(
+                item.metadata.get("has_conflict")
+                or item.metadata.get("conflict_with")
+                or item.metadata.get("contradicts")
+                or item.metadata.get("contradiction")
+            )
+            if conflict_flag:
+                conflict_ids.append(item.memory_id)
+                if constraints.include_conflict_notes:
+                    prefix_parts.append("[conflict-flagged]")
+            if constraints.include_provenance:
+                prefix_parts.append(f"(memory:{item.memory_id})")
+            prefix = (" ".join(prefix_parts) + " ") if prefix_parts else ""
+            lines.append(f"{i}. {prefix}{snippet}")
 
         context_text = "\n".join(lines)
 
@@ -554,6 +658,8 @@ class ContextAssembler:
                 "tokens_remaining": max(constraints.token_budget - total_tokens, 0),
                 "budget_enforced": total_tokens <= constraints.token_budget,
                 "prompt_text_tokens": self._estimate_tokens(context_text),
+                "excerpted_items": sum(1 for item in selected if item.excerpted),
+                "conflict_flagged_memory_ids": conflict_ids,
             },
         )
 

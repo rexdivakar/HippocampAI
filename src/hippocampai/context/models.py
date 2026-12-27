@@ -32,6 +32,9 @@ class SelectedItem(BaseModel):
     tags: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
     score_breakdown: dict[str, Any] = Field(default_factory=dict)
+    excerpted: bool = False
+    original_text_chars: Optional[int] = None
+    provenance: dict[str, Any] = Field(default_factory=dict)
 
 
 class DroppedItem(BaseModel):
@@ -70,6 +73,10 @@ class ContextConstraints(BaseModel):
     include_citations: bool = True
     deduplicate: bool = True
     time_range_days: Optional[int] = None
+    allow_span_excerpts: bool = True
+    include_timestamps: bool = False
+    include_provenance: bool = False
+    include_conflict_notes: bool = True
 
 
 class ContextPack(BaseModel):
