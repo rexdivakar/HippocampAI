@@ -7,7 +7,9 @@ from typing import Any, Optional, cast
 
 from hippocampai.celery_app import celery_app
 from hippocampai.config import Config
+from hippocampai.consistency import create_lifecycle_state_store
 from hippocampai.embed.embedder import Embedder
+from hippocampai.jobs.checkpoints import GlobalJobCheckpoint, get_job_checkpoint_store
 from hippocampai.models.memory import Memory
 from hippocampai.retrieval.rerank import Reranker
 from hippocampai.services.memory_service import MemoryManagementService
@@ -55,11 +57,18 @@ def get_service() -> MemoryManagementService:
             logger.error(f"Redis store required but not available: {e}")
             raise RuntimeError("Redis store is required for memory service") from e
 
+        lifecycle_store = None
+        try:
+            lifecycle_store = create_lifecycle_state_store(config)
+        except Exception as exc:  # noqa: BLE001 - standalone without file-backed state
+            logger.warning("Lifecycle checkpoint store unavailable: %s", exc)
+
         _services["memory_service"] = MemoryManagementService(
             qdrant_store=qdrant_store,
             embedder=embedder,
             reranker=reranker,
             redis_store=redis_store,
+            lifecycle_store=lifecycle_store,
             retrieval_max_per_session=config.retrieval_max_per_session,
             retrieval_max_per_type=config.retrieval_max_per_type,
             rerank_max_candidates=config.rerank_max_candidates,
@@ -322,14 +331,21 @@ def delete_memory_task(
 def _list_user_ids(service: MemoryManagementService) -> list[str]:
     """Enumerate users with complete paginated collection scans."""
     user_ids: set[str] = set()
-    for collection in [service.qdrant.collection_facts, service.qdrant.collection_prefs]:
+    qdrant = getattr(service, "qdrant", None)
+    if qdrant is None:
+        return []
+    collections = [
+        getattr(qdrant, "collection_facts", None),
+        getattr(qdrant, "collection_prefs", None),
+    ]
+    for collection in [name for name in collections if name]:
         try:
-            if hasattr(service.qdrant, "scroll_all"):
-                points = service.qdrant.scroll_all(
+            if hasattr(qdrant, "scroll_all"):
+                points = qdrant.scroll_all(
                     collection_name=collection, page_size=1000
                 )
             else:
-                points = service.qdrant.scroll(collection_name=collection, limit=100000)
+                points = qdrant.scroll(collection_name=collection, limit=100000)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not enumerate users from %s: %s", collection, exc)
             continue
@@ -341,12 +357,18 @@ def _list_user_ids(service: MemoryManagementService) -> list[str]:
     return sorted(user_ids)
 
 
+def _flag(value: Any) -> bool:
+    if callable(value):
+        return bool(value())
+    return bool(value)
+
+
 def _protected_from_lifecycle(memory: Any) -> bool:
     metadata = getattr(memory, "metadata", None) or {}
     return bool(
         getattr(memory, "is_archived", False)
-        or getattr(memory, "is_expired", lambda: False)()
-        or getattr(memory, "is_quarantined", lambda: False)()
+        or _flag(getattr(memory, "is_expired", False))
+        or _flag(getattr(memory, "is_quarantined", False))
         or metadata.get("pinned")
         or metadata.get("protected")
         or metadata.get("legal_hold")
@@ -356,14 +378,33 @@ def _protected_from_lifecycle(memory: Any) -> bool:
 
 @celery_app.task(name="hippocampai.tasks.deduplicate_all_memories", bind=True)
 def deduplicate_all_memories(self: Any) -> dict[str, int]:
-    """Run canonical per-user deduplication for all paginated users."""
+    """Run canonical per-user deduplication with durable resume checkpoints."""
     try:
         service = get_service()
         logger.info("Starting global deduplication task")
-        stats = {"deduplicated": 0, "kept": 0, "users": 0, "errors": 0}
+        checkpoint = GlobalJobCheckpoint(
+            "deduplicate_all_memories",
+            get_job_checkpoint_store(service),
+            run_id=getattr(getattr(self, "request", None), "id", None),
+        )
+        stats = {
+            "deduplicated": 0,
+            "kept": 0,
+            "users": 0,
+            "errors": 0,
+            "resumed": bool(checkpoint.state.get("resumed")),
+        }
+        saved = checkpoint.state.get("stats") or {}
+        for key in ("deduplicated", "kept", "users", "errors"):
+            if isinstance(saved.get(key), (int, float)):
+                stats[key] = int(saved[key])
+
+        users = _list_user_ids(service)
 
         async def _run() -> None:
-            for user_id in _list_user_ids(service):
+            for user_id in users:
+                if checkpoint.is_completed(user_id):
+                    continue
                 try:
                     result = await service.deduplicate_user_memories(
                         user_id=user_id, dry_run=False
@@ -375,13 +416,15 @@ def deduplicate_all_memories(self: Any) -> dict[str, int]:
                         int(result.get("total_memories", 0))
                         - int(result.get("memories_removed", 0)),
                     )
+                    checkpoint.mark_user_complete(user_id, stats)
                 except Exception as exc:  # noqa: BLE001
                     stats["errors"] += 1
+                    checkpoint.update_stats(stats)
                     logger.warning("Deduplication failed for %s: %s", user_id, exc)
 
         asyncio.run(_run())
-        logger.info(f"Task {self.request.id}: Deduplication completed - {stats}")
-        return stats
+        logger.info(f"Task {self.request.id}: Deduplication pass finished - {stats}")
+        return checkpoint.finish_if_complete(users, stats)
     except Exception as exc:
         logger.error(f"Task {self.request.id} failed: {exc}")
         raise
@@ -389,14 +432,33 @@ def deduplicate_all_memories(self: Any) -> dict[str, int]:
 
 @celery_app.task(name="hippocampai.tasks.consolidate_all_memories", bind=True)
 def consolidate_all_memories(self: Any) -> dict[str, int]:
-    """Run canonical per-user consolidation for all paginated users."""
+    """Run canonical per-user consolidation with durable resume checkpoints."""
     try:
         service = get_service()
         logger.info("Starting global consolidation task")
-        stats = {"consolidated": 0, "original": 0, "users": 0, "errors": 0}
+        checkpoint = GlobalJobCheckpoint(
+            "consolidate_all_memories",
+            get_job_checkpoint_store(service),
+            run_id=getattr(getattr(self, "request", None), "id", None),
+        )
+        stats = {
+            "consolidated": 0,
+            "original": 0,
+            "users": 0,
+            "errors": 0,
+            "resumed": bool(checkpoint.state.get("resumed")),
+        }
+        saved = checkpoint.state.get("stats") or {}
+        for key in ("consolidated", "original", "users", "errors"):
+            if isinstance(saved.get(key), (int, float)):
+                stats[key] = int(saved[key])
+
+        users = _list_user_ids(service)
 
         async def _run() -> None:
-            for user_id in _list_user_ids(service):
+            for user_id in users:
+                if checkpoint.is_completed(user_id):
+                    continue
                 try:
                     result = await service.consolidate_memories(
                         user_id=user_id, dry_run=False
@@ -404,13 +466,15 @@ def consolidate_all_memories(self: Any) -> dict[str, int]:
                     stats["users"] += 1
                     stats["consolidated"] += int(result.get("memories_consolidated", 0))
                     stats["original"] += int(result.get("deleted_originals", 0))
+                    checkpoint.mark_user_complete(user_id, stats)
                 except Exception as exc:  # noqa: BLE001
                     stats["errors"] += 1
+                    checkpoint.update_stats(stats)
                     logger.warning("Consolidation failed for %s: %s", user_id, exc)
 
         asyncio.run(_run())
-        logger.info(f"Task {self.request.id}: Consolidation completed - {stats}")
-        return stats
+        logger.info(f"Task {self.request.id}: Consolidation pass finished - {stats}")
+        return checkpoint.finish_if_complete(users, stats)
     except Exception as exc:
         logger.error(f"Task {self.request.id} failed: {exc}")
         raise
@@ -418,16 +482,53 @@ def consolidate_all_memories(self: Any) -> dict[str, int]:
 
 @celery_app.task(name="hippocampai.tasks.cleanup_expired_memories", bind=True)
 def cleanup_expired_memories(self: Any) -> dict[str, int]:
-    """Expire TTL memories through coordinated service lifecycle deletion."""
+    """Expire TTL memories per user through coordinated lifecycle deletion with checkpoints."""
     try:
         service = get_service()
         logger.info("Starting expired memories cleanup task")
-        expired = asyncio.run(service.expire_memories())
-        stats = {"deleted": int(expired or 0)}
-        logger.info(
-            f"Task {self.request.id}: Cleanup completed - {stats['deleted']} memories deleted"
+        checkpoint = GlobalJobCheckpoint(
+            "cleanup_expired_memories",
+            get_job_checkpoint_store(service),
+            run_id=getattr(getattr(self, "request", None), "id", None),
         )
-        return stats
+        stats = {
+            "deleted": int((checkpoint.state.get("stats") or {}).get("deleted", 0)),
+            "users": int((checkpoint.state.get("stats") or {}).get("users", 0)),
+            "errors": int((checkpoint.state.get("stats") or {}).get("errors", 0)),
+            "resumed": bool(checkpoint.state.get("resumed")),
+        }
+
+        users = _list_user_ids(service)
+
+        async def _run() -> None:
+            if not users:
+                # Compatibility for legacy/global service stubs without
+                # collection enumeration.
+                expired = await service.expire_memories()
+                stats["deleted"] += int(expired or 0)
+                return
+            for user_id in users:
+                if checkpoint.is_completed(user_id):
+                    continue
+                try:
+                    expired = await service.expire_memories(user_id=user_id)
+                    stats["deleted"] += int(expired or 0)
+                    stats["users"] += 1
+                    checkpoint.mark_user_complete(user_id, stats)
+                except Exception as exc:  # noqa: BLE001
+                    stats["errors"] += 1
+                    checkpoint.update_stats(stats)
+                    logger.warning("Expiration failed for %s: %s", user_id, exc)
+
+        asyncio.run(_run())
+        logger.info(
+            f"Task {self.request.id}: Cleanup pass finished - {stats['deleted']} memories deleted"
+        )
+        if users:
+            checkpoint.finish_if_complete(users, stats)
+        else:
+            checkpoint.finish(stats)
+        return {"deleted": int(stats["deleted"])}
     except Exception as exc:
         logger.error(f"Task {self.request.id} failed: {exc}")
         raise
@@ -435,61 +536,91 @@ def cleanup_expired_memories(self: Any) -> dict[str, int]:
 
 @celery_app.task(name="hippocampai.tasks.decay_memory_importance", bind=True)
 def decay_memory_importance(self: Any) -> dict[str, int]:
-    """Apply batched importance decay through the canonical service, preserving protected records."""
+    """Apply batched importance decay per user with checkpoints, preserving protected records."""
     try:
         service = get_service()
         logger.info("Starting importance decay task")
         now = datetime.now(timezone.utc)
         half_lives = getattr(getattr(service, "retriever", None), "half_lives", {}) or {}
-        stats = {"decayed": 0, "protected": 0, "scanned": 0, "errors": 0}
+        checkpoint = GlobalJobCheckpoint(
+            "decay_memory_importance",
+            get_job_checkpoint_store(service),
+            run_id=getattr(getattr(self, "request", None), "id", None),
+        )
+        stats = {"decayed": 0, "protected": 0, "scanned": 0, "errors": 0,
+                 "users": 0, "resumed": bool(checkpoint.state.get("resumed"))}
+        saved = checkpoint.state.get("stats") or {}
+        for key in ("decayed", "protected", "scanned", "errors", "users"):
+            if isinstance(saved.get(key), (int, float)):
+                stats[key] = int(saved[key])
+
+        users = _list_user_ids(service)
 
         async def _run() -> None:
-            seen: set[str] = set()
-            for collection in [
-                service.qdrant.collection_facts,
-                service.qdrant.collection_prefs,
-            ]:
-                points = service.qdrant.scroll_all(
-                    collection_name=collection, page_size=1000
-                )
-                for point in points:
-                    payload = point.get("payload") or {}
-                    memory_id = str(point.get("id") or payload.get("id") or "")
-                    if not memory_id or memory_id in seen:
-                        continue
-                    seen.add(memory_id)
-                    stats["scanned"] += 1
-                    try:
-                        memory = Memory(**payload)
-                    except Exception:  # noqa: BLE001
-                        continue
-                    if _protected_from_lifecycle(memory):
-                        stats["protected"] += 1
-                        continue
-                    age_days = max(0.0, (now - memory.created_at).total_seconds() / 86400)
-                    mem_type = (
-                        memory.type.value
-                        if hasattr(memory.type, "value")
-                        else str(memory.type)
-                    )
-                    half_life = max(1, int(half_lives.get(mem_type, 30)))
-                    decay_factor = 0.5 ** (age_days / half_life)
-                    new_importance = max(0.0, memory.importance * decay_factor)
-                    if abs(memory.importance - new_importance) <= 0.1:
-                        continue
-                    try:
-                        updated = await service.update_memory(
-                            memory_id=memory.id, importance=new_importance
+            for user_id in users:
+                if checkpoint.is_completed(user_id):
+                    continue
+                seen: set[str] = set()
+                for collection in [
+                    service.qdrant.collection_facts,
+                    service.qdrant.collection_prefs,
+                ]:
+                    if hasattr(service.qdrant, "scroll_all"):
+                        points = service.qdrant.scroll_all(
+                            collection_name=collection,
+                            filters={"user_id": user_id},
+                            page_size=1000,
                         )
-                        if updated is not None:
-                            stats["decayed"] += 1
-                    except Exception as exc:  # noqa: BLE001
-                        stats["errors"] += 1
-                        logger.warning("Decay update failed for %s: %s", memory.id, exc)
+                    else:
+                        points = service.qdrant.scroll(
+                            collection_name=collection,
+                            filters={"user_id": user_id},
+                            limit=10000,
+                        )
+                    for point in points:
+                        payload = point.get("payload") or {}
+                        memory_id = str(point.get("id") or payload.get("id") or "")
+                        if not memory_id or memory_id in seen:
+                            continue
+                        if payload.get("user_id") and payload.get("user_id") != user_id:
+                            continue
+                        seen.add(memory_id)
+                        stats["scanned"] += 1
+                        try:
+                            memory = Memory(**payload)
+                        except Exception:  # noqa: BLE001
+                            continue
+                        if _protected_from_lifecycle(memory):
+                            stats["protected"] += 1
+                            continue
+                        age_days = max(
+                            0.0, (now - memory.created_at).total_seconds() / 86400
+                        )
+                        mem_type = (
+                            memory.type.value
+                            if hasattr(memory.type, "value")
+                            else str(memory.type)
+                        )
+                        half_life = max(1, int(half_lives.get(mem_type, 30)))
+                        decay_factor = 0.5 ** (age_days / half_life)
+                        new_importance = max(0.0, memory.importance * decay_factor)
+                        if abs(memory.importance - new_importance) <= 0.1:
+                            continue
+                        try:
+                            updated = await service.update_memory(
+                                memory_id=memory.id, importance=new_importance
+                            )
+                            if updated is not None:
+                                stats["decayed"] += 1
+                        except Exception as exc:  # noqa: BLE001
+                            stats["errors"] += 1
+                            logger.warning("Decay update failed for %s: %s", memory.id, exc)
+                stats["users"] += 1
+                checkpoint.mark_user_complete(user_id, stats)
 
         asyncio.run(_run())
-        logger.info(f"Task {self.request.id}: Decay completed - {stats}")
-        return stats
+        logger.info(f"Task {self.request.id}: Decay pass finished - {stats}")
+        return checkpoint.finish_if_complete(users, stats)
     except Exception as exc:
         logger.error(f"Task {self.request.id} failed: {exc}")
         raise

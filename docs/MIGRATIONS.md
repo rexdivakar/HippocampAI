@@ -198,3 +198,11 @@ Benchmark runs are isolated and disposable:
   `GRAPH_EXTRACTION_MAX_CHARS` and `EMBED_MAX_SEQ_LENGTH` remain configurable
   and are recorded in `hierarchy["content_indexing"]`.
 
+### Phase 34 durable global job checkpoints
+
+- Uses existing `lifecycle_state` storage under new namespace `job_checkpoints`
+  (keys are global job names). No SQL schema migration is required on SQLite or
+  PostgreSQL.
+- First run creates checkpoints automatically; rollback simply ignores the
+  namespace. Corrupt checkpoint rows fall back to a fresh job run.
+
