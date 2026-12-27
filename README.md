@@ -1,16 +1,16 @@
 <!-- HIPPOCAMPAI_BENCHMARK_PUBLISHER -->
 ### Performance benchmarks
 
-Measured: **2026-12-26 23:57 UTC**
+Measured: **2026-12-27 11:36 UTC**
 
-Source: [`057266cd8c8e`](https://github.com/rexdivakar/HippocampAI/commit/057266cd8c8e49c1be7fb1c4d26c1f97f09b739b) | [Workflow run](https://github.com/rexdivakar/HippocampAI/actions/runs/52027897375)
+Source: [`f07764c9c873`](https://github.com/rexdivakar/HippocampAI/commit/f07764c9c873cc0c82bfc4a494bd71dddd7c1446) | [Workflow run](https://github.com/rexdivakar/HippocampAI/actions/runs/52102338556)
 
 | Benchmark | Ops | Ops/sec | P50 ms | P95 ms | P99 ms | Errors |
 |---|---:|---:|---:|---:|---:|---:|
-| Rank fusion (1000 candidates) | 100 | 3162.60 | 0.31 | 0.33 | 0.33 | 0 |
-| Rank fusion (10000 candidates) | 100 | 261.16 | 3.82 | 3.93 | 4.02 | 0 |
-| Memory ingestion | 20 | 20.52 | 46.42 | 54.27 | 84.32 | 0 |
-| Memory recall | 20 | 22.56 | 43.47 | 48.52 | 50.32 | 0 |
+| Rank fusion (1000 candidates) | 100 | 3442.57 | 0.29 | 0.30 | 0.30 | 0 |
+| Rank fusion (10000 candidates) | 100 | 275.76 | 3.58 | 4.07 | 4.21 | 0 |
+| Memory ingestion | 20 | 20.24 | 47.23 | 52.82 | 88.45 | 0 |
+| Memory recall | 20 | 26.06 | 38.96 | 39.71 | 39.93 | 0 |
 
 Environment: GitHub-hosted runner, disposable Qdrant and Redis.
 

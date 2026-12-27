@@ -2,143 +2,143 @@
   "cache_by_tenants": [
     {
       "cached_query_ms": {
-        "mean": 1.937060450002548,
-        "p50": 1.923478500003739,
-        "p95": 2.089008000012882
+        "mean": 2.9829325000022777,
+        "p50": 2.957736499993757,
+        "p95": 3.3239889999947536
       },
       "cached_tenant_cache_size": 4,
       "documents": 2000,
       "first_build_ms": {
-        "mean": 4.948142249993737,
-        "p95": 5.80043200000091
+        "mean": 16.248105499997223,
+        "p95": 16.999974999976075
       },
       "legacy_scroll_passes": 48,
       "memories_per_tenant": 500,
       "queries": 20,
-      "queries_per_second": 516.2461501904521,
+      "queries_per_second": 335.2405728253108,
       "rebuild_reduction_pct": 83.3,
       "scroll_passes": 8,
       "tenants": 4
     },
     {
       "cached_query_ms": {
-        "mean": 2.0606695499999717,
-        "p50": 2.050350499999354,
-        "p95": 2.135253999995257
+        "mean": 3.104348874997953,
+        "p50": 3.098993499975222,
+        "p95": 3.2807249999962096
       },
       "cached_tenant_cache_size": 8,
       "documents": 4000,
       "first_build_ms": {
-        "mean": 5.0422853750013985,
-        "p95": 5.244712000006757
+        "mean": 16.41278075000585,
+        "p95": 17.209331000003658
       },
       "legacy_scroll_passes": 96,
       "memories_per_tenant": 500,
       "queries": 40,
-      "queries_per_second": 485.2791656964183,
+      "queries_per_second": 322.12874269830877,
       "rebuild_reduction_pct": 83.3,
       "scroll_passes": 16,
       "tenants": 8
     },
     {
       "cached_query_ms": {
-        "mean": 2.351818774999259,
-        "p50": 2.3376134999892884,
-        "p95": 2.4964300000078765
+        "mean": 3.3270601875006633,
+        "p50": 3.306096000002867,
+        "p95": 3.454078999993726
       },
       "cached_tenant_cache_size": 16,
       "documents": 8000,
       "first_build_ms": {
-        "mean": 5.712572812504035,
-        "p95": 6.000807000020814
+        "mean": 17.288181312498097,
+        "p95": 18.162114999995538
       },
       "legacy_scroll_passes": 192,
       "memories_per_tenant": 500,
       "queries": 80,
-      "queries_per_second": 425.20283052010035,
+      "queries_per_second": 300.5656476419847,
       "rebuild_reduction_pct": 83.3,
       "scroll_passes": 32,
       "tenants": 16
     }
   ],
-  "commit": "057266cd8c8e49c1be7fb1c4d26c1f97f09b739b",
+  "commit": "f07764c9c873cc0c82bfc4a494bd71dddd7c1446",
   "disclaimer": "Synthetic BM25-cache microbenchmark; not an end-to-end Qdrant/vector/reranker result or production-capacity claim.",
   "environment": "Isolated GitHub Actions, no external LLM",
-  "run_url": "https://github.com/rexdivakar/HippocampAI/actions/runs/52027897375",
+  "run_url": "https://github.com/rexdivakar/HippocampAI/actions/runs/52102338556",
   "scale_by_corpus": [
     {
       "cached_query_ms": {
-        "mean": 1.8272373749987025,
-        "p50": 1.8221490000058793,
-        "p95": 1.893131000002768
+        "mean": 2.5236780500009104,
+        "p50": 2.505439000003662,
+        "p95": 2.6268379999976332
       },
       "cached_tenant_cache_size": 8,
       "documents": 2000,
       "first_build_ms": {
-        "mean": 3.3365669999980696,
-        "p95": 3.5920599999883507
+        "mean": 8.912907875000542,
+        "p95": 9.334688000024016
       },
       "memories_per_tenant": 250,
       "queries": 40,
-      "queries_per_second": 547.2742697158928,
+      "queries_per_second": 396.2470569491379,
       "scroll_passes": 16,
       "tenants": 8
     },
     {
       "cached_query_ms": {
-        "mean": 2.117987075001082,
-        "p50": 2.1002894999924138,
-        "p95": 2.2753970000053414
+        "mean": 3.1545647000008614,
+        "p50": 3.1282479999958923,
+        "p95": 3.4557129999939207
       },
       "cached_tenant_cache_size": 8,
       "documents": 4000,
       "first_build_ms": {
-        "mean": 29.592754875000793,
-        "p95": 201.4064820000101
+        "mean": 16.65185062498864,
+        "p95": 17.092548999983137
       },
       "memories_per_tenant": 500,
       "queries": 40,
-      "queries_per_second": 472.14641288568254,
+      "queries_per_second": 317.00094786444765,
       "scroll_passes": 16,
       "tenants": 8
     },
     {
       "cached_query_ms": {
-        "mean": 2.644602774997651,
-        "p50": 2.623708499996269,
-        "p95": 2.8751590000126725
+        "mean": 4.368017549997916,
+        "p50": 4.337535500013701,
+        "p95": 4.975236000007044
       },
       "cached_tenant_cache_size": 8,
       "documents": 8000,
       "first_build_ms": {
-        "mean": 9.048917750000385,
-        "p95": 10.454307999992807
+        "mean": 31.0873521249988,
+        "p95": 31.613251000010223
       },
       "memories_per_tenant": 1000,
       "queries": 40,
-      "queries_per_second": 378.1286208477522,
+      "queries_per_second": 228.93680910244447,
       "scroll_passes": 16,
       "tenants": 8
     },
     {
       "cached_query_ms": {
-        "mean": 3.67351062499921,
-        "p50": 3.6258235000019567,
-        "p95": 3.966531000003215
+        "mean": 7.167111700000817,
+        "p50": 7.065369000002875,
+        "p95": 7.715262999994366
       },
       "cached_tenant_cache_size": 8,
       "documents": 16000,
       "first_build_ms": {
-        "mean": 15.736424625000467,
-        "p95": 16.27756199999908
+        "mean": 86.52634200000264,
+        "p95": 258.15238399999885
       },
       "memories_per_tenant": 2000,
       "queries": 40,
-      "queries_per_second": 272.21916637309715,
+      "queries_per_second": 139.526219467165,
       "scroll_passes": 16,
       "tenants": 8
     }
   ],
-  "timestamp": "2026-12-26T23:57:39.097658+00:00",
+  "timestamp": "2026-12-27T11:36:43.519541+00:00",
   "workload": "synthetic in-memory keyword retrieval with bounded per-tenant BM25 cache"
 }

@@ -1,44 +1,44 @@
 {
-  "timestamp": "2026-12-26T23:57:22.514086+00:00",
-  "commit": "057266cd8c8e49c1be7fb1c4d26c1f97f09b739b",
-  "run_url": "https://github.com/rexdivakar/HippocampAI/actions/runs/52027897375",
+  "timestamp": "2026-12-27T11:36:30.274371+00:00",
+  "commit": "f07764c9c873cc0c82bfc4a494bd71dddd7c1446",
+  "run_url": "https://github.com/rexdivakar/HippocampAI/actions/runs/52102338556",
   "environment": "Isolated GitHub Actions, no external LLM",
   "results": [
     {
       "name": "Rank fusion (1000 candidates)",
       "operations": 100,
       "errors": 0,
-      "ops_per_second": 3162.6,
-      "latency_p50_ms": 0.31,
-      "latency_p95_ms": 0.33,
-      "latency_p99_ms": 0.33
+      "ops_per_second": 3442.57,
+      "latency_p50_ms": 0.29,
+      "latency_p95_ms": 0.3,
+      "latency_p99_ms": 0.3
     },
     {
       "name": "Rank fusion (10000 candidates)",
       "operations": 100,
       "errors": 0,
-      "ops_per_second": 261.16,
-      "latency_p50_ms": 3.82,
-      "latency_p95_ms": 3.93,
-      "latency_p99_ms": 4.02
+      "ops_per_second": 275.76,
+      "latency_p50_ms": 3.58,
+      "latency_p95_ms": 4.07,
+      "latency_p99_ms": 4.21
     },
     {
       "name": "Memory ingestion",
       "operations": 20,
       "errors": 0,
-      "ops_per_second": 20.52,
-      "latency_p50_ms": 46.42,
-      "latency_p95_ms": 54.27,
-      "latency_p99_ms": 84.32
+      "ops_per_second": 20.24,
+      "latency_p50_ms": 47.23,
+      "latency_p95_ms": 52.82,
+      "latency_p99_ms": 88.45
     },
     {
       "name": "Memory recall",
       "operations": 20,
       "errors": 0,
-      "ops_per_second": 22.56,
-      "latency_p50_ms": 43.47,
-      "latency_p95_ms": 48.52,
-      "latency_p99_ms": 50.32
+      "ops_per_second": 26.06,
+      "latency_p50_ms": 38.96,
+      "latency_p95_ms": 39.71,
+      "latency_p99_ms": 39.93
     }
   ]
 }

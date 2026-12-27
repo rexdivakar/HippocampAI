@@ -2,7 +2,7 @@
 <title>BM25 index rebuild passes: cached vs legacy per-switch rebuild</title>
 <rect width="960" height="360" rx="14" fill="#111827"/>
 <text x="28" y="38" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="22" font-weight="bold">BM25 index rebuild passes: cached vs legacy per-switch rebuild</text>
-<text x="28" y="61" fill="#9ca3af" font-family="Arial,sans-serif" font-size="12" font-weight="normal">5 repeated query rounds per tenant | 500 memories/tenant | 2026-12-26 23:57 UTC | commit 057266cd8c8e</text>
+<text x="28" y="61" fill="#9ca3af" font-family="Arial,sans-serif" font-size="12" font-weight="normal">5 repeated query rounds per tenant | 500 memories/tenant | 2026-12-27 11:36 UTC | commit f07764c9c873</text>
 <line x1="28" y1="326" x2="932" y2="326" stroke="#374151"/>
 <text x="28" y="346" fill="#9ca3af" font-family="Arial,sans-serif" font-size="11" font-weight="normal">Synthetic in-memory BM25 microbenchmark; not an end-to-end Qdrant/vector/reranker or production-capacity claim.</text>
 <text x="28" y="80" fill="#9ca3af" font-family="Arial,sans-serif" font-size="12" font-weight="normal">Qdrant collection scroll passes</text>

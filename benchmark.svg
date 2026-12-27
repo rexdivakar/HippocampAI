@@ -2,7 +2,7 @@
 <title>HippocampAI performance benchmarks</title>
 <rect width="960" height="300" rx="12" fill="#111827"/>
 <text x="24" y="32" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="22">HippocampAI | Performance benchmarks</text>
-<text x="24" y="55" fill="#9ca3af" font-family="Arial,sans-serif" font-size="12">2026-12-26 23:57 UTC | Commit 057266cd8c8e</text>
+<text x="24" y="55" fill="#9ca3af" font-family="Arial,sans-serif" font-size="12">2026-12-27 11:36 UTC | Commit f07764c9c873</text>
 <text x="24" y="89" fill="#9ca3af" font-family="Arial,sans-serif" font-size="13">Benchmark</text>
 <text x="350" y="89" fill="#9ca3af" font-family="Arial,sans-serif" font-size="13">Ops</text>
 <text x="430" y="89" fill="#9ca3af" font-family="Arial,sans-serif" font-size="13">Ops/sec</text>
@@ -13,32 +13,32 @@
 <rect x="12" y="97" width="936" height="32" rx="4" fill="#1f2937"/>
 <text x="24" y="117" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">Rank fusion (1000 candidates)</text>
 <text x="350" y="117" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">100</text>
-<text x="430" y="117" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">3,162.60</text>
-<text x="550" y="117" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">0.31</text>
-<text x="660" y="117" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">0.33</text>
-<text x="770" y="117" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">0.33</text>
+<text x="430" y="117" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">3,442.57</text>
+<text x="550" y="117" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">0.29</text>
+<text x="660" y="117" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">0.30</text>
+<text x="770" y="117" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">0.30</text>
 <text x="880" y="117" fill="#4ade80" font-family="Arial,sans-serif" font-size="14">0</text>
 <text x="24" y="151" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">Rank fusion (10000 candidates)</text>
 <text x="350" y="151" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">100</text>
-<text x="430" y="151" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">261.16</text>
-<text x="550" y="151" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">3.82</text>
-<text x="660" y="151" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">3.93</text>
-<text x="770" y="151" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">4.02</text>
+<text x="430" y="151" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">275.76</text>
+<text x="550" y="151" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">3.58</text>
+<text x="660" y="151" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">4.07</text>
+<text x="770" y="151" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">4.21</text>
 <text x="880" y="151" fill="#4ade80" font-family="Arial,sans-serif" font-size="14">0</text>
 <rect x="12" y="165" width="936" height="32" rx="4" fill="#1f2937"/>
 <text x="24" y="185" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">Memory ingestion</text>
 <text x="350" y="185" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">20</text>
-<text x="430" y="185" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">20.52</text>
-<text x="550" y="185" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">46.42</text>
-<text x="660" y="185" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">54.27</text>
-<text x="770" y="185" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">84.32</text>
+<text x="430" y="185" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">20.24</text>
+<text x="550" y="185" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">47.23</text>
+<text x="660" y="185" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">52.82</text>
+<text x="770" y="185" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">88.45</text>
 <text x="880" y="185" fill="#4ade80" font-family="Arial,sans-serif" font-size="14">0</text>
 <text x="24" y="219" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">Memory recall</text>
 <text x="350" y="219" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">20</text>
-<text x="430" y="219" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">22.56</text>
-<text x="550" y="219" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">43.47</text>
-<text x="660" y="219" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">48.52</text>
-<text x="770" y="219" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">50.32</text>
+<text x="430" y="219" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">26.06</text>
+<text x="550" y="219" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">38.96</text>
+<text x="660" y="219" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">39.71</text>
+<text x="770" y="219" fill="#e5e7eb" font-family="Arial,sans-serif" font-size="14">39.93</text>
 <text x="880" y="219" fill="#4ade80" font-family="Arial,sans-serif" font-size="14">0</text>
 <text x="24" y="266" fill="#4ade80" font-family="Arial,sans-serif" font-size="13">All benchmarks passed | GitHub-hosted runner | Isolated Qdrant and Redis</text>
 <text x="24" y="285" fill="#9ca3af" font-family="Arial,sans-serif" font-size="12">Synthetic workload, no external LLM; not a production capacity test.</text>
