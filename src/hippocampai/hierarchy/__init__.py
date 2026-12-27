@@ -1,0 +1,561 @@
+"""Canonical hierarchical memory spans with durable provenance.
+
+Each memory stores a deterministic, JSON-serializable hierarchy descriptor in
+``metadata["hierarchy"]``. Span nodes reference exact character ranges in the
+raw memory text (no duplicated text), identify conversation turns/chunks, and
+link the memory root to its session node. Entities/facts remain owned by the
+knowledge graph, and are linked from the memory root/graph layer rather than
+silently duplicated here.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+HIERARCHY_SCHEMA_VERSION = 1
+DEFAULT_SPAN_CHARS = 1200
+DEFAULT_SPAN_OVERLAP = 120
+MAX_SPANS_PER_MEMORY = 128
+_SPEAKER_RE = re.compile(r"^(?:\[[^\]]+\]\s*)?([A-Za-z][A-Za-z0-9 _.\-]{0,40}):\s*")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _span_node_id(memory_id: str, index: int) -> str:
+    return f"span:{memory_id}:{index:03d}"
+
+
+def _hash_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _raw_ranges(text: str, max_span_chars: int) -> list[dict[str, Any]]:
+    """Split text into exact, non-duplicated line/chunk ranges.
+
+    Lines are preferred (conversation turns), long lines are split on sentence
+    boundaries with deterministic overlapping character windows. Offsets are
+    always relative to the full raw memory text.
+    """
+    if not text:
+        return []
+    ranges: list[dict[str, Any]] = []
+    cursor = 0
+    for line in text.split("\n"):
+        start = cursor
+        end = cursor + len(line)
+        cursor = end + 1  # newline separator
+        if not line.strip():
+            continue
+        speaker_match = _SPEAKER_RE.match(line)
+        base_type = "turn" if speaker_match else "chunk"
+        speaker = speaker_match.group(1).strip() if speaker_match else None
+        if len(line) <= max_span_chars:
+            ranges.append(
+                {
+                    "char_start": start,
+                    "char_end": end,
+                    "node_type": base_type,
+                    "speaker": speaker,
+                }
+            )
+            continue
+        # Split long lines on sentence boundaries where possible.
+        sentence_offsets: list[tuple[int, int]] = []
+        sentence_cursor = 0
+        for piece in _SENTENCE_SPLIT_RE.split(line):
+            if not piece:
+                continue
+            piece_start = line.find(piece, sentence_cursor)
+            if piece_start < 0:
+                continue
+            piece_end = piece_start + len(piece)
+            sentence_offsets.append((piece_start, piece_end))
+            sentence_cursor = piece_end
+        if not sentence_offsets:
+            sentence_offsets = [(0, len(line))]
+        current_start: Optional[int] = None
+        current_end: Optional[int] = None
+        for piece_start, piece_end in sentence_offsets:
+            if piece_end - piece_start > max_span_chars:
+                if current_start is not None and current_end is not None:
+                    ranges.append(
+                        {
+                            "char_start": start + current_start,
+                            "char_end": start + current_end,
+                            "node_type": base_type,
+                            "speaker": speaker,
+                        }
+                    )
+                    current_start = None
+                # Hard split an overlong sentence with overlap.
+                local = start + piece_start
+                absolute_end = start + piece_end
+                while local < absolute_end:
+                    chunk_end = min(absolute_end, local + max_span_chars)
+                    ranges.append(
+                        {
+                            "char_start": local,
+                            "char_end": chunk_end,
+                            "node_type": "chunk",
+                            "speaker": speaker,
+                        }
+                    )
+                    if chunk_end >= absolute_end:
+                        break
+                    local = max(local + 1, chunk_end - DEFAULT_SPAN_OVERLAP)
+                continue
+            if current_start is None:
+                current_start, current_end = piece_start, piece_end
+            elif piece_end - current_start <= max_span_chars:
+                current_end = piece_end
+            else:
+                assert current_end is not None
+                ranges.append(
+                    {
+                        "char_start": start + current_start,
+                        "char_end": start + current_end,
+                        "node_type": base_type,
+                        "speaker": speaker,
+                    }
+                )
+                current_start, current_end = piece_start, piece_end
+        if current_start is not None and current_end is not None:
+            ranges.append(
+                {
+                    "char_start": start + current_start,
+                    "char_end": start + current_end,
+                    "node_type": base_type,
+                    "speaker": speaker,
+                }
+            )
+    # Bound node count by merging adjacent ranges while preserving contiguous
+    # char coverage; spans remain complete references into the raw text.
+    while len(ranges) > MAX_SPANS_PER_MEMORY:
+        merged: list[dict[str, Any]] = []
+        index = 0
+        while index < len(ranges):
+            if index + 1 < len(ranges):
+                left, right = ranges[index], ranges[index + 1]
+                merged.append(
+                    {
+                        "char_start": left["char_start"],
+                        "char_end": right["char_end"],
+                        "node_type": "chunk",
+                        "speaker": None,
+                    }
+                )
+                index += 2
+            else:
+                merged.append(ranges[index])
+                index += 1
+        ranges = merged
+    return ranges
+
+
+def build_hierarchy_metadata(
+    memory_id: str,
+    text: str,
+    user_id: str,
+    session_id: Optional[str] = None,
+    *,
+    tags: Optional[list[str]] = None,
+    max_span_chars: int = DEFAULT_SPAN_CHARS,
+    content_policy: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Build the deterministic hierarchy descriptor for one raw memory."""
+    max_span_chars = max(64, int(max_span_chars))
+    ranges = _raw_ranges(text or "", max_span_chars)
+    root_node_id = f"memory:{memory_id}"
+    session_node_id = (
+        f"session:{user_id}:{session_id}" if session_id else None
+    )
+    nodes: list[dict[str, Any]] = []
+    turn_ids: list[str] = []
+    for index, item in enumerate(ranges):
+        start, end = int(item["char_start"]), int(item["char_end"])
+        node_id = _span_node_id(memory_id, index)
+        node = {
+            "node_id": node_id,
+            "parent_id": root_node_id,
+            "memory_id": memory_id,
+            "node_type": item["node_type"],
+            "index": index,
+            "char_start": start,
+            "char_end": end,
+            "text_sha256": _hash_text((text or "")[start:end]),
+            "offset_unit": "character",
+            "offset_basis": "raw_memory_text",
+            "session_id": session_id,
+        }
+        if item.get("speaker"):
+            node["speaker"] = item["speaker"]
+        nodes.append(node)
+        if item["node_type"] == "turn":
+            turn_ids.append(node_id)
+    covered = bool(nodes) and nodes[0]["char_start"] == 0 and nodes[-1]["char_end"] == len(text or "")
+    # If text has leading/trailing whitespace not included, raw text is still
+    # retained; note coverage honestly rather than claiming full-span coverage.
+    covered_spans = sum(1 for node in nodes)
+    return {
+        "schema_version": HIERARCHY_SCHEMA_VERSION,
+        "memory_id": memory_id,
+        "root_node": {
+            "node_id": root_node_id,
+            "node_type": "memory",
+            "level": 4,
+            "parent_id": session_node_id,
+            "char_start": 0,
+            "char_end": len(text or ""),
+            "user_id": user_id,
+            "session_id": session_id,
+            "tags": list(tags or []),
+        },
+        "session_node_id": session_node_id,
+        "session_id": session_id,
+        "nodes": nodes,
+        "node_types_present": sorted({node["node_type"] for node in nodes}),
+        "turn_node_ids": turn_ids,
+        "coverage": {
+            "char_start": nodes[0]["char_start"] if nodes else 0,
+            "char_end": nodes[-1]["char_end"] if nodes else 0,
+            "text_char_length": len(text or ""),
+            "span_count": covered_spans,
+            "full_text_covered": covered,
+        },
+        "layers": {
+            "raw_source_evidence": "payload.text (full retained)",
+            "dialogue_turns_and_chunks": "nodes[] with exact char offsets",
+            "session": session_node_id,
+            "facts_entities_relationships": f"knowledge_graph linked from {root_node_id}",
+            "episodic_semantic_procedural_summaries": "memory.type / consolidation / session summaries",
+        },
+        "graph_link": {
+            "memory_node_id": root_node_id,
+            "entity_nodes": f"entity:* (linked via {root_node_id})",
+            "fact_nodes": f"fact:* (linked via {root_node_id})",
+        },
+        "content_indexing": {
+            "raw_text_retained_in_payload": True,
+            "lexical_index_full_text": True,
+            "rerank_and_excerpt_source": "full_raw_text_with_hierarchy_spans",
+            "dense_embedding_window_tokens": (content_policy or {}).get(
+                "dense_embedding_window_tokens"
+            ),
+            "graph_extraction_max_chars": (content_policy or {}).get(
+                "graph_extraction_max_chars"
+            ),
+            "categorization_full_text": True,
+            "notes": "Full raw evidence is retained; dense embedding uses configured model window; "
+            "derived graph extraction may be bounded and can be backfilled from raw text.",
+        },
+        "provenance": {
+            "builder": "hippocampai.hierarchy",
+            "schema_version": HIERARCHY_SCHEMA_VERSION,
+            "built_at": datetime.now(timezone.utc).isoformat(),
+        },
+    }
+
+
+def hierarchy_is_current(hierarchy: Any, memory_id: str, text: str) -> bool:
+    if not isinstance(hierarchy, dict):
+        return False
+    if hierarchy.get("schema_version") != HIERARCHY_SCHEMA_VERSION:
+        return False
+    if hierarchy.get("memory_id") != memory_id:
+        return False
+    coverage = hierarchy.get("coverage") or {}
+    if int(coverage.get("text_char_length", -1)) != len(text or ""):
+        return False
+    root = hierarchy.get("root_node") or {}
+    if int(root.get("char_end", -1)) != len(text or ""):
+        return False
+    nodes = hierarchy.get("nodes")
+    if not isinstance(nodes, list):
+        return False
+    for node in nodes:
+        if not isinstance(node, dict):
+            return False
+        start, end = node.get("char_start"), node.get("char_end")
+        if not isinstance(start, int) or not isinstance(end, int):
+            return False
+        if start < 0 or end < start or end > len(text or ""):
+            return False
+        if node.get("text_sha256") != _hash_text((text or "")[start:end]):
+            return False
+    return True
+
+
+def attach_hierarchy_metadata(
+    memory: Any,
+    *,
+    force: bool = False,
+    max_span_chars: int = DEFAULT_SPAN_CHARS,
+    content_policy: Optional[dict[str, Any]] = None,
+) -> bool:
+    """Attach/rebuild ``metadata['hierarchy']`` on a Memory-like object.
+
+    Returns True when metadata was rebuilt. Existing user metadata keys are
+    preserved; a stale hierarchy is rebuilt when text or schema changed.
+    """
+    existing = getattr(memory, "hierarchy", None)
+    if not force and hierarchy_is_current(
+        existing,
+        str(getattr(memory, "id", "")),
+        str(getattr(memory, "text", "") or ""),
+    ):
+        return False
+    hierarchy = build_hierarchy_metadata(
+        str(getattr(memory, "id", "")),
+        str(getattr(memory, "text", "") or ""),
+        str(getattr(memory, "user_id", "") or ""),
+        getattr(memory, "session_id", None),
+        tags=list(getattr(memory, "tags", None) or []),
+        max_span_chars=max_span_chars,
+        content_policy=content_policy,
+    )
+    try:
+        memory.hierarchy = hierarchy
+    except Exception:
+        metadata = getattr(memory, "metadata", None)
+        if not isinstance(metadata, dict):
+            metadata = {}
+            memory.metadata = metadata
+        metadata["hierarchy"] = hierarchy
+    return True
+
+
+def select_hierarchy_excerpt(
+    payload: dict[str, Any],
+    query: str,
+    max_chars: int,
+    *,
+    max_span_chars: int = DEFAULT_SPAN_CHARS,
+) -> Optional[tuple[str, dict[str, Any]]]:
+    """Select compact evidence span(s) and selectively expand adjacent parent context.
+
+    Returns ``(excerpt, provenance)`` or None when no valid hierarchy is
+    available (callers fall back to query-window truncation).
+    """
+    if max_chars <= 0:
+        return None
+    text = payload.get("text")
+    hierarchy = payload.get("hierarchy")
+    if hierarchy is None:
+        metadata = payload.get("metadata")
+        hierarchy = metadata.get("hierarchy") if isinstance(metadata, dict) else None
+    if not isinstance(text, str) or not isinstance(hierarchy, dict):
+        return None
+    nodes = hierarchy.get("nodes")
+    if not isinstance(nodes, list) or not nodes:
+        return None
+    valid_nodes: list[dict[str, Any]] = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        start, end = node.get("char_start"), node.get("char_end")
+        if not isinstance(start, int) or not isinstance(end, int):
+            continue
+        if start < 0 or end < start or end > len(text):
+            continue
+        if node.get("memory_id") and node.get("memory_id") != hierarchy.get("memory_id"):
+            continue
+        if node.get("text_sha256") and node["text_sha256"] != _hash_text(text[start:end]):
+            continue
+        valid_nodes.append(node)
+    if not valid_nodes:
+        return None
+    valid_nodes.sort(key=lambda item: (int(item["char_start"]), int(item["char_end"])))
+    query_terms = {
+        token
+        for token in re.findall(r"[a-z0-9_]{3,}", (query or "").casefold())
+        if token
+    }
+
+    def _span_score(index: int) -> float:
+        node = valid_nodes[index]
+        piece = text[int(node["char_start"]) : int(node["char_end"])].casefold()
+        tokens = set(re.findall(r"[a-z0-9_]{3,}", piece))
+        if not query_terms:
+            return -float(index)
+        return float(len(tokens & query_terms)) + 0.01 * (len(tokens & query_terms) > 0)
+
+    scores = [_span_score(index) for index in range(len(valid_nodes))]
+    best_index = max(range(len(valid_nodes)), key=lambda idx: (scores[idx], -idx))
+    selected = {best_index}
+    selected_ids = [valid_nodes[best_index]["node_id"]]
+    start = int(valid_nodes[best_index]["char_start"])
+    end = int(valid_nodes[best_index]["char_end"])
+    if end - start > max_chars:
+        window = _best_char_window(text[start:end], query_terms, max_chars)
+        window_start = start + window[0]
+        return text[window_start : window_start + len(window[1])], {
+            "selected_span_ids": selected_ids,
+            "expanded_to_parent_context": False,
+            "span_count": 1,
+            "truncated_span": True,
+            "char_start": window_start,
+            "char_end": window_start + len(window[1]),
+        }
+    # Expand to adjacent sibling spans (parent/session context) only while
+    # the combined excerpt stays inside the requested character budget.
+    left = best_index - 1
+    right = best_index + 1
+    expanded = False
+    while left >= 0 or right < len(valid_nodes):
+        candidates = []
+        if left >= 0:
+            candidates.append(left)
+        if right < len(valid_nodes):
+            candidates.append(right)
+        if not candidates:
+            break
+        # Prefer the next span with higher query overlap, then right context.
+        next_index = max(
+            candidates,
+            key=lambda idx: (scores[idx], -abs(idx - best_index), idx),
+        )
+        next_node = valid_nodes[next_index]
+        next_start = min(start, int(next_node["char_start"]))
+        next_end = max(end, int(next_node["char_end"]))
+        if next_end - next_start > max_chars:
+            break
+        start, end = next_start, next_end
+        selected.add(next_index)
+        selected_ids.append(next_node["node_id"])
+        expanded = True
+        if next_index == left:
+            left -= 1
+        else:
+            right += 1
+    return text[start:end], {
+        "selected_span_ids": selected_ids,
+        "expanded_to_parent_context": expanded,
+        "span_count": len(selected_ids),
+        "truncated_span": False,
+        "char_start": start,
+        "char_end": end,
+        "session_node_id": hierarchy.get("session_node_id"),
+        "root_node_id": (hierarchy.get("root_node") or {}).get("node_id"),
+    }
+
+
+def _best_char_window(segment: str, query_terms: set[str], max_chars: int) -> tuple[int, str]:
+    if len(segment) <= max_chars:
+        return 0, segment
+    units = [line for line in segment.splitlines() if line.strip()] or [segment]
+    best = (0, segment[:max_chars])
+    best_score = -1.0
+    current = ""
+    for unit in units:
+        candidate = f"{current}\n{unit}".strip() if current else unit
+        if len(candidate) > max_chars and current:
+            tokens = set(re.findall(r"[a-z0-9_]{3,}", current.casefold()))
+            score = float(len(tokens & query_terms))
+            if score > best_score:
+                best_score, best = score, (segment.find(current), current)
+            current = unit
+            candidate = unit
+        if len(candidate) > max_chars:
+            for offset in range(0, len(candidate), max(1, max_chars // 2)):
+                piece = candidate[offset : offset + max_chars]
+                tokens = set(re.findall(r"[a-z0-9_]{3,}", piece.casefold()))
+                score = float(len(tokens & query_terms))
+                if score > best_score:
+                    best_score = score
+                    best = (offset, piece)
+            current = ""
+        else:
+            current = candidate
+    if current:
+        tokens = set(re.findall(r"[a-z0-9_]{3,}", current.casefold()))
+        score = float(len(tokens & query_terms))
+        if score > best_score:
+            start = segment.rfind(current)
+            best = (max(0, start), current)
+    return best
+
+
+def persistent_node_id(*parts: str) -> str:
+    """Stable UUID-compatible node id for future external child storage."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "hippocampai:hierarchy:" + ":".join(parts)))
+
+
+def backfill_hierarchy_payloads(
+    qdrant_store: Any,
+    collections: list[str],
+    *,
+    user_id: Optional[str] = None,
+    dry_run: bool = False,
+    page_size: int = 1000,
+    max_points: Optional[int] = None,
+) -> dict[str, int]:
+    """Idempotently add/update hierarchy metadata on existing stored payloads.
+
+    Uses paginated collection scans and preserves all other payload fields.
+    Deletion/invalidation follows normal memory deletion (the hierarchy lives in
+    the memory payload) and text updates rebuild it on write.
+    """
+    filters = {"user_id": user_id} if user_id else None
+    stats = {"scanned": 0, "updated": 0, "current": 0, "skipped": 0, "failed": 0}
+    for collection in collections:
+        scroll_all = getattr(qdrant_store, "scroll_all", None)
+        if callable(scroll_all):
+            points = scroll_all(
+                collection_name=collection,
+                filters=filters,
+                page_size=page_size,
+                max_points=max_points,
+            )
+        else:
+            points = qdrant_store.scroll(
+                collection_name=collection, filters=filters, limit=1000
+            )
+        for point in points:
+            stats["scanned"] += 1
+            payload = point.get("payload") if isinstance(point, dict) else None
+            memory_id = str(point.get("id") or (payload or {}).get("id") or "")
+            if not isinstance(payload, dict) or not memory_id:
+                stats["skipped"] += 1
+                continue
+            text = payload.get("text")
+            if not isinstance(text, str):
+                stats["skipped"] += 1
+                continue
+            existing_hierarchy = payload.get("hierarchy")
+            if existing_hierarchy is None:
+                metadata = payload.get("metadata")
+                existing_hierarchy = (
+                    metadata.get("hierarchy") if isinstance(metadata, dict) else None
+                )
+            if hierarchy_is_current(existing_hierarchy, memory_id, text):
+                stats["current"] += 1
+                continue
+            new_hierarchy = build_hierarchy_metadata(
+                memory_id,
+                text,
+                str(payload.get("user_id") or user_id or ""),
+                payload.get("session_id"),
+                tags=list(payload.get("tags") or []),
+            )
+            if dry_run:
+                stats["updated"] += 1
+                continue
+            try:
+                updated_payload = dict(payload)
+                updated_payload["hierarchy"] = new_hierarchy
+                metadata = updated_payload.get("metadata")
+                if isinstance(metadata, dict) and "hierarchy" in metadata:
+                    cleaned_metadata = dict(metadata)
+                    cleaned_metadata.pop("hierarchy", None)
+                    updated_payload["metadata"] = cleaned_metadata
+                ok = qdrant_store.update(collection, memory_id, updated_payload)
+                if ok:
+                    stats["updated"] += 1
+                else:
+                    stats["failed"] += 1
+            except Exception:  # noqa: BLE001 - count and continue backfill
+                stats["failed"] += 1
+    return stats

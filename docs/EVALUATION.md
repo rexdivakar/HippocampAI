@@ -263,3 +263,17 @@ slot until completion (bounded abandoned work), returns `RerankTimeoutError` to
 the caller, and retriever records `rerank_skipped=deadline_timeout` with
 calibrated pre-rerank fallback. `stats()` exposes `timeouts`, `abandoned` and
 `inflight`.
+
+### Phase 33 hierarchy/indexing notes
+
+Every stored memory carries an additive `hierarchy` descriptor (`Memory.hierarchy`,
+payload key `hierarchy`): memory root node, session parent node, exact
+character-offset turn/chunk spans with slice SHA-256, layer/graph links and a
+`content_indexing` policy describing retained full text vs bounded dense/graph
+windowing. Recall of long memories selects the most relevant hierarchy span and
+expands adjacent spans only within `RETRIEVAL_EXCERPT_MAX_CHARS`; invalid or
+legacy descriptors fall back to the query-window excerpt. Existing payloads can
+be backfilled idempotently with `MemoryClient.backfill_hierarchy()` (paginated;
+dry-run supported). Evaluation evidence spans record exact character offsets in
+both source memory and returned excerpt, so returned-evidence metrics reflect
+the actual excerpt contents.

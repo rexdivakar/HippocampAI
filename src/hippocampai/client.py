@@ -29,6 +29,7 @@ from hippocampai.core.contracts import create_engine_repositories, resolve_lexic
 from hippocampai.embed.embedder import get_embedder
 from hippocampai.graph import RelationType
 from hippocampai.graph.knowledge_graph import KnowledgeGraph
+from hippocampai.hierarchy import attach_hierarchy_metadata, backfill_hierarchy_payloads
 from hippocampai.models.agent import (
     Agent,
     AgentPermission,
@@ -656,6 +657,17 @@ class MemoryClient:
 
         apply_poisoning_guard(memory)
         memory.calculate_size_metrics()
+        attach_hierarchy_metadata(
+            memory,
+            content_policy={
+                "dense_embedding_window_tokens": getattr(
+                    self.config, "embed_max_seq_length", None
+                ),
+                "graph_extraction_max_chars": getattr(
+                    self.config, "graph_extraction_max_chars", None
+                ),
+            },
+        )
         return memory
 
     def _handle_smart_update(
@@ -1816,6 +1828,17 @@ class MemoryClient:
             memory.confidence = confidence
 
         memory.updated_at = datetime.now(timezone.utc)
+        attach_hierarchy_metadata(
+            memory,
+            content_policy={
+                "dense_embedding_window_tokens": getattr(
+                    getattr(self, "config", None), "embed_max_seq_length", None
+                ),
+                "graph_extraction_max_chars": getattr(
+                    getattr(self, "config", None), "graph_extraction_max_chars", None
+                ),
+            },
+        )
         return vector.tolist() if vector is not None else None
 
     def _track_memory_update_event(
@@ -3290,6 +3313,41 @@ class MemoryClient:
             if raise_on_error:
                 raise
             return None
+
+    def get_memory_hierarchy(
+        self, memory_id: str, user_id: Optional[str] = None
+    ) -> Optional[dict[str, Any]]:
+        """Return the canonical hierarchy descriptor for a stored memory."""
+        memory = self.get_memory(memory_id)
+        if memory is None:
+            return None
+        if user_id is not None and memory.user_id != user_id:
+            return None
+        hierarchy = getattr(memory, "hierarchy", None)
+        if hierarchy is None and isinstance(memory.metadata, dict):
+            hierarchy = memory.metadata.get("hierarchy")
+        return hierarchy if isinstance(hierarchy, dict) else None
+
+    def backfill_hierarchy(
+        self,
+        user_id: Optional[str] = None,
+        *,
+        dry_run: bool = False,
+        batch_size: int = 1000,
+    ) -> dict[str, int]:
+        """Backfill canonical hierarchy metadata on existing memory payloads."""
+        collections = [
+            self.config.collection_facts,
+            self.config.collection_prefs,
+        ]
+        return backfill_hierarchy_payloads(
+            self.qdrant,
+            collections,
+            user_id=user_id,
+            dry_run=dry_run,
+            page_size=max(1, int(batch_size)),
+        )
+
 
     def get_memories(
         self,

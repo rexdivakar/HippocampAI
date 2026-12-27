@@ -38,6 +38,7 @@ class Memory(BaseModel):
     text_length: int = 0  # Character count
     token_count: int = 0  # Approximate token count
     metadata: dict[str, Any] = Field(default_factory=dict)
+    hierarchy: Optional[dict[str, Any]] = None
 
     # Multi-agent support (optional for backward compatibility)
     agent_id: Optional[str] = None

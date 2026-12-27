@@ -36,6 +36,7 @@ from hippocampai.consistency.forgetting import scrub_registered_exports
 from hippocampai.consistency.lifecycle_store import LifecycleStateStore
 from hippocampai.embed.embedder import Embedder
 from hippocampai.graph.knowledge_graph import KnowledgeGraph
+from hippocampai.hierarchy import attach_hierarchy_metadata
 from hippocampai.models.memory import Memory, MemoryType, RetrievalResult
 from hippocampai.models.search import SearchMode
 from hippocampai.pipeline.conflict_resolution import (
@@ -1248,6 +1249,21 @@ class MemoryManagementService:
             memory.expires_at = expires_at
 
         memory.updated_at = datetime.now(timezone.utc)
+        attach_hierarchy_metadata(
+            memory,
+            content_policy={
+                "dense_embedding_window_tokens": getattr(
+                    self.config, "embed_max_seq_length", None
+                )
+                if hasattr(self, "config")
+                else None,
+                "graph_extraction_max_chars": getattr(
+                    self.config, "graph_extraction_max_chars", None
+                )
+                if hasattr(self, "config")
+                else None,
+            },
+        )
 
         # Update in vector store
         collection = memory.collection_name(
