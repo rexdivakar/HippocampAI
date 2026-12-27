@@ -1,6 +1,8 @@
 name: Memory framework comparison (internal smoke; not published)
 
 on:
+  schedule:
+    - cron: '0 4 * * 1'
   workflow_dispatch:
     inputs:
       profile:
@@ -17,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PROFILE: ${{ inputs.profile || 'smoke' }}
+  PROFILE: ${{ inputs.profile || (github.event_name == 'schedule' && 'research' || 'smoke') }}
   MEM0_TELEMETRY: 'false'
   TOKENIZERS_PARALLELISM: 'false'
   OMP_NUM_THREADS: '2'

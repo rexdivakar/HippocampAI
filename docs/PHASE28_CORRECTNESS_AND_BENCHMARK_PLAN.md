@@ -156,12 +156,15 @@ not their session/provenance sources.
      `beir-scifact-slice-hippocampai` gate.
 - Trigger paths cover `bench/eval/**` and retrieval/vector/services/models/client
   changes (still not every PR or unrelated source files).
-- **Not completed in this pass:** nightly full LongMemEval/LoCoMo/BEIR automation,
-  weekly real competitor comparison, scheduled Qdrant strict/cloud validation,
-  optional scheduled Sonar analysis, and manual large-scale workflow. These
-  require heavy scheduled runners/external credentials and were intentionally
-  not added untested; the previous synthetic-comparison publication workflow
-  remains manual-only.
+- **Scheduled/manual workflows restored (PR #99, syntax validated):**
+  `nightly-benchmarks.yml` runs full actual LongMemEval-S/LoCoMo/BEIR SciFact
+  with pinned dataset/model checksums and uploaded artifacts;
+  `qdrant-cloud.yml` runs strict-cloud compatibility + run-scoped cleanup;
+  `memory-comparison.yml` runs weekly research comparisons and remains off PRs;
+  `sonar_scan.yml` is optional report-only; `large-scale.yml` is manual for
+  scale tiers 1K–10M and concurrency 1–256. External cloud/Sonar secrets and
+  hosted-runner capacity for 1M/10M remain external blockers, so scheduled
+  external execution is not claimed as locally verified.
 
 ## Acceptance criteria status (honest, no new full rerun)
 

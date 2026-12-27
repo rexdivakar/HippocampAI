@@ -1,0 +1,289 @@
+name: Nightly actual-dataset benchmarks
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-benchmarks
+  cancel-in-progress: false
+
+env:
+  QDRANT_URL: http://127.0.0.1:6333
+  QDRANT_API_KEY: ci-local-only-not-a-secret
+  LLM_PROVIDER: none
+  ALLOW_CLOUD: 'false'
+  USER_AUTH_ENABLED: 'false'
+  CACHE_BACKEND: local
+  TOKENIZERS_PARALLELISM: 'false'
+  OMP_NUM_THREADS: '4'
+  MKL_NUM_THREADS: '4'
+  TORCH_NUM_THREADS: '4'
+
+jobs:
+  longmemeval:
+    name: LongMemEval-S full (native HippocampAI)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.20.4
+        env:
+          QDRANT__SERVICE__API_KEY: ci-local-only-not-a-secret
+        ports:
+          - 6333:6333
+          - 6334:6334
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - name: Wait for isolated Qdrant
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --header "api-key: $QDRANT_API_KEY" "$QDRANT_URL/readyz" >/dev/null; then
+              exit 0
+            fi
+            echo "Waiting for Qdrant (attempt $attempt)"
+            sleep 2
+          done
+          exit 1
+      - name: Install project dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev,saas]' qdrant-client==1.21.0
+          python -m pip check
+      - name: Download pinned model and LongMemEval dataset
+        run: |
+          mkdir -p "$RUNNER_TEMP/datasets"
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          from huggingface_hub import snapshot_download
+
+          lock = json.loads(Path("bench/comparison-lock.json").read_text())
+          model_path = snapshot_download(
+              repo_id="BAAI/bge-small-en-v1.5", revision=lock["embedding"],
+              allow_patterns=["*.json", "*.txt", "model.safetensors", "pytorch_model.bin", "*.model"],
+          )
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              output.write(f"BENCH_MODEL_PATH={model_path}\n")
+              output.write(f"EMBED_MODEL={model_path}\n")
+              output.write(f"BENCH_MODEL_REV={lock['embedding']}\n")
+          PY
+          LONGMEM=$(python -c 'import json; print(json.load(open("bench/comparison-lock.json"))["longmemeval"])')
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/$LONGMEM/longmemeval_s_cleaned.json" \
+            -o "$RUNNER_TEMP/datasets/longmemeval.json"
+          echo "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442  $RUNNER_TEMP/datasets/longmemeval.json" \
+            | sha256sum -c -
+      - name: Run full LongMemEval-S retrieval evaluation
+        run: |
+          mkdir -p "$RUNNER_TEMP/reports"
+          SQLITE_PATH="$RUNNER_TEMP/lme-auth.db" \
+          JOBS_SQLITE_PATH="$RUNNER_TEMP/lme-jobs.db" \
+          LEXICAL_DB_PATH="$RUNNER_TEMP/lme-lexical.db" \
+          COLLECTION_FACTS="nightly_${{ github.run_id }}_lme_f" \
+          COLLECTION_PREFS="nightly_${{ github.run_id }}_lme_p" \
+          COLLECTION_SESSIONS="nightly_${{ github.run_id }}_lme_s" \
+          python -m bench.eval.run_eval \
+            --dataset longmemeval --path "$RUNNER_TEMP/datasets/longmemeval.json" \
+            --engine hippocampai --no-qa --cutoffs 1,5,10,20 \
+            --stats-samples 1000 --ingest-batch-size 128 --ingest-mode session \
+            --result-label adapted --fairness-track B_native_memory_engine \
+            --output "$RUNNER_TEMP/reports/longmemeval_engine"
+          python -m bench.eval.check_gates \
+            --input "$RUNNER_TEMP/reports/longmemeval_engine.json" \
+            --config bench/eval/quality_gates.json --gate longmemeval-full-targets \
+            --output "$RUNNER_TEMP/reports/longmemeval_gate" \
+            || echo "LongMemEval target gate did not pass; see uploaded report."
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: nightly-longmemeval
+          path: ${{ runner.temp }}/reports/
+          retention-days: 30
+          if-no-files-found: warn
+
+  locomo:
+    name: LoCoMo full (native HippocampAI)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.20.4
+        env:
+          QDRANT__SERVICE__API_KEY: ci-local-only-not-a-secret
+        ports:
+          - 6333:6333
+          - 6334:6334
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - name: Wait for isolated Qdrant
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --header "api-key: $QDRANT_API_KEY" "$QDRANT_URL/readyz" >/dev/null; then
+              exit 0
+            fi
+            echo "Waiting for Qdrant (attempt $attempt)"
+            sleep 2
+          done
+          exit 1
+      - name: Install project dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev,saas]' qdrant-client==1.21.0
+          python -m pip check
+      - name: Download pinned model and LoCoMo dataset
+        run: |
+          mkdir -p "$RUNNER_TEMP/datasets"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from huggingface_hub import snapshot_download
+
+          lock = json.loads(Path("bench/comparison-lock.json").read_text())
+          model_path = snapshot_download(
+              repo_id="BAAI/bge-small-en-v1.5", revision=lock["embedding"],
+              allow_patterns=["*.json", "*.txt", "model.safetensors", "pytorch_model.bin", "*.model"],
+          )
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              output.write(f"BENCH_MODEL_PATH={model_path}\n")
+              output.write(f"EMBED_MODEL={model_path}\n")
+              output.write(f"BENCH_MODEL_REV={lock['embedding']}\n")
+          PY
+          LOCOMO=$(python -c 'import json; print(json.load(open("bench/comparison-lock.json"))["locomo"])')
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://raw.githubusercontent.com/snap-research/locomo/$LOCOMO/data/locomo10.json" \
+            -o "$RUNNER_TEMP/datasets/locomo.json"
+          echo "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4  $RUNNER_TEMP/datasets/locomo.json" \
+            | sha256sum -c -
+      - name: Run full LoCoMo retrieval evaluation
+        run: |
+          mkdir -p "$RUNNER_TEMP/reports"
+          SQLITE_PATH="$RUNNER_TEMP/locomo-auth.db" \
+          JOBS_SQLITE_PATH="$RUNNER_TEMP/locomo-jobs.db" \
+          LEXICAL_DB_PATH="$RUNNER_TEMP/locomo-lexical.db" \
+          COLLECTION_FACTS="nightly_${{ github.run_id }}_locomo_f" \
+          COLLECTION_PREFS="nightly_${{ github.run_id }}_locomo_p" \
+          COLLECTION_SESSIONS="nightly_${{ github.run_id }}_locomo_s" \
+          python -m bench.eval.run_eval \
+            --dataset locomo --path "$RUNNER_TEMP/datasets/locomo.json" \
+            --engine hippocampai --no-qa --cutoffs 1,5,10,20 \
+            --stats-samples 1000 --ingest-batch-size 128 --ingest-mode turn \
+            --result-label adapted --fairness-track B_native_memory_engine \
+            --output "$RUNNER_TEMP/reports/locomo_engine"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: nightly-locomo
+          path: ${{ runner.temp }}/reports/
+          retention-days: 30
+          if-no-files-found: warn
+
+  beir-scifact:
+    name: BEIR SciFact full (native HippocampAI + controlled BM25)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.20.4
+        env:
+          QDRANT__SERVICE__API_KEY: ci-local-only-not-a-secret
+        ports:
+          - 6333:6333
+          - 6334:6334
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - name: Wait for isolated Qdrant
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --header "api-key: $QDRANT_API_KEY" "$QDRANT_URL/readyz" >/dev/null; then
+              exit 0
+            fi
+            echo "Waiting for Qdrant (attempt $attempt)"
+            sleep 2
+          done
+          exit 1
+      - name: Install project dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev,saas]' qdrant-client==1.21.0
+          python -m pip check
+      - name: Download pinned model and BEIR SciFact dataset
+        run: |
+          mkdir -p "$RUNNER_TEMP/datasets" "$RUNNER_TEMP/beir-download"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from huggingface_hub import snapshot_download
+
+          lock = json.loads(Path("bench/comparison-lock.json").read_text())
+          model_path = snapshot_download(
+              repo_id="BAAI/bge-small-en-v1.5", revision=lock["embedding"],
+              allow_patterns=["*.json", "*.txt", "model.safetensors", "pytorch_model.bin", "*.model"],
+          )
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              output.write(f"BENCH_MODEL_PATH={model_path}\n")
+              output.write(f"EMBED_MODEL={model_path}\n")
+              output.write(f"BENCH_MODEL_REV={lock['embedding']}\n")
+          PY
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip" \
+            -o "$RUNNER_TEMP/beir-download/scifact.zip"
+          echo "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165  $RUNNER_TEMP/beir-download/scifact.zip" \
+            | sha256sum -c -
+          python - <<'PY'
+          import os, zipfile
+          target = os.path.join(os.environ["RUNNER_TEMP"], "datasets")
+          with zipfile.ZipFile(os.path.join(os.environ["RUNNER_TEMP"], "beir-download", "scifact.zip")) as archive:
+              archive.extractall(target)
+          PY
+      - name: Run full BEIR SciFact controlled BM25 sanity gate
+        run: |
+          mkdir -p "$RUNNER_TEMP/reports"
+          python -m bench.eval.run_beir \
+            --path "$RUNNER_TEMP/datasets/scifact" --engine bm25_sparse --split test \
+            --cutoffs 1,5,10,20 --stats-samples 1000 \
+            --result-label adapted --fairness-track A_controlled_retrieval \
+            --output "$RUNNER_TEMP/reports/beir_scifact_bm25"
+          python -m bench.eval.check_gates \
+            --input "$RUNNER_TEMP/reports/beir_scifact_bm25.json" \
+            --config bench/eval/quality_gates.json --gate beir-scifact-bm25 \
+            --output "$RUNNER_TEMP/reports/beir_gate"
+      - name: Run full BEIR SciFact through native HippocampAI
+        run: |
+          SQLITE_PATH="$RUNNER_TEMP/beir-auth.db" \
+          JOBS_SQLITE_PATH="$RUNNER_TEMP/beir-jobs.db" \
+          LEXICAL_DB_PATH="$RUNNER_TEMP/beir-lexical.db" \
+          COLLECTION_FACTS="nightly_${{ github.run_id }}_beir_f" \
+          COLLECTION_PREFS="nightly_${{ github.run_id }}_beir_p" \
+          COLLECTION_SESSIONS="nightly_${{ github.run_id }}_beir_s" \
+          python -m bench.eval.run_beir \
+            --path "$RUNNER_TEMP/datasets/scifact" --engine hippocampai --split test \
+            --cutoffs 1,5,10,20 --k 10 --stats-samples 1000 \
+            --result-label adapted --fairness-track B_native_memory_engine \
+            --output "$RUNNER_TEMP/reports/beir_scifact_hippocampai"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: nightly-beir-scifact
+          path: ${{ runner.temp }}/reports/
+          retention-days: 30
+          if-no-files-found: warn

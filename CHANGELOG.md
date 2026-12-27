@@ -2,6 +2,21 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-27 — Restore scheduled/manual validation workflows (PR #99)
+
+### Added
+- `nightly-benchmarks.yml`: full actual LongMemEval-S (500), LoCoMo (1,986 QA)
+  and BEIR SciFact (controlled BM25 + native HippocampAI) retrieval runs with
+  pinned model/dataset revisions, checksum verification and artifact upload.
+- Scheduled `qdrant-cloud.yml` strict-cloud compatibility + cleanup,
+  weekly `memory-comparison.yml` research comparison, optional report-only
+  `sonar_scan.yml`, and manual `large-scale.yml` for 1K–10M scale and
+  concurrency 1–256.
+
+### Changed
+- CI workflow contract tests and `docs/CI.md` updated to keep scheduled jobs
+  off the PR hot path.
+
 ## 2026-12-27 — Phase 28 production correctness, lexical safety and native benchmark gate
 
 ### Fixed

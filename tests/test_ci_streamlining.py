@@ -21,25 +21,56 @@ def test_active_workflow_set_is_streamlined():
         "benchmark-gates.yml",
         "ci.yml",
         "core-compose.yml",
+        "large-scale.yml",
         "memory-comparison.yml",
+        "nightly-benchmarks.yml",
         "publish-pypi.yml",
+        "qdrant-cloud.yml",
         "security.yml",
+        "sonar_scan.yml",
     }
-    # Removed redundant/external-dependent or disabled workflows.
-    for removed in ("sonar_scan.yml", "qdrant-cloud.yml", "publish-test-pypi.yml"):
-        assert not (WORKFLOWS / removed).exists()
+    # Disabled duplicate release workflow remains removed.
+    assert not (WORKFLOWS / "publish-test-pypi.yml").exists()
 
 
-def test_memory_comparison_is_manual_only_and_not_profiling_on_pr():
+def test_memory_comparison_schedules_weekly_research_and_is_off_pr_path():
     text = _text("memory-comparison.yml")
     assert "pull_request:" not in text
-    assert "schedule:" not in text
+    assert "schedule:" in text
+    assert "cron: '0 4 * * 1'" in text
+    assert "github.event_name == 'schedule' && 'research'" in text
     assert "workflow_dispatch:" in text
     assert "performance_experiment:" not in text
     assert "profile_memory" not in text
     assert "persist-credentials: false" in text
     assert "benchmark:" in text
     assert "report:" in text
+
+
+def test_scheduled_and_manual_workflows_stay_off_pr_hot_path():
+    for name in ("nightly-benchmarks.yml", "qdrant-cloud.yml", "large-scale.yml"):
+        text = _text(name)
+        assert "pull_request:" not in text
+        assert "workflow_dispatch:" in text
+        assert "persist-credentials: false" in text
+    for name in ("nightly-benchmarks.yml", "qdrant-cloud.yml"):
+        assert "schedule:" in _text(name)
+    large = _text("large-scale.yml")
+    for scale in ("1000", "10000", "100000", "1000000", "10000000"):
+        assert scale in large
+    for concurrency in ("1", "8", "32", "64", "128", "256"):
+        assert concurrency in large
+    nightly = _text("nightly-benchmarks.yml")
+    assert "longmemeval.json" in nightly
+    assert "locomo.json" in nightly
+    assert "scifact.zip" in nightly
+    assert "--engine hippocampai" in nightly
+    cloud = _text("qdrant-cloud.yml")
+    assert "QDRANT_TEST_NAMESPACE" in cloud
+    assert "cleanup_qdrant_test_collections.py" in cloud
+    sonar = _text("sonar_scan.yml")
+    assert "qualitygate.wait=false" in sonar
+    assert "persist-credentials: false" in sonar
 
 
 def test_benchmark_gate_only_runs_for_benchmark_harness_changes():

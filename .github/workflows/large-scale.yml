@@ -1,0 +1,122 @@
+name: Large-scale benchmark (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      scale:
+        description: 'Corpus scale tier (100K/1M/10M need dedicated capacity and may exceed hosted runner limits)'
+        type: choice
+        options: ['1000', '10000', '100000', '1000000', '10000000']
+        default: '1000'
+      concurrency:
+        description: 'Query-worker concurrency'
+        type: choice
+        options: ['1', '8', '32', '64', '128', '256']
+        default: '8'
+      track:
+        description: 'Workload track'
+        type: choice
+        options: ['scale-sdk', 'mixed-95-5-sdk', 'mixed-80-20-sdk', 'holdout-sdk']
+        default: 'scale-sdk'
+      repeats:
+        description: 'Repeated warm measurement passes'
+        type: string
+        default: '1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: large-scale-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  QDRANT_URL: http://127.0.0.1:6333
+  QDRANT_API_KEY: ci-local-only-not-a-secret
+  LLM_PROVIDER: none
+  ALLOW_CLOUD: 'false'
+  USER_AUTH_ENABLED: 'false'
+  CACHE_BACKEND: local
+  TOKENIZERS_PARALLELISM: 'false'
+  OMP_NUM_THREADS: '4'
+  MKL_NUM_THREADS: '4'
+  TORCH_NUM_THREADS: '4'
+
+jobs:
+  scale-sdk:
+    name: Scale ${{ inputs.scale }} / concurrency ${{ inputs.concurrency }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.20.4
+        env:
+          QDRANT__SERVICE__API_KEY: ci-local-only-not-a-secret
+        ports:
+          - 6333:6333
+          - 6334:6334
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - name: Wait for isolated Qdrant
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --header "api-key: $QDRANT_API_KEY" "$QDRANT_URL/readyz" >/dev/null; then
+              exit 0
+            fi
+            echo "Waiting for Qdrant (attempt $attempt)"
+            sleep 2
+          done
+          exit 1
+      - name: Install project dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev,saas]' qdrant-client==1.21.0
+          python -m pip check
+      - name: Download pinned embedding model
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from huggingface_hub import snapshot_download
+
+          lock = json.loads(Path("bench/comparison-lock.json").read_text())
+          model_path = snapshot_download(
+              repo_id="BAAI/bge-small-en-v1.5", revision=lock["embedding"],
+              allow_patterns=["*.json", "*.txt", "model.safetensors", "pytorch_model.bin", "*.model"],
+          )
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              output.write(f"BENCH_MODEL_PATH={model_path}\n")
+              output.write(f"EMBED_MODEL={model_path}\n")
+              output.write(f"BENCH_MODEL_REV={lock['embedding']}\n")
+          PY
+      - name: Run manual scale benchmark
+        env:
+          SCALE: ${{ inputs.scale }}
+          CONCURRENCY: ${{ inputs.concurrency }}
+          TRACK: ${{ inputs.track }}
+          REPEATS: ${{ inputs.repeats }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/large-scale"
+          SQLITE_PATH="$RUNNER_TEMP/large-scale/auth.db" \
+          JOBS_SQLITE_PATH="$RUNNER_TEMP/large-scale/jobs.db" \
+          LEXICAL_DB_PATH="$RUNNER_TEMP/large-scale/lexical.db" \
+          COLLECTION_FACTS="scale_${{ github.run_id }}_f" \
+          COLLECTION_PREFS="scale_${{ github.run_id }}_p" \
+          COLLECTION_SESSIONS="scale_${{ github.run_id }}_s" \
+          python -m bench.perf_benchmark \
+            --track "$TRACK" --scale "$SCALE" --concurrency "$CONCURRENCY" \
+            --repeats "$REPEATS" --profile balanced --batch-ingestion \
+            --label "manual scale=$SCALE concurrency=$CONCURRENCY" \
+            --output "$RUNNER_TEMP/large-scale/report"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: large-scale-${{ inputs.scale }}-c${{ inputs.concurrency }}
+          path: ${{ runner.temp }}/large-scale/
+          retention-days: 30
+          if-no-files-found: warn
