@@ -39,7 +39,29 @@ async def list_operations(
     operations = service.list_consistency_operations(
         status=status, user_id=user_id, memory_id=memory_id, limit=limit, offset=offset
     )
-    return [{k: v for k, v in item.items() if k != "payload"} for item in operations]
+    safe_fields = (
+        "operation_id",
+        "idempotency_key",
+        "user_id",
+        "memory_id",
+        "operation",
+        "request_hash",
+        "status",
+        "attempts",
+        "last_error",
+        "created_at",
+        "updated_at",
+        "completed_at",
+        "expected_version",
+        "reserved_version",
+        "lease_owner",
+        "fencing_token",
+        "batch_id",
+    )
+    return [
+        {key: item[key] for key in safe_fields if key in item}
+        for item in operations
+    ]
 
 
 @router.get("/tombstones")

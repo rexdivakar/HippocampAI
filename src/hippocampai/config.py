@@ -15,6 +15,9 @@ class Config(BaseSettings):
     qdrant_api_key: Optional[str] = Field(default=None, validation_alias="QDRANT_API_KEY")
     collection_facts: str = Field(default="hippocampai_facts", validation_alias="COLLECTION_FACTS")
     collection_prefs: str = Field(default="hippocampai_prefs", validation_alias="COLLECTION_PREFS")
+    collection_sessions: str = Field(
+        default="hippocampai_sessions", validation_alias="COLLECTION_SESSIONS"
+    )
 
     # Redis / local cache
     redis_url: str = Field(default="redis://localhost:6379", validation_alias="REDIS_URL")
@@ -124,8 +127,22 @@ class Config(BaseSettings):
         validation_alias="CORS_ORIGINS",
     )
 
-    # BM25
+    # Lexical retrieval / adaptive retrieval / reranker execution controls
     bm25_backend: str = Field(default="rank-bm25", validation_alias="BM25_BACKEND")
+    bm25_max_bytes: int = Field(
+        default=64 * 1024 * 1024, ge=1024, validation_alias="BM25_MAX_BYTES"
+    )
+    bm25_max_documents: int = Field(default=200000, ge=1, validation_alias="BM25_MAX_DOCUMENTS")
+    retrieval_profile: Literal["fast", "balanced", "deep"] = Field(
+        default="balanced", validation_alias="RETRIEVAL_PROFILE"
+    )
+    enable_reranking: bool = Field(default=True, validation_alias="ENABLE_RERANKING")
+    max_concurrent_ingestions: int = Field(
+        default=64, ge=1, validation_alias="MAX_CONCURRENT_INGESTIONS"
+    )
+    rerank_batch_size: int = Field(default=32, ge=1, validation_alias="RERANK_BATCH_SIZE")
+    rerank_concurrency: int = Field(default=1, ge=1, le=32, validation_alias="RERANK_CONCURRENCY")
+    rerank_device: Optional[str] = Field(default=None, validation_alias="RERANK_DEVICE")
 
     # LLM
     llm_provider: str = Field(default="ollama", validation_alias="LLM_PROVIDER")

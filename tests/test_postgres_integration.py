@@ -78,27 +78,27 @@ def pg_config(tmp_path):
 
 def _migrate(config: SimpleNamespace) -> None:
     result = migrate_metadata(config)
-    assert result["current"] == "0003"
+    assert result["current"] == "0004"
 
 
 def test_postgres_metadata_migration_status_rollback_roundtrip(pg_config):
     assert migration_status(pg_config)["initialized"] is False
     dry = migrate_metadata(pg_config, dry_run=True)
-    assert dry["would_apply"] == ["0001", "0002", "0003"]
+    assert dry["would_apply"] == ["0001", "0002", "0003", "0004"]
 
     applied = migrate_metadata(pg_config)
-    assert applied["applied_now"] == ["0001", "0002", "0003"]
+    assert applied["applied_now"] == ["0001", "0002", "0003", "0004"]
     assert applied["initialized"] is True
-    assert migration_status(pg_config)["current"] == "0003"
+    assert migration_status(pg_config)["current"] == "0004"
     again = migrate_metadata(pg_config)
     assert again["applied_now"] == []
 
-    rolled = rollback_metadata(pg_config, target="0002", allow_destructive=True)
-    assert rolled["rolled_back"] == ["0003"]
-    assert migration_status(pg_config)["current"] == "0002"
-    replayed = migrate_metadata(pg_config)
-    assert replayed["applied_now"] == ["0003"]
+    rolled = rollback_metadata(pg_config, target="0003", allow_destructive=True)
+    assert rolled["rolled_back"] == ["0004"]
     assert migration_status(pg_config)["current"] == "0003"
+    replayed = migrate_metadata(pg_config)
+    assert replayed["applied_now"] == ["0004"]
+    assert migration_status(pg_config)["current"] == "0004"
 
 
 def test_postgres_mutation_and_lifecycle_stores_with_retention(pg_config):
@@ -142,6 +142,7 @@ def test_postgres_mutation_and_lifecycle_stores_with_retention(pg_config):
         assert store.is_tombstoned("m1") is True
         assert store.list_tombstones("alice")[0].metadata == {"source": "test"}
 
+        store.set_tombstone_metadata("m1", {"content_scrubbed": True})
         old = datetime.now(timezone.utc) - timedelta(days=60)
         with store._pg_cursor(write=True) as cur:
             cur.execute(
@@ -241,7 +242,7 @@ def test_postgres_to_sqlite_migration_dry_run_apply_overwrite(pg_config, tmp_pat
     assert not target.exists()
 
     result = migrate_postgres_to_sqlite(pg_config, target_path=target)
-    assert result["schema_version"] == "0003"
+    assert result["schema_version"] == "0004"
     assert result["copied"]["users"] == 1
     sqlite = sqlite3.connect(target)
     try:

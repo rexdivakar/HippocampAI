@@ -106,6 +106,8 @@ def is_active_payload(payload: dict[str, Any]) -> bool:
     if isinstance(metadata, dict):
         if metadata.get("quarantined"):
             return False
+        if metadata.get("retracted"):
+            return False
         trust = metadata.get("trust")
         if isinstance(trust, dict) and trust.get("quarantined"):
             return False

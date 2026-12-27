@@ -76,6 +76,8 @@ class LocalBackend(BaseBackend):
         extract_entities: bool = False,
         extract_facts: bool = False,
         extract_relationships: bool = False,
+        *,
+        type: Optional[str] = None,
     ) -> Memory:
         """Store a memory using MemoryClient."""
         # Convert expires_at to ttl_days for MemoryClient
@@ -86,10 +88,10 @@ class LocalBackend(BaseBackend):
             ttl_days = max(1, int(delta.total_seconds() / (24 * 3600)))
 
         # Determine memory type with automatic detection
-        memory_type = None
+        memory_type = type
 
         # Priority 1: Explicit type in metadata
-        if metadata and "type" in metadata and metadata["type"]:
+        if memory_type is None and metadata and "type" in metadata and metadata["type"]:
             memory_type = metadata["type"]
             logger.debug(f"Using explicit type from metadata: {memory_type}")
         # Priority 2: Infer from tags
@@ -274,6 +276,40 @@ class LocalBackend(BaseBackend):
             result = self.remember(**memory_data)
             results.append(result)
         return results
+
+    def batch_create_memories(self, memories: list[dict[str, Any]]) -> list[Memory]:
+        """Store multiple memories via the local engine (alias for batch_remember)."""
+        return self.batch_remember(memories)
+
+    def forget_memory(
+        self,
+        memory_id: str,
+        user_id: Optional[str] = None,
+        raise_on_error: bool = False,
+        purge_snapshots: bool = True,
+    ) -> bool:
+        """Hard-forget through the canonical staged deletion workflow."""
+        return bool(
+            self._client.forget_memory(
+                memory_id,
+                user_id=user_id,
+                raise_on_error=raise_on_error,
+                purge_snapshots=purge_snapshots,
+            )
+        )
+
+    def soft_delete_memory(self, memory_id: str, user_id: str) -> bool:
+        return bool(self._client.soft_delete_memory(memory_id, user_id))
+
+    def restore_soft_deleted_memory(self, memory_id: str, user_id: str) -> bool:
+        return bool(self._client.restore_soft_deleted_memory(memory_id, user_id))
+
+    def retract_memory(self, memory_id: str, user_id: str, reason: str = "retraction") -> bool:
+        return bool(self._client.retract_memory(memory_id, user_id, reason))
+
+    def get_batch_status(self, batch_id: str) -> Optional[dict[str, Any]]:
+        getter = getattr(self._client, "get_batch_status", None)
+        return getter(batch_id) if callable(getter) else None
 
     def batch_get_memories(self, memory_ids: list[str]) -> list[Memory]:
         """Get multiple memories by IDs."""

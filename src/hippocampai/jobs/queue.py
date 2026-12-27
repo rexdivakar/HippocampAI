@@ -835,8 +835,66 @@ class SQLiteJobQueue:
                 "db_path": self.db_path,
             }
 
+    async def scrub_memory(
+        self, memory_id: str, *, needle: Optional[str] = None
+    ) -> int:
+        """Scrub job payloads/results that reference a hard-forgotten memory."""
+        return scrub_jobs_database(self.db_path, memory_id, needle=needle)
+
     async def _ensure_connected(self) -> None:
         if self._conn is None:
             await self.connect()
         if self._conn is None:
             raise RuntimeError("SQLiteJobQueue is not connected")
+
+
+def scrub_jobs_database(
+    db_path: str, memory_id: str, *, needle: Optional[str] = None
+) -> int:
+    """Redact memory-referencing pending/terminal job payloads from a SQLite jobs DB.
+
+    Safe to call when the jobs database does not exist. Pending jobs matching the
+    memory are cancelled so they cannot execute after hard forgetting.
+    """
+    import sqlite3
+
+    path = os.path.expanduser(str(db_path))
+    if not path or not os.path.exists(path):
+        return 0
+    scrubbed = 0
+    conn = sqlite3.connect(path, timeout=5.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        columns = {
+            str(row[1]) for row in conn.execute("PRAGMA table_info(background_jobs)").fetchall()
+        }
+        if not columns:
+            return 0
+        rows = conn.execute(
+            "SELECT id, payload, result, status FROM background_jobs"
+        ).fetchall()
+        for row in rows:
+            blob = f"{row['payload'] or ''} {row['result'] or ''}"
+            if memory_id not in blob and (not needle or needle not in blob):
+                continue
+            redacted = json.dumps(
+                {"redacted": True, "reason": "hard_forgotten", "memory_id": memory_id}
+            )
+            new_status = "cancelled" if row["status"] in {"pending", "running"} else row["status"]
+            conn.execute(
+                "UPDATE background_jobs SET payload = ?, result = NULL, "
+                "last_error = ?, status = ?, updated_at = ?, "
+                "lease_owner = NULL, lease_expires_at = NULL WHERE id = ?",
+                (
+                    redacted,
+                    "content_scrubbed",
+                    new_status,
+                    _iso(_utcnow()),
+                    row["id"],
+                ),
+            )
+            scrubbed += 1
+        conn.commit()
+    finally:
+        conn.close()
+    return scrubbed

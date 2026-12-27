@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 import logging
+import os
+import socket
+import uuid
 from typing import Any, Callable, Optional
 
-from hippocampai.consistency.errors import TombstonedMemoryError
+from hippocampai.consistency.errors import (
+    OperationLeaseError,
+    StaleOperationError,
+    TombstonedMemoryError,
+)
 from hippocampai.consistency.store import (
     MutationRecord,
     MutationStore,
@@ -38,6 +45,10 @@ class MemoryMutationCoordinator:
     def is_tombstoned(self, memory_id: str) -> bool:
         return self.store.is_tombstoned(memory_id)
 
+    @staticmethod
+    def _new_owner() -> str:
+        return f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:12]}"
+
     def begin(
         self,
         *,
@@ -50,6 +61,10 @@ class MemoryMutationCoordinator:
         request_digest: Optional[str] = None,
         tombstone_reason: Optional[str] = None,
         tombstone_metadata: Optional[dict[str, Any]] = None,
+        expected_version: Optional[int] = None,
+        claim_owner: Optional[str] = None,
+        lease_seconds: Optional[float] = None,
+        batch_id: Optional[str] = None,
     ) -> tuple[MutationRecord, bool]:
         return self.store.begin_operation(
             user_id=user_id,
@@ -61,6 +76,33 @@ class MemoryMutationCoordinator:
             request_digest=request_digest,
             tombstone_reason=tombstone_reason,
             tombstone_metadata=tombstone_metadata,
+            expected_version=expected_version,
+            claim_owner=claim_owner,
+            lease_seconds=lease_seconds,
+            batch_id=batch_id,
+        )
+
+    def claim(
+        self,
+        operation_id: str,
+        *,
+        owner: Optional[str] = None,
+        lease_seconds: float = 60.0,
+    ) -> Optional[MutationRecord]:
+        return self.store.claim_operation(
+            operation_id, owner or self._new_owner(), lease_seconds=lease_seconds
+        )
+
+    def renew(
+        self,
+        operation_id: str,
+        *,
+        owner: str,
+        fencing_token: int,
+        lease_seconds: float = 60.0,
+    ) -> Optional[MutationRecord]:
+        return self.store.renew_lease(
+            operation_id, owner, fencing_token, lease_seconds=lease_seconds
         )
 
     def complete(
@@ -69,13 +111,33 @@ class MemoryMutationCoordinator:
         result: Any = None,
         *,
         mark_version: Optional[dict[str, Any]] = None,
+        fencing_token: Optional[int] = None,
+        owner: Optional[str] = None,
     ) -> Optional[MutationRecord]:
-        return self.store.complete_operation(operation_id, result, mark_version=mark_version)
+        return self.store.complete_operation(
+            operation_id,
+            result,
+            mark_version=mark_version,
+            fencing_token=fencing_token,
+            owner=owner,
+        )
 
     def fail(
-        self, operation_id: str, error: str, *, retryable: bool = True
+        self,
+        operation_id: str,
+        error: str,
+        *,
+        retryable: bool = True,
+        fencing_token: Optional[int] = None,
+        owner: Optional[str] = None,
     ) -> Optional[MutationRecord]:
-        return self.store.fail_operation(operation_id, error, retryable=retryable)
+        return self.store.fail_operation(
+            operation_id,
+            error,
+            retryable=retryable,
+            fencing_token=fencing_token,
+            owner=owner,
+        )
 
     def reconcile_pending(
         self,
@@ -90,8 +152,11 @@ class MemoryMutationCoordinator:
             "completed": 0,
             "compensated": 0,
             "failed": 0,
+            "stale": 0,
+            "lease_conflicts": 0,
             "errors": [],
         }
+        owner = self._new_owner()
         for record in self.store.list_pending_operations(limit=limit):
             result["checked"] += 1
             if record.operation in {"create", "update"} and self.store.is_tombstoned(
@@ -101,26 +166,53 @@ class MemoryMutationCoordinator:
                 result["compensated"] += 1
                 continue
             try:
-                outcome = handler(record)
+                claimed = self.store.claim_operation(
+                    record.operation_id, owner=f"{owner}:{record.operation_id}", lease_seconds=60.0
+                )
+            except OperationLeaseError:
+                result["lease_conflicts"] += 1
+                continue
+            except StaleOperationError:
+                result["stale"] += 1
+                continue
+            if claimed is None:
+                result["stale"] += 1
+                continue
+            try:
+                outcome = handler(claimed)
                 result_value: Any = outcome
                 mark_version: Optional[dict[str, Any]] = None
                 if isinstance(outcome, dict) and "_mark_version" in outcome:
                     result_value = outcome.get("result")
                     mark_version = outcome.get("_mark_version")
                 self.store.complete_operation(
-                    record.operation_id,
+                    claimed.operation_id,
                     result=result_value,
                     mark_version=mark_version,
+                    fencing_token=claimed.fencing_token,
+                    owner=claimed.lease_owner,
                 )
                 result["completed"] += 1
+            except StaleOperationError:
+                result["stale"] += 1
             except Exception as exc:  # noqa: BLE001
-                self.store.fail_operation(record.operation_id, str(exc), retryable=True)
+                try:
+                    self.store.fail_operation(
+                        claimed.operation_id,
+                        str(exc),
+                        retryable=True,
+                        fencing_token=claimed.fencing_token,
+                        owner=claimed.lease_owner,
+                    )
+                except StaleOperationError:
+                    result["stale"] += 1
+                    continue
                 result["failed"] += 1
                 result["errors"].append(
                     {
-                        "operation_id": record.operation_id,
-                        "memory_id": record.memory_id,
-                        "operation": record.operation,
+                        "operation_id": claimed.operation_id,
+                        "memory_id": claimed.memory_id,
+                        "operation": claimed.operation,
                         "error": type(exc).__name__,
                     }
                 )
@@ -139,11 +231,21 @@ class MemoryMutationCoordinator:
             return []
         orphans: list[dict[str, Any]] = []
         filters = {"user_id": user_id} if user_id else {}
+        page_size = max(1, min(int(limit or 1000), 1000))
         for collection in (qdrant.collection_facts, qdrant.collection_prefs):
             try:
-                results = qdrant.scroll(
-                    collection_name=collection, filters=filters or None, limit=limit
-                )
+                scroll_all = getattr(qdrant, "scroll_all", None)
+                if callable(scroll_all):
+                    # Complete paginated scan: do not silently truncate at one page.
+                    results = scroll_all(
+                        collection_name=collection,
+                        filters=filters or None,
+                        page_size=page_size,
+                    )
+                else:
+                    results = qdrant.scroll(
+                        collection_name=collection, filters=filters or None, limit=limit
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Orphan scan failed for %s: %s", collection, exc)
                 continue
@@ -181,6 +283,10 @@ class MemoryMutationCoordinator:
             "orphans_deleted": deleted,
             "collections": sorted(by_collection),
         }
+
+    def restore_latest_committed(self, memory_id: str) -> Optional[Any]:
+        """Return the last durably committed snapshot for *memory_id*, if any."""
+        return self.store.get_committed_result(memory_id)
 
     def status(self) -> dict[str, Any]:
         return self.store.stats()

@@ -303,6 +303,76 @@ class QdrantStore:
             # Re-raise other unexpected errors
             raise
 
+    @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
+    def search_batch(
+        self,
+        collection_name: str,
+        vectors: list[np.ndarray],
+        limit: int = 10,
+        filters: Optional[dict[str, Any]] = None,
+    ) -> list[list[dict[str, Any]]]:
+        """Batched ANN queries returning one candidate list per input vector."""
+        if not vectors:
+            return []
+        must_conditions = []
+        must_not_conditions = [
+            FieldCondition(key="is_deleted", match=MatchValue(value=True)),
+            FieldCondition(key="is_archived", match=MatchValue(value=True)),
+        ]
+        if filters:
+            if "user_id" in filters:
+                must_conditions.append(
+                    FieldCondition(key="user_id", match=MatchValue(value=filters["user_id"]))
+                )
+            if "session_id" in filters:
+                must_conditions.append(
+                    FieldCondition(key="session_id", match=MatchValue(value=filters["session_id"]))
+                )
+            if "type" in filters:
+                must_conditions.append(
+                    FieldCondition(key="type", match=MatchValue(value=filters["type"]))
+                )
+            if "tags" in filters:
+                tags = filters["tags"]
+                tags = [tags] if isinstance(tags, str) else tags
+                must_conditions.append(FieldCondition(key="tags", match=MatchAny(any=tags)))
+        query_filter = Filter(
+            must=cast(Any, must_conditions or None),
+            must_not=cast(Any, must_not_conditions or None),
+        )
+        try:
+            from qdrant_client.models import QueryRequest
+
+            requests = [
+                QueryRequest(
+                    query=vec.tolist() if isinstance(vec, np.ndarray) else vec,
+                    filter=query_filter,
+                    limit=limit,
+                    with_payload=True,
+                )
+                for vec in vectors
+            ]
+            responses = self.client.query_batch_points(
+                collection_name=collection_name, requests=requests
+            )
+            return [
+                [
+                    {"id": str(point.id), "score": point.score, "payload": point.payload}
+                    for point in response.points
+                ]
+                for response in responses
+            ]
+        except Exception:
+            return [
+                self.search(
+                    collection_name=collection_name,
+                    vector=vec,
+                    limit=limit,
+                    filters=filters,
+                )
+                for vec in vectors
+            ]
+
     def _build_scroll_filter(
         self,
         filters: Optional[dict[str, Any]],

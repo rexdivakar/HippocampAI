@@ -126,6 +126,8 @@ class RemoteBackend(BaseBackend):
         extract_entities: bool = False,
         extract_facts: bool = False,
         extract_relationships: bool = False,
+        *,
+        type: Optional[str] = None,
     ) -> Memory:
         """
         Store a memory via API with automatic type detection.
@@ -133,12 +135,12 @@ class RemoteBackend(BaseBackend):
         If type is provided in metadata, it will be used.
         Otherwise, the API will automatically detect the type based on content.
         """
-        # Extract type from metadata if present, otherwise let API auto-detect
-        memory_type = None
-        if metadata and "type" in metadata:
+        # Extract type from explicit arg or metadata, otherwise let API auto-detect
+        memory_type = type
+        if memory_type is None and metadata and "type" in metadata:
             memory_type = metadata["type"]
         # Also check tags for type hints
-        elif tags:
+        elif memory_type is None and tags:
             type_mapping = {
                 "fact": "fact",
                 "preference": "preference",
