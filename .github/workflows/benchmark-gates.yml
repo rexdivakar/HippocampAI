@@ -1,0 +1,120 @@
+name: Benchmark quality gates
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/benchmark-gates.yml'
+      - 'bench/eval/**'
+      - 'bench/batch_ingestion_sweep.py'
+      - 'bench/ycsb_memory.py'
+      - 'bench/loadtest/**'
+      - 'src/hippocampai/**'
+      - 'pyproject.toml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QDRANT_URL: http://127.0.0.1:6333
+  QDRANT_API_KEY: ci-local-only-not-a-secret
+  CACHE_BACKEND: local
+  LLM_PROVIDER: none
+  ALLOW_CLOUD: 'false'
+  USER_AUTH_ENABLED: 'false'
+  TOKENIZERS_PARALLELISM: 'false'
+  OMP_NUM_THREADS: '2'
+  MKL_NUM_THREADS: '2'
+  EMBED_BATCH_SIZE: '32'
+
+jobs:
+  quality-gate:
+    name: Synthetic quality gate + dashboard smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.20.4
+        env:
+          QDRANT__SERVICE__API_KEY: ci-local-only-not-a-secret
+        ports:
+          - 6333:6333
+          - 6334:6334
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Wait for isolated Qdrant
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --header "api-key: $QDRANT_API_KEY" "$QDRANT_URL/readyz" >/dev/null; then
+              exit 0
+            fi
+            echo "Waiting for Qdrant (attempt $attempt)"
+            sleep 2
+          done
+          exit 1
+      - name: Install project dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev,saas]' qdrant-client==1.21.0
+          python -m pip check
+      - name: Download pinned embedding model
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from huggingface_hub import snapshot_download
+          lock = json.loads(Path("bench/comparison-lock.json").read_text())
+          model_path = snapshot_download(
+              repo_id="BAAI/bge-small-en-v1.5", revision=lock["embedding"],
+              allow_patterns=["*.json", "*.txt", "model.safetensors", "pytorch_model.bin", "*.model"],
+          )
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              output.write(f"BENCH_MODEL_PATH={model_path}\n")
+              output.write(f"EMBED_MODEL={model_path}\n")
+              output.write(f"BENCH_MODEL_REV={lock['embedding']}\n")
+          PY
+      - name: Run synthetic evaluation with provenance
+        run: |
+          mkdir -p "$RUNNER_TEMP/benchmark-gate"
+          SQLITE_PATH="$RUNNER_TEMP/benchmark-gate/auth.db" \
+          JOBS_SQLITE_PATH="$RUNNER_TEMP/benchmark-gate/jobs.db" \
+          LEXICAL_DB_PATH="$RUNNER_TEMP/benchmark-gate/lexical.db" \
+          COLLECTION_FACTS="gate_${{ github.run_id }}_facts" \
+          COLLECTION_PREFS="gate_${{ github.run_id }}_prefs" \
+          COLLECTION_SESSIONS="gate_${{ github.run_id }}_sessions" \
+          python -m bench.eval.run_eval --dataset synthetic --engine hippocampai \
+            --no-qa --cutoffs 1,5,10 --stats-samples 50 --ingest-batch-size 10 \
+            --result-label synthetic --fairness-track A_controlled_retrieval \
+            --output "$RUNNER_TEMP/benchmark-gate/synthetic"
+      - name: Enforce quality/regression gate
+        run: |
+          python -m bench.eval.check_gates \
+            --input "$RUNNER_TEMP/benchmark-gate/synthetic.json" \
+            --config bench/eval/quality_gates.json --gate synthetic-smoke-quality \
+            --output "$RUNNER_TEMP/benchmark-gate/gate"
+          cat "$RUNNER_TEMP/benchmark-gate/gate.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Render dashboard smoke
+        run: |
+          python -m bench.eval.dashboard \
+            --input "$RUNNER_TEMP/benchmark-gate/synthetic.json" \
+            --output "$RUNNER_TEMP/benchmark-gate/dashboard"
+          test -s "$RUNNER_TEMP/benchmark-gate/dashboard/dashboard.json"
+          test -s "$RUNNER_TEMP/benchmark-gate/dashboard/dashboard.csv"
+          test -s "$RUNNER_TEMP/benchmark-gate/dashboard/dashboard.md"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: benchmark-gate-evidence
+          path: ${{ runner.temp }}/benchmark-gate/
+          if-no-files-found: error
+          retention-days: 30
