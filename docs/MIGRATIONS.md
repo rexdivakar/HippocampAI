@@ -144,9 +144,15 @@ tombstones. Configuration:
 ## Benchmark certification changes (no schema migration)
 
 The Phase 26 benchmark harness/retrieval fixes (`464facd`, `aeeea1c`,
-`52e5c2b`) do not add or modify metadata schema migrations. No
-`migrate`/rollback step is required for existing SQLite/PostgreSQL deployments
-and migration `0005` remains the current head.
+`52e5c2b`) and Phase 28 correctness hardening (write-lock indexes, lexical
+checkpoint safety, lifecycle canonicalization) do not add or modify metadata
+schema migrations. No `migrate`/rollback step is required for existing
+SQLite/PostgreSQL deployments and migration `0005` remains the current head.
+Phase 28 write-lock indexes are additive runtime Qdrant payload indexes created
+idempotently on existing lock collections (`holder` keyword, `beat` integer);
+they require no data rewrite and no vector/Qdrant collection recreation. The
+lexical SQLite change is behavior-only and safely retries without advancing the
+checkpoint on transient failures.
 
 Benchmark runs are isolated and disposable:
 

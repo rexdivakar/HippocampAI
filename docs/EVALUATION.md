@@ -127,6 +127,10 @@ python -m bench.eval.run_eval \
 
 Without `--no-qa`, configure an answer/judge LLM (for example OpenAI/Anthropic/
 Groq/local provider) to run official answer-generation and abstention scoring.
+Explicit QA runs fail with exit code 2 if no model/judge is available; pass
+`--no-qa` for retrieval-only evaluation. Gates support exact engine,
+ingest mode, dataset SHA-256, minimum sample/question counts and full-scope
+validation (`bench/eval/check_gates.py`).
 
 ### BEIR SciFact
 

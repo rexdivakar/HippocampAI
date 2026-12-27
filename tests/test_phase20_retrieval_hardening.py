@@ -265,7 +265,11 @@ def test_rerank_is_bounded_to_top_scored_candidates() -> None:
     )
     assert reranker.seen_ids == ["m1", "m2"]
     assert reranker.top_k == 2
-    assert len(results) == 2
+    # Bounded rerank only selects top candidates, but non-reranked candidates
+    # must be preserved as backfill so requested top-k is still returned.
+    assert len(results) == 5
+    assert {result.memory.id for result in results} == {"m1", "m2", "m3", "m4", "m5"}
+    assert sum(1 for result in results if result.breakdown.get("reranked")) == 2
 
 
 def test_graph_only_hits_are_hydrated_independently() -> None:

@@ -11,7 +11,7 @@ locally from their maintained scripts if ever needed.
 | [`ci.yml`](../.github/workflows/ci.yml) | PRs to `main`, pushes to `main`, manual, reusable (`workflow_call`) | Frontend lint/unit/a11y/Playwright/build and `npm audit`; backend ruff + mypy; Python 3.11/3.12 unit matrix with Qdrant/Redis; integration suite with Qdrant/Redis/PostgreSQL; wheel/sdist build and clean-venv install smoke | Core correctness, compatibility, security and packaging gate; reusable by the PyPI release workflow |
 | [`security.yml`](../.github/workflows/security.yml) | PRs, pushes to `main`, weekly schedule, manual | Gitleaks history scan, actionlint, Zizmor workflow audit, pip-audit with narrow documented allowlist, CycloneDX SBOM on main, Trivy filesystem/misconfig scan; optional root container scan (`workflow_dispatch` `scan_image=true`) | Blocking security/workflow hygiene gate |
 | [`core-compose.yml`](../.github/workflows/core-compose.yml) | PRs/pushes limited to compose/Dockerfile/core-readiness/API/config/client/services packaging paths, manual | Docker Compose core stack build/start, real HTTP remember/recall and tenant isolation, Redis outage readiness failure, disposable volume cleanup | Validates the shipped container stack/runtime wiring; narrowed paths avoid running for unrelated internals |
-| [`benchmark-gates.yml`](../.github/workflows/benchmark-gates.yml) | PRs limited to `bench/eval/**` or the workflow file, manual | Pinned actual BEIR SciFact controlled BM25 retrieval evaluation + quality/regression gate + dashboard generation | Protects the actual-dataset benchmark harness; does not run for unrelated `src/` PRs |
+| [`benchmark-gates.yml`](../.github/workflows/benchmark-gates.yml) | PRs limited to `bench/eval/**`, retrieval/vector/services/models/client paths or the workflow file, manual | Pinned actual BEIR SciFact controlled BM25 sanity gate + actual BEIR SciFact slice through native HippocampAI (Qdrant service, pinned model) with separate gates + dashboard generation | Protects retrieval/memory/storage changes and the actual benchmark harness without running on unrelated PRs |
 | [`publish-pypi.yml`](../.github/workflows/publish-pypi.yml) | Published stable GitHub release, manual | Tag/version validation, reusable CI validation, distribution validation, trusted PyPI publish | Release workflow |
 | [`memory-comparison.yml`](../.github/workflows/memory-comparison.yml) | Manual `workflow_dispatch` only | Optional internal multi-backend comparison smoke and report artifacts | Kept for maintainers to compare adapters manually; no longer runs on PRs or schedules and is not published as an industry benchmark |
 
@@ -46,13 +46,22 @@ ruff check .
 mypy src --ignore-missing-imports
 pytest tests/ -m "not integration and not benchmark" -q --timeout=60
 
-# Actual benchmark gate (needs BEIR SciFact local export)
+# Actual BEIR SciFact BM25 sanity gate (needs full local SciFact export)
 python -m bench.eval.run_beir --path /data/scifact --engine bm25_sparse \
   --cutoffs 1,5,10 --stats-samples 50 --result-label adapted \
   --fairness-track A_controlled_retrieval --output /tmp/beir_scifact
 python -m bench.eval.check_gates --input /tmp/beir_scifact.json \
   --config bench/eval/quality_gates.json --gate beir-scifact-bm25 \
   --output /tmp/beir_gate
+
+# Native HippocampAI actual-dataset slice gate (Qdrant + pinned embedding model)
+python -m bench.eval.run_beir \
+  --path bench/eval/fixtures/beir_scifact_slice --engine hippocampai \
+  --cutoffs 1,5 --k 5 --stats-samples 20 --result-label preliminary \
+  --fairness-track B_native_memory_engine --output /tmp/beir_slice_engine
+python -m bench.eval.check_gates --input /tmp/beir_slice_engine.json \
+  --config bench/eval/quality_gates.json --gate beir-scifact-slice-hippocampai \
+  --output /tmp/beir_slice_gate
 
 # Frontend
 cd frontend && npm ci && npm run lint && npm test && npm run build \

@@ -3475,19 +3475,43 @@ class MemoryClient:
             expired_count = 0
             filters = {"user_id": user_id} if user_id else {}
 
+            seen_expired: set[str] = set()
             for coll in [self.config.collection_facts, self.config.collection_prefs]:
                 self.telemetry.add_event(trace_id, f"scan_{coll}", status="in_progress")
-                results = self.qdrant.scroll(
-                    collection_name=coll,
-                    filters=filters,
-                    limit=10000,
-                )
+                if hasattr(self.qdrant, "scroll_all"):
+                    results = self.qdrant.scroll_all(
+                        collection_name=coll, filters=filters, page_size=1000
+                    )
+                else:
+                    results = self.qdrant.scroll(
+                        collection_name=coll,
+                        filters=filters,
+                        limit=100000,
+                    )
 
                 expired_ids = []
                 for data in results:
-                    memory = Memory(**data["payload"])
+                    memory_id = str(data.get("id") or "")
+                    payload = data.get("payload") or {}
+                    if not memory_id or memory_id in seen_expired:
+                        continue
+                    metadata = payload.get("metadata") or {}
+                    if (
+                        metadata.get("pinned")
+                        or metadata.get("protected")
+                        or metadata.get("legal_hold")
+                        or metadata.get("retention_protected")
+                        or payload.get("is_archived")
+                        or payload.get("is_deleted")
+                    ):
+                        continue
+                    try:
+                        memory = Memory(**payload)
+                    except Exception:  # noqa: BLE001
+                        continue
                     if memory.is_expired():
-                        expired_ids.append(data["id"])
+                        seen_expired.add(memory_id)
+                        expired_ids.append(memory_id)
 
                 for memory_id in expired_ids:
                     if self._delete_memory(memory_id, user_id=user_id, reason="expired"):

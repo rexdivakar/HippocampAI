@@ -26,7 +26,7 @@ from qdrant_client.models import (
 )
 
 from hippocampai.utils.retry import get_qdrant_retry_decorator
-from hippocampai.vector.write_lock import WriteLock
+from hippocampai.vector.write_lock import WriteLock, ensure_lock_collection
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +64,7 @@ class QdrantStore:
         self.indexing_threshold = max(0, int(indexing_threshold))
         self.collection_locks = f"{collection_facts}_locks"
         self._locks_ready = False
+        self._locks_init_lock = threading.Lock()
         self._collection_nonempty_cache: dict[str, tuple[bool, float]] = {}
         self._schema_lock = threading.RLock()
         self._ready_collections: set[str] = set()
@@ -660,13 +661,10 @@ class QdrantStore:
         on it.
         """
         if not self._locks_ready:
-            try:
-                self.client.create_collection(self.collection_locks, vectors_config={})
-            except Exception:
-                # Usually it exists already, or another writer is creating it right now
-                if not self.client.collection_exists(self.collection_locks):
-                    raise
-            self._locks_ready = True
+            with self._locks_init_lock:
+                if not self._locks_ready:
+                    ensure_lock_collection(self.client, self.collection_locks)
+                    self._locks_ready = True
         return WriteLock(self.client, self.collection_locks, user_id)
 
     def create_snapshot(self, collection_name: str) -> str:

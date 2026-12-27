@@ -5,7 +5,7 @@ Update it after each completed phase, PR, or blocker. Never mark work verified
 without running the referenced tests/checks.
 
 - **Baseline:** `main` at `f07764c` (Phases 1–29/A–F merged through PR #95); active branch `phase26-industry-benchmarks` carries Phase 26 benchmark certification, retrieval routing/cutoff fixes and audit logging fix.
-- **Current phase:** Phase 26 actual-dataset benchmark certification and retrieval/audit fixes; see `docs/PHASE26_BENCHMARK_CERTIFICATION.md`, `docs/benchmarks/phase26-certification/`, `docs/GAP_REGISTER.md`, `docs/RELEASE_CHECKLIST.md`.
+- **Current phase:** Phase 28 production correctness/retrieval hardening on branch `phase28-production-correctness` from main `78bb1c0`; see `docs/PHASE28_CORRECTNESS_AND_BENCHMARK_PLAN.md`, `docs/PHASE26_BENCHMARK_CERTIFICATION.md`, `docs/GAP_REGISTER.md`.
 - **Last updated:** 2026-12-27
 
 ## Phase 26 benchmark certification snapshot
@@ -15,6 +15,8 @@ without running the referenced tests/checks.
 - **Validation:** 100+ targeted unit/security/retrieval tests passed locally; ruff and mypy (src) clean; artifacts/dashboard committed under `docs/benchmarks/phase26-certification/`; CI `benchmark-gates.yml` runs actual BEIR SciFact BM25 gate. Historical synthetic/small-subset profiling artifacts removed from public docs and marked internal only (`docs/PHASE_A_F_EVIDENCE.md`).
 - **CI streamlining (Phase 27 branch `phase27-ci-streamline`):** active workflow set reduced to CI, Security, Core stack validation (narrowed core paths + PR cancellation), Benchmark quality gates (actual BEIR SciFact only on `bench/eval/**`/workflow changes), manual-only memory comparison (profiling job removed), and production `publish-pypi.yml`; removed report-only `sonar_scan.yml`, failing external `qdrant-cloud.yml`, and disabled `publish-test-pypi.yml`; removed warn-only ruff-format step and redundant frontend audit Docker build; documented in `docs/CI.md` and guarded by `tests/test_ci_streamlining.py`.
 - **Remaining external blockers:** official LongMemEval/LoCoMo answer-generation/abstention QA (Track C), MemoryAgentBench competency QA, RULER, MTEB, VectorDBBench, ANN-Benchmarks, SWE-bench Verified, k6/Locust, competitor native engines/credentials; 100K/1M/10M scale, concurrency >64 and full profile latency matrix; complete session coverage@5 <90% and strict cold-per-user LongMemEval/BEIR P95 >100 ms remain documented unmet criteria.
+
+- **Phase 28 correctness (in progress):** strict Qdrant lock indexes/concurrent init/server validation, lexical fetch-failure/contiguous-version checkpoint safety, canonical scheduler/Celery lifecycle maintenance + paginated coordinated expiration, reranker candidate-tail/provenance preservation, explicit QA failure and exact gate identity/counts/checksum checks, native HippocampAI actual BEIR SciFact slice CI gate. Full benchmark rerun/optimization, hierarchical retrieval, competitor adapters, scheduled full suites and large-scale profiles remain documented gaps in `docs/PHASE28_CORRECTNESS_AND_BENCHMARK_PLAN.md`.
 
 ## Phase status
 
