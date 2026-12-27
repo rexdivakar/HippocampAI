@@ -1,0 +1,63 @@
+# Continuous integration
+
+The CI surface is intentionally reduced to workflows that protect main,
+releases or actual benchmark certification. Removed workflows can be run
+locally from their maintained scripts if ever needed.
+
+## Active workflows
+
+| Workflow | Trigger | What it validates | Why it is kept |
+| --- | --- | --- | --- |
+| [`ci.yml`](../.github/workflows/ci.yml) | PRs to `main`, pushes to `main`, manual, reusable (`workflow_call`) | Frontend lint/unit/a11y/Playwright/build and `npm audit`; backend ruff + mypy; Python 3.11/3.12 unit matrix with Qdrant/Redis; integration suite with Qdrant/Redis/PostgreSQL; wheel/sdist build and clean-venv install smoke | Core correctness, compatibility, security and packaging gate; reusable by the PyPI release workflow |
+| [`security.yml`](../.github/workflows/security.yml) | PRs, pushes to `main`, weekly schedule, manual | Gitleaks history scan, actionlint, Zizmor workflow audit, pip-audit with narrow documented allowlist, CycloneDX SBOM on main, Trivy filesystem/misconfig scan; optional root container scan (`workflow_dispatch` `scan_image=true`) | Blocking security/workflow hygiene gate |
+| [`core-compose.yml`](../.github/workflows/core-compose.yml) | PRs/pushes limited to compose/Dockerfile/core-readiness/API/config/client/services packaging paths, manual | Docker Compose core stack build/start, real HTTP remember/recall and tenant isolation, Redis outage readiness failure, disposable volume cleanup | Validates the shipped container stack/runtime wiring; narrowed paths avoid running for unrelated internals |
+| [`benchmark-gates.yml`](../.github/workflows/benchmark-gates.yml) | PRs limited to `bench/eval/**` or the workflow file, manual | Pinned actual BEIR SciFact controlled BM25 retrieval evaluation + quality/regression gate + dashboard generation | Protects the actual-dataset benchmark harness; does not run for unrelated `src/` PRs |
+| [`publish-pypi.yml`](../.github/workflows/publish-pypi.yml) | Published stable GitHub release, manual | Tag/version validation, reusable CI validation, distribution validation, trusted PyPI publish | Release workflow |
+| [`memory-comparison.yml`](../.github/workflows/memory-comparison.yml) | Manual `workflow_dispatch` only | Optional internal multi-backend comparison smoke and report artifacts | Kept for maintainers to compare adapters manually; no longer runs on PRs or schedules and is not published as an industry benchmark |
+
+CodeQL and Dependabot are repository-managed dynamic workflows; they remain
+enabled. No pull-request or scheduled copy exists in this repository.
+
+## Removed in the CI streamlining pass
+
+- **`sonar_scan.yml`** — report-only SonarQube upload (`qualitygate.wait=false`)
+  depended on external Tailscale/Sonar services and did not gate merges.
+  Coverage remains produced by the Python 3.11 CI job artifact.
+- **`qdrant-cloud.yml`** — weekly external Qdrant Cloud compatibility run
+  duplicated the local Qdrant test matrix, failed against the external server
+  version/index mismatch, and had no public benchmark publication role.
+  `scripts/cleanup_qdrant_test_collections.py` remains for manual maintenance.
+- **`publish-test-pypi.yml`** — disabled manual TestPyPI workflow duplicated
+  release validation logic; production publishing remains in
+  `publish-pypi.yml`.
+- **Memory-comparison PR trigger and profiling job** — removed from automatic
+  CI. The manual comparison workflow keeps only the optional comparison and
+  report jobs.
+- **Warn-only ruff-format step** — removed from CI; blocking ruff lint and mypy
+  remain.
+- **Extra frontend audit Docker build** — replaced by `npm audit` on the
+  installed frontend dependencies; the production frontend image build remains.
+
+## Local validation equivalent
+
+```bash
+# Backend quality
+ruff check .
+mypy src --ignore-missing-imports
+pytest tests/ -m "not integration and not benchmark" -q --timeout=60
+
+# Actual benchmark gate (needs BEIR SciFact local export)
+python -m bench.eval.run_beir --path /data/scifact --engine bm25_sparse \
+  --cutoffs 1,5,10 --stats-samples 50 --result-label adapted \
+  --fairness-track A_controlled_retrieval --output /tmp/beir_scifact
+python -m bench.eval.check_gates --input /tmp/beir_scifact.json \
+  --config bench/eval/quality_gates.json --gate beir-scifact-bm25 \
+  --output /tmp/beir_gate
+
+# Frontend
+cd frontend && npm ci && npm run lint && npm test && npm run build \
+  && npm audit --audit-level=high
+```
+
+Tests enforcing the streamlined workflow surface live in
+[`tests/test_ci_streamlining.py`](../tests/test_ci_streamlining.py).

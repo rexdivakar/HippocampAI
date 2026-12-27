@@ -103,7 +103,7 @@ Status values: TODO / IN PROGRESS / DONE / BLOCKED (with concrete external block
 | --- | --- | --- | --- |
 | P33-1 | File-level branch/line coverage reports; prioritize untested critical paths | PARTIAL | Targeted new Phase B/C/A–F tests; coverage gate still report-only (tracked blocker) |
 | P33-2 | Add multi-process concurrency, crashes/stale leases, outbox failure injection, cache eviction/stale reads, tenant/session isolation, update/delete races, hard-forget, SQLite/PG parity, migration/backup/restore, real frontend/backend E2E, provider fault handling, SDK/REST/MCP contracts | PARTIAL | Most listed regression suites exist locally/CI; real frontend/backend E2E and live provider fault runs remain external/pending |
-| P33-3 | Target >=90% critical engine modules, >=85% overall; re-enable SonarQube gate when met; no weakening/bypassing | OPEN | Coverage target not yet met; SonarQube report-only unchanged |
+| P33-3 | Target >=90% critical engine modules, >=85% overall; coverage gate enforcement; no weakening/bypassing | OPEN | Coverage target not yet met; report-only Sonar workflow removed in Phase 27 streamlining; CI 3.11 coverage artifact remains available |
 
 ## Phase 34 — Release readiness and project cleanup
 

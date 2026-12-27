@@ -102,7 +102,7 @@ contracts.
 - PR #93 merged to `main` as `057266c`; all PR checks passed (Python
   3.11/3.12, integration, core stack, security, CodeQL, Semgrep, frontend
   Docker build, package build, framework comparison).
-- SonarQube workflow now uploads analysis/coverage in report-only mode
+- SonarQube workflow previously uploaded analysis/coverage in report-only mode (removed in Phase 27 CI streamlining because it was non-blocking and external-service dependent).
   (`qualitygate.wait=false`): the hosted quality gate was failing on pre-existing
   coverage below the >85% target (local Python 3.11 coverage artifact measured
   58.5% overall, 20,145/34,418 lines) and remains an explicitly tracked gap,

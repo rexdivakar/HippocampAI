@@ -40,16 +40,15 @@ jobs:
       - name: Build frontend bundle
         working-directory: frontend
         run: npm run build
+      - name: Audit installed frontend dependencies
+        working-directory: frontend
+        run: npm audit --audit-level=high
       - name: Install Playwright Chromium
         working-directory: frontend
         run: npx playwright install --with-deps chromium
       - name: Run frontend browser E2E smoke tests
         working-directory: frontend
         run: npm run test:e2e
-      - name: Build frontend audit image
-        run: docker build --file frontend/Dockerfile --target build --tag hippocampai-frontend-audit:ci frontend
-      - name: Audit installed frontend dependencies
-        run: docker run --rm hippocampai-frontend-audit:ci npm audit --audit-level=high
       - name: Build production frontend image
         run: docker build --file frontend/Dockerfile --tag hippocampai-frontend:ci frontend
 
@@ -71,11 +70,8 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: Install lint tools
         run: python -m pip install -e '.[dev,saas]' ruff mypy
-      - name: Ruff lint
+      - name: Ruff lint (blocking)
         run: ruff check . --output-format=github
-      - name: Ruff format (warn only)
-        run: |
-          ruff format . --check || echo "::warning::Some files need formatting"
       - name: Mypy (blocking with documented baseline config)
         run: python -m mypy src --ignore-missing-imports
   test:

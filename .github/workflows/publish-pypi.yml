@@ -38,7 +38,6 @@ jobs:
       - name: Validate version against tag
         env:
           RELEASE_TAG: ${{ github.ref_name }}
-          TEST_RELEASE: 'false'
         run: |
           python -m pip install packaging twine
           python -m twine check dist/*
@@ -48,10 +47,7 @@ jobs:
           from packaging.utils import parse_wheel_filename, parse_sdist_filename
           import os
           expected = Version(os.environ['RELEASE_TAG'].removeprefix('v'))
-          testing = os.environ['TEST_RELEASE'] == 'true'
-          if testing and (not expected.is_prerelease or expected.pre is None or expected.pre[0] != 'rc'):
-              raise SystemExit('TestPyPI requires an rc version')
-          if not testing and (expected.is_prerelease or expected.is_devrelease or expected.local):
+          if expected.is_prerelease or expected.is_devrelease or expected.local:
               raise SystemExit('Production PyPI requires a stable public version')
           wheels = list(Path('dist').glob('*.whl'))
           sdists = list(Path('dist').glob('*.tar.gz'))

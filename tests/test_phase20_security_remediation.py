@@ -464,7 +464,8 @@ class TestDockerAndRepoHygiene:
         assert "continue-on-error: true" not in ci.split("Mypy", 1)[1]
         assert Path(".trivyignore").exists()
         assert Path(".pip-audit-ignore").exists()
-        assert Path(".github/workflows/sonar_scan.yml").read_text().count("zizmor: ignore") == 1
+        # Report-only Sonar workflow was removed in the CI streamlining pass (requires external Tailscale/Sonar).
+        assert not Path(".github/workflows/sonar_scan.yml").exists()
         assert (
             "persist-credentials: false"
             in Path(".github/workflows/memory-comparison.yml").read_text()

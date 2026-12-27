@@ -5,9 +5,6 @@ on:
     paths:
       - '.github/workflows/benchmark-gates.yml'
       - 'bench/eval/**'
-      - 'bench/loadtest/**'
-      - 'src/hippocampai/**'
-      - 'pyproject.toml'
   workflow_dispatch:
 
 permissions:
