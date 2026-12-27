@@ -17,6 +17,7 @@ from __future__ import annotations
 import time
 import uuid
 from collections import defaultdict
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import asdict, dataclass, field
@@ -53,6 +54,8 @@ class EvalConfig:
     fairness_track: str = "unspecified"
     ingest_batch_size: int = 1
     ingest_mode: str = "turn"
+    answer_tokenizer_model: Optional[str] = None
+    token_budgets: tuple[int, ...] = (512, 1024, 2048, 4096, 8192)
 
 
 @dataclass
@@ -72,6 +75,12 @@ class QuestionResult:
     complete_session_coverage_at_k: Optional[bool] = None
     evidence_count: int = 0
     evidence_session_count: int = 0
+    document_recall_at_k: Optional[float] = None
+    turn_recall_at_k: Optional[float] = None
+    returned_evidence_recall_at_k: Optional[float] = None
+    complete_returned_evidence_coverage_at_k: Optional[bool] = None
+    evidence_spans: list[dict[str, Any]] = field(default_factory=list)
+    token_budget_coverage: dict[str, dict[str, Any]] = field(default_factory=dict)
     retrieved_ids: Optional[list[str]] = None
     context_tokens: int = 0
     latency_ms: Optional[float] = None
@@ -96,6 +105,7 @@ class EvalReport:
     confidence_intervals: dict[str, Any] = field(default_factory=dict)
     failures: list[dict[str, Any]] = field(default_factory=list)
     ingestion: dict[str, Any] = field(default_factory=dict)
+    by_token_budget: dict[str, dict[str, Any]] = field(default_factory=dict)
     cuts: list[int] = field(default_factory=list)
     num_questions_planned: int = 0
 
@@ -168,6 +178,41 @@ class EvalReport:
                 f"{_format_metric(self.overall.get(f'session_recall_at_{cut}'))} | "
                 f"{_format_metric(self.overall.get(f'complete_session_coverage_at_{cut}'))} |"
             )
+
+        lines += [
+            "",
+            "## Separate evidence accounting",
+            "",
+            "| Cutoff | Document recall | Turn evidence recall | Returned-span evidence recall | Complete returned evidence |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for cut in cuts:
+            lines.append(
+                f"| {cut} | "
+                f"{_format_metric(self.overall.get(f'document_recall_at_{cut}'))} | "
+                f"{_format_metric(self.overall.get(f'turn_recall_at_{cut}'))} | "
+                f"{_format_metric(self.overall.get(f'returned_evidence_recall_at_{cut}'))} | "
+                f"{_format_metric(self.overall.get(f'complete_returned_evidence_coverage_at_{cut}'))} |"
+            )
+        if self.by_token_budget:
+            lines += [
+                "",
+                "## Evidence coverage under answer token budgets",
+                "",
+                "| Token budget | Mean tokens used | Mean results | Document recall | Turn recall | Returned-span recall | Complete returned |",
+                "| --- | --- | --- | --- | --- | --- | --- |",
+            ]
+            for budget in sorted(self.by_token_budget, key=lambda item: int(item)):
+                values = self.by_token_budget[budget]
+                lines.append(
+                    f"| {budget} | "
+                    f"{_format_metric(values.get('mean_context_tokens_used'), 1)} | "
+                    f"{_format_metric(values.get('mean_results_included'), 1)} | "
+                    f"{_format_metric(values.get('document_recall'))} | "
+                    f"{_format_metric(values.get('turn_recall'))} | "
+                    f"{_format_metric(values.get('returned_evidence_recall'))} | "
+                    f"{_format_metric(values.get('complete_returned_evidence_coverage'))} |"
+                )
 
         lines += [
             "",
@@ -271,6 +316,115 @@ class EvalHarness:
         self.client = client
         self.judge = judge
         self.engine_name = engine_name
+        self._answer_tokenizer_model: Optional[str] = None
+        self._tokenizer_resolved = False
+        self._tokenizer = None
+        self._context_counter_method = "chars_div_4_estimate"
+        self._tokenizer_model: Optional[str] = None
+
+    @staticmethod
+    def _format_message_text(msg: Any) -> str:
+        text = f"{msg.speaker}: {msg.text}" if msg.speaker else msg.text
+        if msg.timestamp:
+            text = f"[{msg.timestamp}] {text}"
+        return text
+
+    def _source_spans(
+        self,
+        sample: EvalSample,
+        msg_to_mem: Mapping[str, str],
+        ingest_mode: str,
+    ) -> dict[str, dict[str, Any]]:
+        """Reconstruct exact character offsets of source turns within ingested records."""
+        spans: dict[str, dict[str, Any]] = {}
+        for session in sample.sessions:
+            formatted = [
+                (msg.msg_id, self._format_message_text(msg)) for msg in session.messages
+            ]
+            if ingest_mode == "session":
+                combined = "\n".join(text for _mid, text in formatted)
+                cursor = 0
+                for msg_id, text in formatted:
+                    start = combined.find(text, cursor)
+                    if start < 0:
+                        start = cursor if cursor <= len(combined) else len(combined)
+                    end = min(len(combined), start + len(text))
+                    spans[msg_id] = {
+                        "source_id": msg_id,
+                        "memory_id": msg_to_mem.get(msg_id),
+                        "source_text": text,
+                        "source_char_start": start,
+                        "source_char_end": end,
+                        "offset_unit": "character",
+                        "offset_basis": "ingested_memory_text",
+                        "ingest_mode": "session",
+                    }
+                    cursor = end
+            else:
+                for msg_id, text in formatted:
+                    spans[msg_id] = {
+                        "source_id": msg_id,
+                        "memory_id": msg_to_mem.get(msg_id),
+                        "source_text": text,
+                        "source_char_start": 0,
+                        "source_char_end": len(text),
+                        "offset_unit": "character",
+                        "offset_basis": "ingested_memory_text",
+                        "ingest_mode": "turn",
+                    }
+        return spans
+
+    def _resolve_tokenizer(self) -> tuple[Any, str, Optional[str]]:
+        """Resolve configured answer tokenizer, engine tokenizer, or labeled estimate."""
+        if self._tokenizer_resolved:
+            return self._tokenizer, self._context_counter_method, self._tokenizer_model
+        self._tokenizer_resolved = True
+        if self._answer_tokenizer_model:
+            try:
+                from transformers import AutoTokenizer
+
+                tokenizer = AutoTokenizer.from_pretrained(self._answer_tokenizer_model)
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(
+                    "configured answer tokenizer model "
+                    f"'{self._answer_tokenizer_model}' could not be loaded: {exc}"
+                ) from exc
+            self._tokenizer = tokenizer
+            self._context_counter_method = "answer_model_tokenizer"
+            self._tokenizer_model = self._answer_tokenizer_model
+            return tokenizer, self._context_counter_method, self._tokenizer_model
+        embedder = getattr(self.client, "embedder", None)
+        model = getattr(embedder, "model", None)
+        tokenizer = getattr(model, "tokenizer", None)
+        if tokenizer is not None:
+            self._tokenizer = tokenizer
+            self._context_counter_method = "engine_embedding_tokenizer"
+            self._tokenizer_model = (
+                getattr(embedder, "model_name", None)
+                or getattr(model, "name_or_path", None)
+            )
+        else:
+            self._tokenizer = None
+            self._context_counter_method = "chars_div_4_estimate"
+            self._tokenizer_model = None
+        return self._tokenizer, self._context_counter_method, self._tokenizer_model
+
+    def _count_context_tokens(self, context: str) -> int:
+        """Count tokens using the strongest available configured tokenizer.
+
+        Explicit answer-model tokenizer > engine embedding tokenizer > clearly
+        labelled ``chars // 4`` estimate. A configured answer tokenizer that
+        cannot load is an explicit error rather than a silent estimate.
+        """
+        tokenizer, kind, _model = self._resolve_tokenizer()
+        if tokenizer is not None:
+            try:
+                encoded = tokenizer.encode(context, add_special_tokens=False)
+                return len(encoded)
+            except Exception as exc:  # noqa: BLE001
+                if kind == "answer_model_tokenizer":
+                    raise RuntimeError(f"answer tokenizer encode failed: {exc}") from exc
+        return len(context) // 4
 
     def _ingest(
         self,
@@ -355,6 +509,35 @@ class EvalHarness:
         return msg_to_mem
 
     @staticmethod
+    def _returned_span_match(
+        source_id: str,
+        top_ids: Sequence[str],
+        top_texts: Sequence[str],
+        source_spans: Optional[Mapping[str, dict[str, Any]]],
+    ) -> Optional[dict[str, Any]]:
+        """Locate the exact source evidence text in its returned memory excerpt."""
+        if source_spans is None:
+            return None
+        span = source_spans.get(source_id)
+        if not span:
+            return None
+        memory_id = span.get("memory_id")
+        needle = span.get("source_text")
+        if not memory_id or not isinstance(needle, str) or not needle:
+            return None
+        for index, (doc_id, text) in enumerate(zip(top_ids, top_texts)):
+            if doc_id != memory_id or not isinstance(text, str):
+                continue
+            start = text.find(needle)
+            if start >= 0:
+                return {
+                    "returned_rank": index + 1,
+                    "returned_char_start": start,
+                    "returned_char_end": start + len(needle),
+                }
+        return None
+
+    @staticmethod
     def _score_retrieval(
         *,
         question: EvalQuestion,
@@ -365,6 +548,8 @@ class EvalHarness:
         sample_session_ids: set[str],
         cutoffs: tuple[int, ...],
         k: int,
+        retrieved_texts: Optional[Sequence[str]] = None,
+        source_spans: Optional[Mapping[str, dict[str, Any]]] = None,
     ) -> QuestionResult:
         expected_mem_ids = {
             msg_to_mem[evidence_id]
@@ -380,6 +565,11 @@ class EvalHarness:
             and expected_sessions.issubset(sample_session_ids)
             and all(evidence_id in msg_to_mem for evidence_id in question.evidence)
         )
+        texts: Sequence[str] = (
+            retrieved_texts
+            if retrieved_texts is not None and len(retrieved_texts) == len(retrieved_ids)
+            else []
+        )
 
         def covered_sources(top_ids: list[str]) -> set[str]:
             sources: set[str] = set()
@@ -392,15 +582,35 @@ class EvalHarness:
             gold_sources = set(question.evidence)
             for cut in cutoffs:
                 top_ids = retrieved_ids[:cut]
+                top_texts = list(texts[:cut]) if len(texts) >= len(retrieved_ids) else []
                 top_sources = covered_sources(top_ids)
                 evidence_hits = len(top_sources & gold_sources)
                 recall = evidence_hits / len(gold_sources)
                 complete = 1.0 if gold_sources.issubset(top_sources) else 0.0
+                document_hits = len(set(top_ids) & expected_mem_ids)
+                document_recall = (
+                    document_hits / len(expected_mem_ids) if expected_mem_ids else None
+                )
                 precision = precision_at_k(retrieved_ids, expected_mem_ids, cut)
                 hit = 1.0 if evidence_hits > 0 else 0.0
                 ndcg = ndcg_at_k(retrieved_ids, expected_mem_ids, cut)
                 ap = average_precision_at_k(retrieved_ids, expected_mem_ids, cut)
                 mrr = reciprocal_rank(top_ids, expected_mem_ids)
+                returned_recall: Optional[float] = None
+                complete_returned: Optional[float] = None
+                if source_spans is not None:
+                    returned_hits = sum(
+                        1
+                        for source_id in gold_sources
+                        if EvalHarness._returned_span_match(
+                            source_id, top_ids, top_texts, source_spans
+                        )
+                        is not None
+                    )
+                    returned_recall = returned_hits / len(gold_sources)
+                    complete_returned = (
+                        1.0 if returned_hits == len(gold_sources) else 0.0
+                    )
                 session_recall: Optional[float] = None
                 complete_session: Optional[float] = None
                 if has_session_evidence:
@@ -417,6 +627,10 @@ class EvalHarness:
                     )
                 cutoff_metrics[str(cut)] = {
                     "recall": recall,
+                    "turn_recall": recall,
+                    "document_recall": document_recall,
+                    "returned_evidence_recall": returned_recall,
+                    "complete_returned_evidence": complete_returned,
                     "precision": precision,
                     "hit": hit,
                     "ndcg": ndcg,
@@ -430,6 +644,10 @@ class EvalHarness:
             for cut in cutoffs:
                 cutoff_metrics[str(cut)] = {
                     "recall": None,
+                    "turn_recall": None,
+                    "document_recall": None,
+                    "returned_evidence_recall": None,
+                    "complete_returned_evidence": None,
                     "precision": None,
                     "hit": None,
                     "ndcg": None,
@@ -439,6 +657,39 @@ class EvalHarness:
                     "session_recall": None,
                     "complete_session": None,
                 }
+
+        evidence_spans: list[dict[str, Any]] = []
+        if source_spans is not None:
+            top_k_ids = retrieved_ids[:k]
+            top_k_texts = list(texts[:k]) if len(texts) >= len(retrieved_ids) else []
+            for source_id in question.evidence:
+                span = dict(source_spans.get(source_id, {"source_id": source_id}))
+                memory_id = span.get("memory_id")
+                rank = (
+                    top_k_ids.index(memory_id) + 1
+                    if memory_id is not None and memory_id in top_k_ids
+                    else None
+                )
+                match = (
+                    EvalHarness._returned_span_match(
+                        source_id, top_k_ids, top_k_texts, source_spans
+                    )
+                    if top_k_texts
+                    else None
+                )
+                span.update(
+                    {
+                        "retrieved_rank": rank,
+                        "in_retrieved_document": bool(rank is not None),
+                        "in_returned_excerpt": bool(match is not None),
+                        "returned_rank": match.get("returned_rank") if match else None,
+                        "returned_char_start": (
+                            match.get("returned_char_start") if match else None
+                        ),
+                        "returned_char_end": match.get("returned_char_end") if match else None,
+                    }
+                )
+                evidence_spans.append(span)
 
         at_k = cutoff_metrics.get(str(k), {})
         values = [v for v in at_k.values() if v is not None]
@@ -458,11 +709,91 @@ class EvalHarness:
             complete_session_coverage_at_k=(
                 bool(at_k.get("complete_session")) if at_k.get("complete_session") is not None else None
             ),
+            document_recall_at_k=at_k.get("document_recall"),
+            turn_recall_at_k=at_k.get("turn_recall"),
+            returned_evidence_recall_at_k=at_k.get("returned_evidence_recall"),
+            complete_returned_evidence_coverage_at_k=(
+                bool(at_k.get("complete_returned_evidence"))
+                if at_k.get("complete_returned_evidence") is not None
+                else None
+            ),
+            evidence_spans=evidence_spans,
             evidence_count=len(question.evidence),
             evidence_session_count=len(question.evidence_sessions),
             retrieved_ids=retrieved_ids,
             abstention=question.abstention,
         )
+
+    def _token_budget_coverage(
+        self,
+        *,
+        question: EvalQuestion,
+        retrieved_ids: Sequence[str],
+        retrieved_texts: Sequence[str],
+        msg_to_mem: dict[str, str],
+        mem_to_msgs: dict[str, set[str]],
+        msg_to_session: dict[str, str],
+        sample_session_ids: set[str],
+        source_spans: Mapping[str, dict[str, Any]],
+        budgets: Sequence[int],
+    ) -> dict[str, dict[str, Any]]:
+        """Measure evidence coverage when answer context is hard-capped by tokens."""
+        if not budgets:
+            return {}
+        lines = [f"- {text}" for text in retrieved_texts]
+        line_tokens = [self._count_context_tokens(line) for line in lines]
+        output: dict[str, dict[str, Any]] = {}
+        for raw_budget in budgets:
+            budget = max(0, int(raw_budget))
+            selected_ids: list[str] = []
+            selected_texts: list[str] = []
+            used = 0
+            for doc_id, text, tokens in zip(retrieved_ids, retrieved_texts, line_tokens):
+                if used + tokens > budget:
+                    continue
+                selected_ids.append(str(doc_id))
+                selected_texts.append(str(text))
+                used += tokens
+            scored = self._score_retrieval(
+                question=question,
+                retrieved_ids=selected_ids,
+                retrieved_texts=selected_texts,
+                msg_to_mem=msg_to_mem,
+                mem_to_msgs=mem_to_msgs,
+                msg_to_session=msg_to_session,
+                sample_session_ids=sample_session_ids,
+                cutoffs=(1,),
+                k=1,
+                source_spans=source_spans,
+            )
+            raw_entry = scored.cutoff_metrics.get("1", {})
+            entry: dict[str, Any] = {
+                key: raw_entry.get(key)
+                for key in (
+                    "document_recall",
+                    "turn_recall",
+                    "recall",
+                    "returned_evidence_recall",
+                    "complete_evidence",
+                    "complete_returned_evidence",
+                    "session_recall",
+                    "complete_session",
+                    "precision",
+                    "hit",
+                    "ndcg",
+                    "mrr",
+                )
+            }
+            entry.update(
+                {
+                    "token_budget": budget,
+                    "context_tokens_used": used,
+                    "results_included": len(selected_ids),
+                    "tokenizer": self._context_counter_method,
+                }
+            )
+            output[str(budget)] = entry
+        return output
 
     def _grade_question(
         self,
@@ -503,25 +834,14 @@ class EvalHarness:
         except Exception as exc:  # noqa: BLE001 - recorded as failure, not zero score
             return None, None, None, f"{type(exc).__name__}: {exc}"
 
-    def _count_context_tokens(self, context: str) -> int:
-        """Count actual tokenizer tokens when the engine exposes its tokenizer.
-
-        Falls back to the documented char-based estimate for lightweight/fake
-        adapters and unit tests without loading a model.
-        """
-        embedder = getattr(self.client, "embedder", None)
-        model = getattr(embedder, "model", None)
-        tokenizer = getattr(model, "tokenizer", None)
-        if tokenizer is not None:
-            try:
-                encoded = tokenizer.encode(context, add_special_tokens=False)
-                return len(encoded)
-            except Exception:
-                pass
-        return len(context) // 4
-
     def run(self, dataset: EvalDataset, config: EvalConfig) -> EvalReport:
         start = time.perf_counter()
+        self._answer_tokenizer_model = getattr(config, "answer_tokenizer_model", None)
+        self._tokenizer_resolved = False
+        self._tokenizer = None
+        self._context_counter_method = "chars_div_4_estimate"
+        self._tokenizer_model = None
+        self._resolve_tokenizer()
         results: list[QuestionResult] = []
         failures: list[dict[str, Any]] = []
         num_samples = 0
@@ -584,6 +904,11 @@ class EvalHarness:
                 for msg in session.messages
             }
             session_ids = {session.session_id for session in sample.sessions}
+            source_spans = self._source_spans(
+                sample,
+                msg_to_mem,
+                str(getattr(config, "ingest_mode", "turn")),
+            )
 
             for q in selected_questions:
                 def _retrieve(q: EvalQuestion = q) -> Any:
@@ -626,12 +951,25 @@ class EvalHarness:
                 qr = self._score_retrieval(
                     question=q,
                     retrieved_ids=retrieved_ids,
+                    retrieved_texts=retrieved_texts,
                     msg_to_mem=msg_to_mem,
                     mem_to_msgs=mem_to_msgs,
                     msg_to_session=msg_to_session,
                     sample_session_ids=session_ids,
                     cutoffs=cuts,
                     k=config.k,
+                    source_spans=source_spans,
+                )
+                qr.token_budget_coverage = self._token_budget_coverage(
+                    question=q,
+                    retrieved_ids=retrieved_ids,
+                    retrieved_texts=retrieved_texts,
+                    msg_to_mem=msg_to_mem,
+                    mem_to_msgs=mem_to_msgs,
+                    msg_to_session=msg_to_session,
+                    sample_session_ids=session_ids,
+                    source_spans=source_spans,
+                    budgets=tuple(getattr(config, "token_budgets", ()) or ()),
                 )
                 qr.latency_ms = latency_ms
                 # Answer context and token accounting use the configured top-k;
@@ -676,11 +1014,12 @@ class EvalHarness:
             failed_query_count=len([f for f in failures if f.get("stage") != "ingest"]),
             failed_sample_count=ingest_failures,
         )
-        embedder = getattr(self.client, "embedder", None)
-        tokenizer = getattr(getattr(embedder, "model", None), "tokenizer", None)
-        provenance["context_token_counting"] = (
-            "engine_tokenizer" if tokenizer is not None else "chars_div_4_estimate"
-        )
+        provenance["context_token_counting"] = self._context_counter_method
+        provenance["context_tokenizer"] = {
+            "method": self._context_counter_method,
+            "model": self._tokenizer_model,
+            "estimated": self._context_counter_method == "chars_div_4_estimate",
+        }
         batch_size = max(1, int(getattr(config, "ingest_batch_size", 1)))
         uses_batch = batch_size > 1 and callable(getattr(self.client, "add_memories", None))
         ingestion = {
@@ -697,6 +1036,78 @@ class EvalHarness:
             if ingest_duration > 0
             else 0.0,
         }
+        token_budget_keys = [
+            str(max(0, int(budget)))
+            for budget in (getattr(config, "token_budgets", ()) or ())
+        ]
+        by_token_budget: dict[str, dict[str, Any]] = {}
+        for budget_key in dict.fromkeys(token_budget_keys):
+            entries = [
+                r.token_budget_coverage[budget_key]
+                for r in results
+                if budget_key in r.token_budget_coverage
+            ]
+            if not entries:
+                continue
+            by_token_budget[budget_key] = {
+                "budget": int(budget_key),
+                "scored_questions": float(len(entries)),
+                "mean_context_tokens_used": _metric(
+                    [float(e.get("context_tokens_used") or 0.0) for e in entries]
+                ),
+                "mean_results_included": _metric(
+                    [float(e.get("results_included") or 0.0) for e in entries]
+                ),
+                "document_recall": _metric(
+                    [
+                        float(e["document_recall"])
+                        for e in entries
+                        if e.get("document_recall") is not None
+                    ]
+                ),
+                "turn_recall": _metric(
+                    [
+                        float(e["turn_recall"])
+                        for e in entries
+                        if e.get("turn_recall") is not None
+                    ]
+                ),
+                "returned_evidence_recall": _metric(
+                    [
+                        float(e["returned_evidence_recall"])
+                        for e in entries
+                        if e.get("returned_evidence_recall") is not None
+                    ]
+                ),
+                "complete_evidence_coverage": _metric(
+                    [
+                        float(e["complete_evidence"])
+                        for e in entries
+                        if e.get("complete_evidence") is not None
+                    ]
+                ),
+                "complete_returned_evidence_coverage": _metric(
+                    [
+                        float(e["complete_returned_evidence"])
+                        for e in entries
+                        if e.get("complete_returned_evidence") is not None
+                    ]
+                ),
+                "session_recall": _metric(
+                    [
+                        float(e["session_recall"])
+                        for e in entries
+                        if e.get("session_recall") is not None
+                    ]
+                ),
+                "complete_session_coverage": _metric(
+                    [
+                        float(e["complete_session"])
+                        for e in entries
+                        if e.get("complete_session") is not None
+                    ]
+                ),
+            }
         return self._build_report(
             dataset.name,
             config,
@@ -706,6 +1117,7 @@ class EvalHarness:
             provenance=provenance,
             failures=failures,
             ingestion=ingestion,
+            by_token_budget=by_token_budget,
             num_questions_planned=num_questions_planned,
         )
 
@@ -720,6 +1132,7 @@ class EvalHarness:
         provenance: Optional[dict[str, Any]] = None,
         failures: Optional[list[dict[str, Any]]] = None,
         ingestion: Optional[dict[str, Any]] = None,
+        by_token_budget: Optional[dict[str, dict[str, Any]]] = None,
         num_questions_planned: Optional[int] = None,
     ) -> EvalReport:
         cuts = sorted(set(getattr(config, "cutoffs", (1, 5, 10, 20))) | {config.k})
@@ -804,6 +1217,41 @@ class EvalHarness:
                         if r.complete_session_coverage_at_k is not None
                     ]
                 ),
+                "document_recall_at_k": _metric(
+                    [
+                        float(r.document_recall_at_k)
+                        for r in ev_items
+                        if r.document_recall_at_k is not None
+                    ]
+                ),
+                "turn_recall_at_k": _metric(
+                    [
+                        float(r.turn_recall_at_k)
+                        for r in ev_items
+                        if r.turn_recall_at_k is not None
+                    ]
+                ),
+                "returned_evidence_recall_at_k": _metric(
+                    [
+                        float(r.returned_evidence_recall_at_k)
+                        for r in ev_items
+                        if r.returned_evidence_recall_at_k is not None
+                    ]
+                ),
+                "complete_returned_evidence_coverage_at_k": _mean_bool(
+                    [
+                        r.complete_returned_evidence_coverage_at_k
+                        for r in ev_items
+                        if r.complete_returned_evidence_coverage_at_k is not None
+                    ]
+                ),
+                "returned_evidence_scored_questions": float(
+                    sum(
+                        1
+                        for r in ev_items
+                        if r.returned_evidence_recall_at_k is not None
+                    )
+                ),
                 "qa_accuracy": _mean_bool([bool(r.qa_correct) for r in qa_items]),
                 "qa_answerable_accuracy": _mean_bool(
                     [bool(r.qa_correct) for r in qa_ans]
@@ -843,6 +1291,18 @@ class EvalHarness:
                 )
                 group[f"complete_session_coverage_at_{cut}"] = cutoff_metric(
                     ev_items, cut, "complete_session"
+                )
+                group[f"document_recall_at_{cut}"] = cutoff_metric(
+                    ev_items, cut, "document_recall"
+                )
+                group[f"turn_recall_at_{cut}"] = cutoff_metric(
+                    ev_items, cut, "turn_recall"
+                )
+                group[f"returned_evidence_recall_at_{cut}"] = cutoff_metric(
+                    ev_items, cut, "returned_evidence_recall"
+                )
+                group[f"complete_returned_evidence_coverage_at_{cut}"] = cutoff_metric(
+                    ev_items, cut, "complete_returned_evidence"
                 )
             return group
 
@@ -900,6 +1360,10 @@ class EvalHarness:
                     f"complete_evidence_coverage_at_{cut}",
                     f"session_recall_at_{cut}",
                     f"complete_session_coverage_at_{cut}",
+                    f"document_recall_at_{cut}",
+                    f"turn_recall_at_{cut}",
+                    f"returned_evidence_recall_at_{cut}",
+                    f"complete_returned_evidence_coverage_at_{cut}",
                 ]
             )
         ci_keys.extend(["mrr", "ndcg_at_k", "qa_accuracy", "qa_abstention_accuracy", "qa_mean_score"])
@@ -938,6 +1402,18 @@ class EvalHarness:
             if key.startswith("complete_session_coverage_at_"):
                 cut = int(key.rsplit("_", 1)[1])
                 return cutoff_values(ev_items, cut, "complete_session")
+            if key.startswith("document_recall_at_"):
+                cut = int(key.rsplit("_", 1)[1])
+                return cutoff_values(ev_items, cut, "document_recall")
+            if key.startswith("turn_recall_at_"):
+                cut = int(key.rsplit("_", 1)[1])
+                return cutoff_values(ev_items, cut, "turn_recall")
+            if key.startswith("returned_evidence_recall_at_"):
+                cut = int(key.rsplit("_", 1)[1])
+                return cutoff_values(ev_items, cut, "returned_evidence_recall")
+            if key.startswith("complete_returned_evidence_coverage_at_"):
+                cut = int(key.rsplit("_", 1)[1])
+                return cutoff_values(ev_items, cut, "complete_returned_evidence")
             if key == "ndcg_at_k":
                 return cutoff_values(ev_items, config.k, "ndcg")
             return []
@@ -1004,6 +1480,7 @@ class EvalHarness:
             confidence_intervals=confidence_intervals,
             failures=list(failures or []),
             ingestion=ingestion or {},
+            by_token_budget=by_token_budget or {},
             cuts=cuts,
             num_questions_planned=(
                 num_questions_planned if num_questions_planned is not None else len(results)

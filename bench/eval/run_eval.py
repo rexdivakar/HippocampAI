@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -181,6 +182,18 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Comma-separated retrieval cutoffs (default: 1,5,10,20)",
     )
     parser.add_argument(
+        "--token-budgets",
+        type=_parse_cutoffs,
+        default=(512, 1024, 2048, 4096, 8192),
+        help="Comma-separated answer-context token budgets (default: 512,1024,2048,4096,8192)",
+    )
+    parser.add_argument(
+        "--answer-tokenizer-model",
+        default=os.environ.get("ANSWER_TOKENIZER_MODEL"),
+        help="Tokenizer/model used for answer-context and token-budget accounting "
+        "(defaults to the engine tokenizer when available; explicit failures never silently estimate)",
+    )
+    parser.add_argument(
         "--stats-samples",
         type=int,
         default=1000,
@@ -272,6 +285,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         fairness_track=args.fairness_track,
         ingest_batch_size=args.ingest_batch_size,
         ingest_mode=args.ingest_mode,
+        answer_tokenizer_model=args.answer_tokenizer_model,
+        token_budgets=args.token_budgets,
     )
 
     harness = EvalHarness(client, judge=judge, engine_name=args.engine)

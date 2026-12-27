@@ -243,10 +243,11 @@ def run_beir(
             sample_session_ids=session_ids,
             cutoffs=cuts,
             k=k,
+            retrieved_texts=retrieved_texts,
         )
         qr.latency_ms = latency_ms
         context = "\n".join(f"- {text}" for text in retrieved_texts)
-        qr.context_tokens = len(context) // 4 if context else 0
+        qr.context_tokens = harness._count_context_tokens(context) if context else 0
         results.append(qr)
 
     duration = time.perf_counter() - start

@@ -2,6 +2,26 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-27 — Phase 32: real reranker deadlines and evidence-span/token-budget accounting
+
+### Fixed
+- Reranker model loading and inference now run in a bounded worker pool with real
+  request-level deadline/queue enforcement, abandonment accounting and
+  backpressure; retriever falls back promptly to calibrated pre-rerank order.
+
+### Added
+- Evaluation harness separates document recall, turn evidence recall,
+  returned-span evidence recall, complete returned-evidence coverage, session
+  recall and QA accuracy; per-question evidence spans preserve exact character
+  offsets in ingested and returned text.
+- Configurable answer-context token budgets (512–8192 default) with per-budget
+  evidence coverage in reports and Markdown.
+- Explicit `--answer-tokenizer-model`/`ANSWER_TOKENIZER_MODEL` accounting with
+  labeled engine-tokenizer and estimate fallbacks; provenance records method,
+  model and estimated flag.
+- `tests/test_phase32_reliability_evidence.py`, ADR 0005 and
+  `docs/MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md`.
+
 ## 2026-12-27 — Phase 31 retrieval quality, token efficiency and ingestion throughput
 
 ### Fixed
