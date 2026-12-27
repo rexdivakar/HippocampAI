@@ -152,7 +152,7 @@ class HybridRetriever:
         qdrant_store: QdrantStore,
         embedder: Embedder,
         reranker: Reranker,
-        top_k_qdrant: int = 200,
+        top_k_qdrant: int = 80,
         top_k_final: int = 20,
         rrf_k: int = 60,
         weights: Optional[dict[str, float]] = None,
@@ -162,6 +162,7 @@ class HybridRetriever:
         max_per_session: int = 0,
         max_per_type: int = 0,
         rerank_max_candidates: int = 100,
+        balanced_rerank_max_candidates: int = 20,
         bm25_max_tenants: int = 32,
         bm25_rebuild_page_size: int = 1000,
         search_workers: int = 1,
@@ -175,7 +176,7 @@ class HybridRetriever:
         rerank_exact_bypass: bool = True,
         rerank_deadline_ms: float = 150.0,
         rerank_queue_timeout_ms: float = 50.0,
-        rerank_max_pair_tokens: int = 128,
+        rerank_max_pair_tokens: int = 64,
         rerank_pre_confidence_threshold: Optional[float] = None,
         calibration_path: Optional[str] = None,
         session_neighbor_boost: float = 0.15,
@@ -196,6 +197,9 @@ class HybridRetriever:
         self.max_per_type = max(0, int(max_per_type))
         # Bound cross-encoder work per query. 0 disables the cap (legacy).
         self.rerank_max_candidates = max(0, int(rerank_max_candidates))
+        self.balanced_rerank_max_candidates = max(
+            0, int(balanced_rerank_max_candidates)
+        )
         self.bm25_max_tenants = max(1, int(bm25_max_tenants))
         self.bm25_rebuild_page_size = max(1, int(bm25_rebuild_page_size))
         self.bm25_backend = str(bm25_backend or "rank-bm25").strip().lower()
@@ -669,20 +673,77 @@ class HybridRetriever:
                 f"Rebuilt BM25: user={user_id} facts={len(corpus_facts)}, prefs={len(corpus_prefs)}"
             )
 
+    def clear_recreated_collections(self, collections: set[str] | list[str]) -> int:
+        """Drop derived lexical rows for Qdrant collections recreated externally."""
+        store = self._lexical_store
+        if store is None:
+            return 0
+        removed = 0
+        for collection in sorted({str(name) for name in collections if name}):
+            try:
+                removed += store.delete_collection(collection)
+            except Exception as exc:  # noqa: BLE001 - next sync can still bootstrap
+                logger.warning(
+                    "Could not clear lexical rows for recreated collection %s: %s",
+                    collection,
+                    exc,
+                )
+        return removed
+
+    def mark_lexical_synced(self, user_id: str, applied_version: int) -> None:
+        """Persist the lexical checkpoint after an in-band ownership write.
+
+        Write paths already insert the full text/payload snapshot into the
+        lexical store. Advancing the sync checkpoint avoids a full Qdrant scroll
+        bootstrap on the tenant's first recall.
+        """
+        store = self._lexical_store
+        if store is None:
+            return
+        try:
+            store.mark_synced(
+                user_id,
+                applied_version=max(0, int(applied_version)),
+                initialized=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - durable event sync heals later
+            logger.warning("Could not advance lexical checkpoint for %s: %s", user_id, exc)
+
     def add_many_to_corpus(
         self,
-        items: list[tuple[str, str, str, Optional[str]]],
+        items: list[Any],
+        *,
+        applied_versions: Optional[dict[str, int]] = None,
     ) -> None:
-        """Append many newly stored memories, batching persistent lexical writes."""
+        """Append many newly stored memories, batching persistent lexical writes.
+
+        Items are ``(id, text, collection, user_id)`` or
+        ``(id, text, collection, user_id, payload_snapshot)``. When
+        ``applied_versions`` is supplied for the touched tenants, the lexical
+        sync checkpoint advances immediately so the first recall does not pay a
+        full collection scroll.
+        """
         if not items:
             return
+        parsed: list[tuple[str, str, str, Optional[str], Optional[dict[str, Any]]]] = []
+        for item in items:
+            if len(item) >= 5:
+                memory_id, text, collection, user_id, payload = item[:5]
+            else:
+                memory_id, text, collection, user_id = item[:4]
+                payload = None
+            parsed.append((memory_id, text, collection, user_id, payload))
         if self._lexical_store is not None:
             grouped: dict[tuple[str, str], list[tuple[str, str, Optional[dict[str, Any]]]]] = {}
-            for memory_id, text, collection, user_id in items:
+            for memory_id, text, collection, user_id, payload in parsed:
                 if user_id is None:
                     continue
-                grouped.setdefault((user_id, collection), []).append((memory_id, text, None))
+                grouped.setdefault((user_id, collection), []).append(
+                    (memory_id, text, payload)
+                )
+            touched_users: set[str] = set()
             for (user_id, collection), docs in grouped.items():
+                touched_users.add(user_id)
                 for start in range(0, len(docs), 500):
                     self._lexical_store.upsert_many(
                         user_id, collection, docs[start : start + 500]
@@ -693,12 +754,21 @@ class HybridRetriever:
                     for memory_id, text, _payload in docs:
                         if memory_id not in existing_ids:
                             corpus.append((memory_id, text))
+            if applied_versions:
+                for user_id in touched_users:
+                    if user_id in applied_versions:
+                        self.mark_lexical_synced(user_id, applied_versions[user_id])
             return
-        for memory_id, text, collection, user_id in items:
+        for memory_id, text, collection, user_id, _payload in parsed:
             self.add_to_corpus(memory_id, text, collection, user_id=user_id)
 
     def add_to_corpus(
-        self, memory_id: str, text: str, collection: str, user_id: Optional[str] = None
+        self,
+        memory_id: str,
+        text: str,
+        collection: str,
+        user_id: Optional[str] = None,
+        payload: Optional[dict[str, Any]] = None,
     ) -> None:
         """Append a new memory to the BM25 corpus/index for its tenant.
 
@@ -707,7 +777,7 @@ class HybridRetriever:
         recall. Legacy unscoped calls target the active legacy attributes.
         """
         if self._lexical_store is not None and user_id is not None:
-            self._lexical_store.upsert(user_id, collection, memory_id, text, None)
+            self._lexical_store.upsert(user_id, collection, memory_id, text, payload)
             if self._bm25_owner == user_id:
                 with self._bm25_lock:
                     corpus = self._corpus_for(collection)
@@ -1205,7 +1275,7 @@ class HybridRetriever:
                     query_vector,
                     limit,
                     final_filters,
-                    self._lexical_store is not None,
+                    self._lexical_store is None,
                 )
             finally:
                 _observe_retrieval_stage("vector_search", stage_start)
@@ -1376,11 +1446,17 @@ class HybridRetriever:
             cap = configured_cap
             initial = cap if cap > 0 else 0
             return max(1, self.top_k_qdrant), initial, 0
-        # balanced: bounded hybrid budget. Keep the configured candidate depth
-        # for recall safety and rerank the top 3*k (minimum 10, up to 50)
-        # candidates in one confidence-gated pass.
+        # balanced: latency/quality default. Rerank at most the profile budget
+        # (default 20, capped further by RERANK_MAX_CANDIDATES) with a floor of
+        # 3*k (minimum 10) for small k; unreranked candidates remain as
+        # backfill after model-scored candidates.
         candidate_limit = max(1, self.top_k_qdrant)
-        cap = min(configured_cap, 60) if configured_cap > 0 else 0
+        if self.balanced_rerank_max_candidates > 0:
+            cap = self.balanced_rerank_max_candidates
+            if configured_cap > 0:
+                cap = min(configured_cap, cap)
+        else:
+            cap = min(configured_cap, 60) if configured_cap > 0 else 0
         initial = min(cap, max(10, k * 3)) if cap > 0 else 0
         return candidate_limit, initial, 0
 
@@ -1859,26 +1935,9 @@ class HybridRetriever:
 
             mem_type = payload.get("type", "fact")
             created_at = parse_iso_datetime(payload["created_at"])
-            display_text = text
-            excerpted = False
-            hierarchy_excerpt: Optional[dict[str, Any]] = None
-            if self.excerpt_max_chars > 0 and len(text) > self.excerpt_max_chars:
-                from hippocampai.hierarchy import select_hierarchy_excerpt
-
-                selection = select_hierarchy_excerpt(
-                    payload, query, self.excerpt_max_chars
-                )
-                if selection is not None:
-                    display_text, hierarchy_excerpt = selection
-                else:
-                    display_text = Reranker._truncate_for_query(
-                        query, text, self.excerpt_max_chars
-                    )
-                    hierarchy_excerpt = {"fallback": "query_window_no_hierarchy"}
-                excerpted = True
             memory = Memory(
                 id=doc_id,
-                text=display_text,
+                text=text,
                 user_id=payload["user_id"],
                 session_id=payload.get("session_id"),
                 type=mem_type,
@@ -1890,6 +1949,7 @@ class HybridRetriever:
                 expires_at=payload.get("expires_at"),
                 access_count=payload.get("access_count", 0),
                 metadata=payload.get("metadata", {}),
+                hierarchy=payload.get("hierarchy"),
             )
 
             breakdown: dict[str, Any] = {}
@@ -1916,11 +1976,6 @@ class HybridRetriever:
                     "intent_adjustments": intent_adjustments,
                     "profile": effective_profile,
                 }
-                if excerpted:
-                    breakdown["excerpted"] = True
-                    breakdown["original_text_chars"] = len(text)
-                    if hierarchy_excerpt is not None:
-                        breakdown["hierarchy_excerpt"] = hierarchy_excerpt
                 if duplicate_ids_by_doc.get(doc_id):
                     breakdown["duplicate_ids"] = sorted(set(duplicate_ids_by_doc[doc_id]))
                     breakdown["duplicate_sources"] = duplicate_sources_by_doc.get(
@@ -2068,4 +2123,80 @@ class HybridRetriever:
                     diversified.append(result)
                     type_counts[type_key] = type_counts.get(type_key, 0) + 1
             results = diversified
-        return results[:final_limit]
+        results = results[:final_limit]
+        if self.excerpt_max_chars > 0 and results:
+            results = self._apply_result_excerpts(
+                results,
+                query,
+                candidate_map,
+                enable_score_breakdown=enable_score_breakdown,
+            )
+        return results
+
+    def _apply_result_excerpts(
+        self,
+        results: list[RetrievalResult],
+        query: str,
+        candidate_map: dict[str, dict[str, Any]],
+        *,
+        enable_score_breakdown: bool = True,
+    ) -> list[RetrievalResult]:
+        """Bound final returned text with canonical or deterministic span excerpts.
+
+        Lexical snapshots intentionally omit the derived hierarchy descriptor so
+        candidate hydration stays small. If a returned long memory already has a
+        validated hierarchy (direct Qdrant payload path), it is used; otherwise
+        deterministic character spans are rebuilt from the raw text using the
+        same canonical range builder, avoiding a per-query hierarchy payload
+        fetch. Full stored descriptors remain available via
+        ``get_memory_hierarchy``/backfill.
+        """
+        if not any(
+            len(result.memory.text) > self.excerpt_max_chars for result in results
+        ):
+            return results
+        from hippocampai.hierarchy import select_hierarchy_excerpt, select_text_hierarchy_excerpt
+
+        for result in results:
+            text = result.memory.text
+            if len(text) <= self.excerpt_max_chars:
+                continue
+            payload = candidate_map.get(result.memory.id) or {
+                "id": result.memory.id,
+                "text": text,
+                "session_id": result.memory.session_id,
+                "hierarchy": result.memory.hierarchy,
+            }
+            if not payload.get("hierarchy") and isinstance(result.memory.hierarchy, dict):
+                payload = {**payload, "hierarchy": result.memory.hierarchy}
+            selection = None
+            if isinstance(payload.get("hierarchy"), dict):
+                selection = select_hierarchy_excerpt(payload, query, self.excerpt_max_chars)
+            if selection is not None:
+                display_text, hierarchy_excerpt = selection
+            else:
+                rebuilt = select_text_hierarchy_excerpt(
+                    result.memory.id,
+                    text,
+                    query,
+                    self.excerpt_max_chars,
+                    user_id=result.memory.user_id,
+                    session_id=result.memory.session_id,
+                )
+                if rebuilt is not None:
+                    display_text, hierarchy_excerpt = rebuilt
+                else:
+                    display_text = Reranker._truncate_for_query(
+                        query, text, self.excerpt_max_chars
+                    )
+                    hierarchy_excerpt = {"fallback": "query_window_no_hierarchy"}
+            result.memory.text = display_text
+            if isinstance(payload.get("hierarchy"), dict):
+                result.memory.hierarchy = payload["hierarchy"]
+            if hasattr(result.memory, "calculate_size_metrics"):
+                result.memory.calculate_size_metrics()
+            if enable_score_breakdown:
+                result.breakdown["excerpted"] = True
+                result.breakdown["original_text_chars"] = len(text)
+                result.breakdown["hierarchy_excerpt"] = hierarchy_excerpt
+        return results

@@ -47,6 +47,7 @@ class Reranker:
         preload: bool = False,
         backend: str = "torch",
         int8: bool = False,
+        max_query_chars: Optional[int] = None,
     ):
         self.model_name = model_name
         self._model = None
@@ -57,6 +58,10 @@ class Reranker:
         self.device = device or os.getenv("RERANK_DEVICE") or None
         self.queue_timeout_ms = max(0.0, float(queue_timeout_ms))
         self.max_pair_tokens = max(16, int(max_pair_tokens))
+        if max_query_chars is None:
+            env_query = os.getenv("RERANK_MAX_QUERY_CHARS")
+            max_query_chars = int(env_query) if env_query else 160
+        self.max_query_chars = max(0, int(max_query_chars))
         self.backend = str(backend or "torch").lower()
         self.int8 = bool(int8)
         self._semaphore = threading.BoundedSemaphore(self.concurrency)
@@ -175,6 +180,7 @@ class Reranker:
         snapshot["batch_size"] = self.batch_size
         snapshot["queue_timeout_ms"] = self.queue_timeout_ms
         snapshot["max_pair_tokens"] = self.max_pair_tokens
+        snapshot["max_query_chars"] = self.max_query_chars
         snapshot["backend"] = self.backend
         snapshot["int8"] = self.int8
         model = self._model
@@ -404,6 +410,9 @@ class Reranker:
             self.max_pair_tokens if max_pair_tokens is None else max(16, int(max_pair_tokens))
         )
         max_chars = max(64, pair_tokens * 4)
+        query_for_rerank = query
+        if self.max_query_chars > 0 and len(query_for_rerank) > self.max_query_chars:
+            query_for_rerank = query_for_rerank[: self.max_query_chars]
         visible_texts = [
             self._truncate_for_query(query, text, max_chars)
             for _, text, _ in bounded_candidates
@@ -416,7 +425,15 @@ class Reranker:
         # ID. Text edits must invalidate the previous score and models must not
         # share scores.
         query_hash = hashlib.sha256(
-            (self.model_name + "\0" + str(max_chars) + "\0" + query).encode()
+            (
+                self.model_name
+                + "\0"
+                + str(max_chars)
+                + "\0"
+                + str(self.max_query_chars)
+                + "\0"
+                + query_for_rerank
+            ).encode()
         ).hexdigest()
         cache_keys = [
             f"rerank:{query_hash}:{hashlib.sha256(text.encode()).hexdigest()}"
@@ -430,7 +447,7 @@ class Reranker:
             if cached is not None:
                 cached_scores[idx] = float(cached)
             else:
-                uncached_pairs.append([query, text])
+                uncached_pairs.append([query_for_rerank, text])
                 uncached_indices.append(idx)
         if cached_scores:
             with self._stats_lock:

@@ -265,3 +265,5 @@ data/hippocampai_jobs.db*
 # Local disposable Qdrant marker/snapshot artifacts
 .qdrant-initialized
 snapshots/
+!docs/benchmarks/phase35-certification/**/*.csv
+!docs/benchmarks/phase35-certification/**/*.json

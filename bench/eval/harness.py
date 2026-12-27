@@ -81,6 +81,10 @@ class QuestionResult:
     complete_returned_evidence_coverage_at_k: Optional[bool] = None
     evidence_spans: list[dict[str, Any]] = field(default_factory=list)
     token_budget_coverage: dict[str, dict[str, Any]] = field(default_factory=dict)
+    retrieval_profile: Optional[str] = None
+    rerank_skipped: Optional[str] = None
+    rerank_pairs: Optional[int] = None
+    rerank_calls: Optional[int] = None
     retrieved_ids: Optional[list[str]] = None
     context_tokens: int = 0
     latency_ms: Optional[float] = None
@@ -948,6 +952,11 @@ class EvalHarness:
 
                 retrieved_ids = [str(r.memory.id) for r in retrieved]
                 retrieved_texts = [str(r.memory.text) for r in retrieved]
+                first_breakdown = (
+                    getattr(retrieved[0], "breakdown", None) if retrieved else None
+                )
+                if not isinstance(first_breakdown, dict):
+                    first_breakdown = {}
                 qr = self._score_retrieval(
                     question=q,
                     retrieved_ids=retrieved_ids,
@@ -972,6 +981,14 @@ class EvalHarness:
                     budgets=tuple(getattr(config, "token_budgets", ()) or ()),
                 )
                 qr.latency_ms = latency_ms
+                profile = first_breakdown.get("profile")
+                qr.retrieval_profile = str(profile) if profile is not None else None
+                skipped = first_breakdown.get("rerank_skipped")
+                qr.rerank_skipped = str(skipped) if skipped is not None else None
+                pairs = first_breakdown.get("rerank_pairs")
+                qr.rerank_pairs = int(pairs) if isinstance(pairs, (int, float)) else None
+                calls = first_breakdown.get("rerank_calls")
+                qr.rerank_calls = int(calls) if isinstance(calls, (int, float)) else None
                 # Answer context and token accounting use the configured top-k;
                 # larger cutoffs may retrieve extra candidates only for Recall@K
                 # scoring, not for answer/context budgeting.
@@ -1276,6 +1293,20 @@ class EvalHarness:
                 "latency_p95_ms": latency_sum.get("p95"),
                 "latency_mean_ms": latency_sum.get("mean"),
                 "latency_count": float(latency_sum.get("count") or 0),
+                "mean_rerank_pairs": _metric(
+                    [float(r.rerank_pairs) for r in items if r.rerank_pairs is not None]
+                ),
+                "mean_rerank_calls": _metric(
+                    [float(r.rerank_calls) for r in items if r.rerank_calls is not None]
+                ),
+                "rerank_skipped_questions": float(
+                    sum(
+                        1
+                        for r in items
+                        if r.rerank_skipped is not None
+                        and r.rerank_skipped != "disabled"
+                    )
+                ),
             }
             for cut in cuts:
                 group[f"recall_at_{cut}"] = cutoff_metric(ev_items, cut, "recall")

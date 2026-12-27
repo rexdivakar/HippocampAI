@@ -71,6 +71,7 @@ class QdrantStore:
         self._collection_nonempty_cache: dict[str, tuple[bool, float]] = {}
         self._schema_lock = threading.RLock()
         self._ready_collections: set[str] = set()
+        self._created_collections: set[str] = set()
 
         logger.info(f"Connected to Qdrant at {resolved_url}")
         self._ensure_collections()
@@ -82,6 +83,17 @@ class QdrantStore:
         )
         for name in names:
             self.ensure_collection(name)
+
+    def consume_created_collections(self) -> set[str]:
+        """Return and clear collections newly created by this store instance.
+
+        Used by callers with derived lexical indexes to invalidate stale rows
+        when an external collection deletion/recreation occurred.
+        """
+        with self._schema_lock:
+            created = set(self._created_collections)
+            self._created_collections.clear()
+            return created
 
     def _ensure_for_write(self, collection_name: str) -> None:
         """Initialize a new collection once per store, not once per point.
@@ -133,6 +145,8 @@ class QdrantStore:
                 wal_config=WalConfigDiff(wal_capacity_mb=32),
             )
             logger.info(f"Created collection '{collection_name}'")
+            self._created_collections.add(collection_name)
+            self._collection_nonempty_cache.pop(collection_name, None)
             self._wait_for_collection_ready(collection_name)
         except Exception as exc:
             if "already exists" not in str(exc).lower():

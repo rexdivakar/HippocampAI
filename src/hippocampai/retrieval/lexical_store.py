@@ -9,6 +9,7 @@ scrolling the full corpus per query.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -37,6 +38,62 @@ _QUERY_STOPWORDS = frozenset(
 
 def _tokenize(text: str) -> list[str]:
     return _TOKEN_RE.findall((text or "").casefold())
+
+
+_SNAPSHOT_EXCLUDED_FIELDS = frozenset({"hierarchy", "text"})
+_SNAPSHOT_TEXT_MARKER = "__snapshot_has_text__"
+
+
+def _snapshot_payload(
+    payload: Optional[dict[str, Any]], text: Optional[str] = None
+) -> Optional[dict[str, Any]]:
+    """Return the retrieval snapshot payload without duplicated large fields.
+
+    Raw text already lives in the dedicated ``lexical_docs.text`` column, and
+    the canonical hierarchy descriptor is owned by the Qdrant payload. Keeping
+    either inside the snapshot JSON duplicates megabytes per tenant and makes
+    candidate hydration slow; text is reconstructed from the text column and
+    hierarchy is lazily fetched only for final excerpted results.
+    """
+    if not isinstance(payload, dict):
+        return payload
+    if not any(key in payload for key in _SNAPSHOT_EXCLUDED_FIELDS):
+        return payload
+    include_text = "text" in payload
+    snapshot = {
+        key: value
+        for key, value in payload.items()
+        if key not in _SNAPSHOT_EXCLUDED_FIELDS
+    }
+    if include_text:
+        snapshot[_SNAPSHOT_TEXT_MARKER] = True
+    return snapshot
+
+
+def _restore_snapshot_payload(
+    snapshot: Optional[dict[str, Any]], text: Optional[str]
+) -> Optional[dict[str, Any]]:
+    if not isinstance(snapshot, dict):
+        return snapshot
+    has_text = bool(snapshot.get(_SNAPSHOT_TEXT_MARKER))
+    if has_text or _SNAPSHOT_TEXT_MARKER in snapshot:
+        restored = {
+            key: value
+            for key, value in snapshot.items()
+            if key != _SNAPSHOT_TEXT_MARKER
+        }
+        if has_text and isinstance(text, str) and "text" not in restored:
+            restored["text"] = text
+        return restored
+    return snapshot
+
+
+_SCHEMA_VERSION = 2
+
+
+def _tenant_token(user_id: str, collection: str) -> str:
+    digest = hashlib.sha256(f"{user_id}\x00{collection}".encode("utf-8")).hexdigest()[:24]
+    return f"t{digest}"
 
 
 class PersistentLexicalStore:
@@ -78,13 +135,6 @@ class PersistentLexicalStore:
 
     def _ensure_schema(self) -> None:
         with self._lock:
-            existing = {
-                str(row["name"]): str(row["sql"] or "")
-                for row in self._conn.execute(
-                    "SELECT name, sql FROM sqlite_master WHERE type = 'table' "
-                    "AND name IN ('lexical_fts', 'lexical_fts_stem')"
-                ).fetchall()
-            }
             self._conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS lexical_docs (
@@ -94,6 +144,7 @@ class PersistentLexicalStore:
                     doc_id TEXT NOT NULL,
                     text TEXT NOT NULL,
                     payload TEXT,
+                    tenant_token TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL,
                     UNIQUE(user_id, collection, doc_id)
                 );
@@ -116,17 +167,49 @@ class PersistentLexicalStore:
                 );
                 """
             )
+            columns = {
+                str(row["name"])
+                for row in self._conn.execute("PRAGMA table_info(lexical_docs)").fetchall()
+            }
+            if "tenant_token" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE lexical_docs ADD COLUMN tenant_token TEXT NOT NULL DEFAULT ''"
+                )
+            version = int(
+                (self._conn.execute("PRAGMA user_version").fetchone() or [0])[0] or 0
+            )
+            if version < _SCHEMA_VERSION:
+                rows = self._conn.execute(
+                    "SELECT rowid, user_id, collection FROM lexical_docs "
+                    "WHERE tenant_token IS NULL OR tenant_token = ''"
+                ).fetchall()
+                if rows:
+                    self._conn.executemany(
+                        "UPDATE lexical_docs SET tenant_token = ? WHERE rowid = ?",
+                        [
+                            (_tenant_token(str(row["user_id"]), str(row["collection"])), int(row["rowid"]))
+                            for row in rows
+                        ],
+                    )
+                self._conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+            existing = {
+                str(row["name"]): str(row["sql"] or "")
+                for row in self._conn.execute(
+                    "SELECT name, sql FROM sqlite_master WHERE type = 'table' "
+                    "AND name IN ('lexical_fts', 'lexical_fts_stem')"
+                ).fetchall()
+            }
             desired = {
                 "lexical_fts": (
                     "unicode61",
                     "CREATE VIRTUAL TABLE lexical_fts USING fts5("
-                    "text, content='lexical_docs', content_rowid='rowid', "
+                    "text, tenant_token, content='lexical_docs', content_rowid='rowid', "
                     "tokenize='unicode61')",
                 ),
                 "lexical_fts_stem": (
                     "porter unicode61",
                     "CREATE VIRTUAL TABLE lexical_fts_stem USING fts5("
-                    "text, content='lexical_docs', content_rowid='rowid', "
+                    "text, tenant_token, content='lexical_docs', content_rowid='rowid', "
                     "tokenize='porter unicode61')",
                 ),
             }
@@ -136,9 +219,9 @@ class PersistentLexicalStore:
                 if sql is None:
                     self._conn.execute(ddl)
                     rebuild_all = True
-                elif needle not in sql.lower():
-                    # Self-healing tokenizer migration: rebuild postings from
-                    # durable lexical_docs without touching sync state.
+                elif needle not in sql.lower() or "tenant_token" not in sql.lower():
+                    # Self-healing schema/tokenizer migration: rebuild postings
+                    # from durable lexical_docs without touching sync state.
                     self._conn.execute(f"DROP TABLE {table}")
                     self._conn.execute(ddl)
                     rebuild_all = True
@@ -148,28 +231,38 @@ class PersistentLexicalStore:
                     or 0
                 )
                 if doc_count:
-                    rows = self._conn.execute("SELECT rowid, text FROM lexical_docs").fetchall()
+                    rows = self._conn.execute(
+                        "SELECT rowid, text, tenant_token FROM lexical_docs"
+                    ).fetchall()
                     self._conn.executemany(
-                        "INSERT INTO lexical_fts(rowid, text) VALUES (?, ?)",
-                        [(int(r["rowid"]), str(r["text"])) for r in rows],
+                        "INSERT INTO lexical_fts(rowid, text, tenant_token) VALUES (?, ?, ?)",
+                        [
+                            (int(r["rowid"]), str(r["text"]), str(r["tenant_token"]))
+                            for r in rows
+                        ],
                     )
                     self._conn.executemany(
-                        "INSERT INTO lexical_fts_stem(rowid, text) VALUES (?, ?)",
-                        [(int(r["rowid"]), str(r["text"])) for r in rows],
+                        "INSERT INTO lexical_fts_stem(rowid, text, tenant_token) VALUES (?, ?, ?)",
+                        [
+                            (int(r["rowid"]), str(r["text"]), str(r["tenant_token"]))
+                            for r in rows
+                        ],
                     )
             self._conn.commit()
 
-    def _fts_delete_locked(self, rowid: int, text: str) -> None:
+    def _fts_delete_locked(self, rowid: int, text: str, tenant_token: str) -> None:
         for table in self._FTS_TABLES:
             self._conn.execute(
-                f"INSERT INTO {table}({table}, rowid, text) VALUES ('delete', ?, ?)",
-                (rowid, text),
+                f"INSERT INTO {table}({table}, rowid, text, tenant_token) "
+                "VALUES ('delete', ?, ?, ?)",
+                (rowid, text, tenant_token),
             )
 
-    def _fts_insert_locked(self, rowid: int, text: str) -> None:
+    def _fts_insert_locked(self, rowid: int, text: str, tenant_token: str) -> None:
         for table in self._FTS_TABLES:
             self._conn.execute(
-                f"INSERT INTO {table}(rowid, text) VALUES (?, ?)", (rowid, text)
+                f"INSERT INTO {table}(rowid, text, tenant_token) VALUES (?, ?, ?)",
+                (rowid, text, tenant_token),
             )
 
     @staticmethod
@@ -208,21 +301,28 @@ class PersistentLexicalStore:
         payload: Optional[dict[str, Any]],
     ) -> None:
         now = self._now()
-        payload_json = json.dumps(payload, default=str) if payload is not None else None
+        tenant_token = _tenant_token(user_id, collection)
+        payload_json = (
+            json.dumps(_snapshot_payload(payload, text), default=str)
+            if payload is not None
+            else None
+        )
         existing = self._conn.execute(
-            "SELECT rowid, text FROM lexical_docs "
+            "SELECT rowid, text, tenant_token FROM lexical_docs "
             "WHERE user_id = ? AND collection = ? AND doc_id = ?",
             (user_id, collection, doc_id),
         ).fetchone()
         if existing is not None:
             rowid = int(existing["rowid"])
             old_text = str(existing["text"])
-            self._fts_delete_locked(rowid, old_text)
+            old_token = str(existing["tenant_token"] or tenant_token)
+            self._fts_delete_locked(rowid, old_text, old_token)
             self._conn.execute(
-                "UPDATE lexical_docs SET text = ?, payload = ?, updated_at = ? WHERE rowid = ?",
-                (text, payload_json, now, rowid),
+                "UPDATE lexical_docs SET text = ?, payload = ?, tenant_token = ?, "
+                "updated_at = ? WHERE rowid = ?",
+                (text, payload_json, tenant_token, now, rowid),
             )
-            self._fts_insert_locked(rowid, text)
+            self._fts_insert_locked(rowid, text, tenant_token)
             self._conn.execute(
                 "DELETE FROM lexical_identifiers "
                 "WHERE user_id = ? AND collection = ? AND doc_id = ?",
@@ -234,11 +334,15 @@ class PersistentLexicalStore:
         # Strict document bound: evict the oldest document when full.
         if self._doc_count_locked() >= self.max_documents:
             victim = self._conn.execute(
-                "SELECT rowid, user_id, collection, doc_id, text FROM lexical_docs "
-                "ORDER BY updated_at ASC, rowid ASC LIMIT 1"
+                "SELECT rowid, user_id, collection, doc_id, text, tenant_token "
+                "FROM lexical_docs ORDER BY updated_at ASC, rowid ASC LIMIT 1"
             ).fetchone()
             if victim is not None:
-                self._fts_delete_locked(int(victim["rowid"]), str(victim["text"]))
+                self._fts_delete_locked(
+                    int(victim["rowid"]),
+                    str(victim["text"]),
+                    str(victim["tenant_token"]),
+                )
                 self._conn.execute(
                     "DELETE FROM lexical_identifiers WHERE user_id = ? AND collection = ? AND doc_id = ?",
                     (victim["user_id"], victim["collection"], victim["doc_id"]),
@@ -250,12 +354,12 @@ class PersistentLexicalStore:
                 )
         cur = self._conn.execute(
             "INSERT INTO lexical_docs "
-            "(user_id, collection, doc_id, text, payload, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (user_id, collection, doc_id, text, payload_json, now),
+            "(user_id, collection, doc_id, text, payload, tenant_token, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (user_id, collection, doc_id, text, payload_json, tenant_token, now),
         )
         rowid = int(cur.lastrowid or 0)
-        self._fts_insert_locked(rowid, text)
+        self._fts_insert_locked(rowid, text, tenant_token)
         self._insert_identifiers_locked(user_id, collection, doc_id, text)
 
     def upsert(
@@ -299,18 +403,18 @@ class PersistentLexicalStore:
             try:
                 if collection is None:
                     rows = self._conn.execute(
-                        "SELECT rowid, text FROM lexical_docs WHERE user_id = ? AND doc_id = ?",
+                        "SELECT rowid, text, tenant_token FROM lexical_docs WHERE user_id = ? AND doc_id = ?",
                         (user_id, doc_id),
                     ).fetchall()
                 else:
                     rows = self._conn.execute(
-                        "SELECT rowid, text FROM lexical_docs "
+                        "SELECT rowid, text, tenant_token FROM lexical_docs "
                         "WHERE user_id = ? AND collection = ? AND doc_id = ?",
                         (user_id, collection, doc_id),
                     ).fetchall()
                 for row in rows:
                     rowid = int(row["rowid"])
-                    self._fts_delete_locked(rowid, str(row["text"]))
+                    self._fts_delete_locked(rowid, str(row["text"]), str(row["tenant_token"]))
                     self._conn.execute("DELETE FROM lexical_docs WHERE rowid = ?", (rowid,))
                 if rows:
                     if collection is None:
@@ -335,13 +439,40 @@ class PersistentLexicalStore:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 rows = self._conn.execute(
-                    "SELECT rowid, text FROM lexical_docs WHERE user_id = ?", (user_id,)
+                    "SELECT rowid, text, tenant_token FROM lexical_docs WHERE user_id = ?", (user_id,)
                 ).fetchall()
                 for row in rows:
-                    self._fts_delete_locked(int(row["rowid"]), str(row["text"]))
+                    self._fts_delete_locked(
+                        int(row["rowid"]), str(row["text"]), str(row["tenant_token"])
+                    )
                 self._conn.execute("DELETE FROM lexical_docs WHERE user_id = ?", (user_id,))
                 self._conn.execute("DELETE FROM lexical_identifiers WHERE user_id = ?", (user_id,))
                 self._conn.execute("DELETE FROM lexical_sync_state WHERE user_id = ?", (user_id,))
+                self._conn.commit()
+                return len(rows)
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def delete_collection(self, collection: str) -> int:
+        """Remove all rows for one Qdrant collection after external recreation."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._conn.execute(
+                    "SELECT rowid, text, tenant_token FROM lexical_docs WHERE collection = ?",
+                    (collection,),
+                ).fetchall()
+                for row in rows:
+                    self._fts_delete_locked(
+                        int(row["rowid"]), str(row["text"]), str(row["tenant_token"])
+                    )
+                self._conn.execute(
+                    "DELETE FROM lexical_docs WHERE collection = ?", (collection,)
+                )
+                self._conn.execute(
+                    "DELETE FROM lexical_identifiers WHERE collection = ?", (collection,)
+                )
                 self._conn.commit()
                 return len(rows)
             except Exception:
@@ -361,11 +492,13 @@ class PersistentLexicalStore:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 existing = self._conn.execute(
-                    "SELECT rowid, text FROM lexical_docs WHERE user_id = ? AND collection = ?",
+                    "SELECT rowid, text, tenant_token FROM lexical_docs WHERE user_id = ? AND collection = ?",
                     (user_id, collection),
                 ).fetchall()
                 for row in existing:
-                    self._fts_delete_locked(int(row["rowid"]), str(row["text"]))
+                    self._fts_delete_locked(
+                        int(row["rowid"]), str(row["text"]), str(row["tenant_token"])
+                    )
                 self._conn.execute(
                     "DELETE FROM lexical_docs WHERE user_id = ? AND collection = ?",
                     (user_id, collection),
@@ -481,18 +614,18 @@ class PersistentLexicalStore:
                 for doc_id, collection in deletes:
                     if collection is None:
                         rows = self._conn.execute(
-                            "SELECT rowid, text FROM lexical_docs WHERE user_id = ? AND doc_id = ?",
+                            "SELECT rowid, text, tenant_token FROM lexical_docs WHERE user_id = ? AND doc_id = ?",
                             (user_id, doc_id),
                         ).fetchall()
                     else:
                         rows = self._conn.execute(
-                            "SELECT rowid, text FROM lexical_docs "
+                            "SELECT rowid, text, tenant_token FROM lexical_docs "
                             "WHERE user_id = ? AND collection = ? AND doc_id = ?",
                             (user_id, collection, doc_id),
                         ).fetchall()
                     for row in rows:
                         rowid = int(row["rowid"])
-                        self._fts_delete_locked(rowid, str(row["text"]))
+                        self._fts_delete_locked(rowid, str(row["text"]), str(row["tenant_token"]))
                         self._conn.execute("DELETE FROM lexical_docs WHERE rowid = ?", (rowid,))
                     if collection is None:
                         self._conn.execute(
@@ -529,7 +662,7 @@ class PersistentLexicalStore:
                 chunk = unique[start : start + 256]
                 placeholders = ",".join("?" for _ in chunk)
                 rows = self._conn.execute(
-                    f"SELECT doc_id, payload FROM lexical_docs "
+                    f"SELECT doc_id, text, payload FROM lexical_docs "
                     f"WHERE user_id = ? AND collection = ? AND doc_id IN ({placeholders})",
                     (user_id, collection, *chunk),
                 ).fetchall()
@@ -542,7 +675,9 @@ class PersistentLexicalStore:
                     except (TypeError, ValueError):
                         continue
                     if isinstance(parsed, dict):
-                        found[str(row["doc_id"])] = parsed
+                        restored = _restore_snapshot_payload(parsed, row["text"])
+                        if isinstance(restored, dict):
+                            found[str(row["doc_id"])] = restored
         return found
 
     @staticmethod
@@ -573,6 +708,10 @@ class PersistentLexicalStore:
         with self._lock:
             scores: dict[str, float] = {}
             if expression:
+                tenant_filtered_expression = (
+                    f'tenant_token : "{_tenant_token(user_id, collection)}" '
+                    f"AND ({expression})"
+                )
                 rankings: list[list[str]] = []
                 for table in self._FTS_TABLES:
                     try:
@@ -586,7 +725,7 @@ class PersistentLexicalStore:
                             ORDER BY rank
                             LIMIT ?
                             """,
-                            (expression, user_id, collection, limit),
+                            (tenant_filtered_expression, user_id, collection, limit),
                         ).fetchall()
                     except sqlite3.Error as exc:
                         logger.debug("Lexical FTS5 query failed for %s: %s", table, exc)
@@ -667,7 +806,8 @@ class PersistentLexicalStore:
                     try:
                         parsed = json.loads(payload_raw)
                         if isinstance(parsed, dict):
-                            payload = parsed
+                            restored = _restore_snapshot_payload(parsed, row.get("text"))
+                            payload = restored if isinstance(restored, dict) else parsed
                     except (TypeError, ValueError):
                         payload = None
                 results.append(
@@ -681,9 +821,50 @@ class PersistentLexicalStore:
                 )
             return results
 
+    def migrate_snapshot_payloads(self) -> int:
+        """Strip duplicated text/hierarchy from existing snapshot payload rows."""
+        updated = 0
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._conn.execute(
+                    "SELECT rowid, text, payload FROM lexical_docs WHERE payload IS NOT NULL"
+                ).fetchall()
+                now = self._now()
+                for row in rows:
+                    raw = row["payload"]
+                    if not isinstance(raw, str):
+                        continue
+                    try:
+                        parsed = json.loads(raw)
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(parsed, dict):
+                        continue
+                    if (
+                        "hierarchy" not in parsed
+                        and "text" not in parsed
+                        and _SNAPSHOT_TEXT_MARKER not in parsed
+                    ):
+                        continue
+                    stripped = _snapshot_payload(parsed, row["text"])
+                    if stripped is None or stripped == parsed:
+                        continue
+                    self._conn.execute(
+                        "UPDATE lexical_docs SET payload = ?, updated_at = ? WHERE rowid = ?",
+                        (json.dumps(stripped, default=str), now, int(row["rowid"])),
+                    )
+                    updated += 1
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return updated
+
     def compact(self) -> dict[str, Any]:
         """Optimize FTS postings and optionally reclaim deleted pages."""
         started = time.perf_counter()
+        migrated = self.migrate_snapshot_payloads()
         with self._lock:
             self._conn.execute("INSERT INTO lexical_fts(lexical_fts) VALUES('optimize')")
             self._conn.execute("INSERT INTO lexical_fts_stem(lexical_fts_stem) VALUES('optimize')")
@@ -698,6 +879,7 @@ class PersistentLexicalStore:
             "documents": doc_count,
             "elapsed_ms": elapsed_ms,
             "size_bytes": size_bytes,
+            "payloads_migrated": migrated,
         }
 
     def stats(self) -> dict[str, Any]:

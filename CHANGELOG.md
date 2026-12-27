@@ -2,6 +2,42 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-27 — Phase 35: retrieval latency, payload hydration and tenant lexical indexing
+
+### Fixed
+- `_search_collection` now requests Qdrant vector results without payloads when
+  persistent lexical snapshots are available (previous inverted flag
+  transported full long-session payload text and hierarchy for every candidate).
+- Lexical snapshots no longer duplicate raw `text`/derived `hierarchy`; legacy
+  rows migrate via `migrate_snapshot_payloads()`/`compact()`. Externally
+  recreated Qdrant collections invalidate stale derived lexical rows on the
+  next write (`clear_recreated_collections`).
+- Both FTS5 tables now index a deterministic `(user_id, collection)` tenant
+  token and restrict queries to it before ranking; schema migrates automatically
+  (`user_version=2`) with FTS rebuild.
+- Batch/single writes store compact snapshots and advance the tenant lexical
+  sync checkpoint, eliminating cold first-query Qdrant scroll bootstrap for
+  ingested tenants.
+- Final returned excerpts use stored canonical hierarchy when present, otherwise
+  deterministic spans from raw text (no lazy hierarchy round trip); excerpting
+  runs only on final results.
+- `ENABLE_TELEMETRY` is honored by `Config`/`MemoryClient`; disabling telemetry
+  skips trace creation and per-result Pydantic search-event construction.
+- Reranker query text is bounded by `RERANK_MAX_QUERY_CHARS=160`; cache key
+  includes the query budget.
+
+### Changed
+- Measured default tuning: `TOP_K_QDRANT=80`, balanced rerank cap 20
+  (`RERANK_BALANCED_MAX_CANDIDATES`), `RERANK_MAX_PAIR_TOKENS=64`; quality-depth
+  overrides remain configurable.
+- `bench/eval` reports per-question retrieval profile/rerank diagnostics and
+  complete latency-affecting provenance; Phase 35 preliminary full-dataset
+  artifacts under `docs/benchmarks/phase35-certification/` (LongMemEval Recall@5
+  0.9537, Recall@20 0.9918, P95 93.6 ms, context 3947.6 tokens; LoCoMo P95
+  48.9 ms, Recall@5 0.5894 depth tradeoff).
+- ADR 0008, `docs/PHASE35_RETRIEVAL_LATENCY_AND_PAYLOAD_OPTIMIZATION.md` and
+  `tests/test_phase35_retrieval_hydration.py` (8 tests).
+
 ## 2026-12-27 — Phase 34: durable per-user checkpoints for global maintenance jobs
 
 ### Added

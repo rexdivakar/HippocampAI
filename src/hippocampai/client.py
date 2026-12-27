@@ -180,7 +180,7 @@ class MemoryClient:
         half_lives: Optional[dict[str, int]] = None,
         allow_cloud: Optional[bool] = None,
         config: Optional[Config] = None,
-        enable_telemetry: bool = True,
+        enable_telemetry: Optional[bool] = None,
         user_auth: Optional[bool] = None,
         api_key: Optional[str] = None,
     ):
@@ -191,6 +191,8 @@ class MemoryClient:
             api_key: API key for authentication (if None, will check HIPPOCAMPAI_API_KEY env var)
         """
         self.config = (config or get_config()).model_copy(deep=True)
+        if enable_telemetry is None:
+            enable_telemetry = bool(getattr(self.config, "enable_telemetry", True))
         self.telemetry = get_telemetry(enabled=enable_telemetry)
 
         # Authentication setup
@@ -285,6 +287,7 @@ class MemoryClient:
             preload=bool(getattr(self.config, "rerank_preload", False)),
             backend=getattr(self.config, "rerank_backend", "torch"),
             int8=bool(getattr(self.config, "rerank_int8", False)),
+            max_query_chars=int(getattr(self.config, "rerank_max_query_chars", 160)),
         )
 
         self.retriever = HybridRetriever(
@@ -299,6 +302,9 @@ class MemoryClient:
             max_per_session=self.config.retrieval_max_per_session,
             max_per_type=self.config.retrieval_max_per_type,
             rerank_max_candidates=self.config.rerank_max_candidates,
+            balanced_rerank_max_candidates=getattr(
+                self.config, "rerank_balanced_max_candidates", 20
+            ),
             bm25_max_tenants=self.config.bm25_max_tenants,
             bm25_rebuild_page_size=self.config.bm25_rebuild_page_size,
             search_workers=self.config.retrieval_search_workers,
@@ -831,6 +837,15 @@ class MemoryClient:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not restore committed snapshot for %s: %s", memory_id, exc)
 
+    def _clear_recreated_collection_lexical(self) -> None:
+        consume = getattr(self.qdrant, "consume_created_collections", None)
+        retriever = getattr(self, "retriever", None)
+        if not callable(consume) or retriever is None:
+            return
+        created = consume()
+        if created and hasattr(retriever, "clear_recreated_collections"):
+            retriever.clear_recreated_collections(created)
+
     def _store_unless_duplicate(
         self, memory: Memory, trace_id: str, user_id: str, lock: WriteLock, vector: np.ndarray
     ) -> tuple[Memory, Optional[str]]:
@@ -884,7 +899,14 @@ class MemoryClient:
             fencing_token = record.fencing_token
         try:
             collection = self._store_memory_in_qdrant(memory, trace_id, vector)
-            self.retriever.add_to_corpus(memory.id, memory.text, collection, user_id=memory.user_id)
+            self._clear_recreated_collection_lexical()
+            self.retriever.add_to_corpus(
+                memory.id,
+                memory.text,
+                collection,
+                user_id=memory.user_id,
+                payload=memory.model_dump(mode="json"),
+            )
         except Exception as exc:
             if coordinator is not None and durable_operation_id is not None:
                 try:
@@ -918,6 +940,13 @@ class MemoryClient:
                     memory.id, collection, memory.user_id, coordinator
                 )
                 raise
+            try:
+                durable_version = int(
+                    coordinator.store.get_user_write_version(memory.user_id)
+                )
+            except Exception:  # noqa: BLE001
+                durable_version = 0
+            self.retriever.mark_lexical_synced(memory.user_id, durable_version)
         self._index_provenance_references(memory)
         return memory, collection
 
@@ -1466,34 +1495,37 @@ class MemoryClient:
                 trace_id, status="success", result={"count": len(results), "k": k}
             )
 
-            # Track search event for each retrieved memory
-            try:
-                from hippocampai.monitoring.memory_tracker import (
-                    MemoryEventSeverity,
-                    MemoryEventType,
-                    get_tracker,
-                )
-
-                tracker = get_tracker()
-                for result in results:
-                    tracker.track_event(
-                        memory_id=result.memory_id
-                        if hasattr(result, "memory_id")
-                        else str(result.id)
-                        if hasattr(result, "id")
-                        else "unknown",
-                        user_id=user_id,
-                        event_type=MemoryEventType.SEARCHED,
-                        severity=MemoryEventSeverity.DEBUG,
-                        metadata={
-                            "query": query,
-                            "score": result.score if hasattr(result, "score") else None,
-                            "rank": results.index(result) + 1,
-                        },
-                        success=True,
+            # Track search event for each retrieved memory when telemetry is
+            # enabled. Building a Pydantic event per result is measurable
+            # per-query overhead in latency-sensitive retrieval.
+            if getattr(self.telemetry, "enabled", True):
+                try:
+                    from hippocampai.monitoring.memory_tracker import (
+                        MemoryEventSeverity,
+                        MemoryEventType,
+                        get_tracker,
                     )
-            except Exception as track_err:
-                logger.warning(f"Failed to track search events: {track_err}")
+
+                    tracker = get_tracker()
+                    for rank, result in enumerate(results, start=1):
+                        tracker.track_event(
+                            memory_id=result.memory_id
+                            if hasattr(result, "memory_id")
+                            else str(result.id)
+                            if hasattr(result, "id")
+                            else "unknown",
+                            user_id=user_id,
+                            event_type=MemoryEventType.SEARCHED,
+                            severity=MemoryEventSeverity.DEBUG,
+                            metadata={
+                                "query": query,
+                                "score": result.score if hasattr(result, "score") else None,
+                                "rank": rank,
+                            },
+                            success=True,
+                        )
+                except Exception as track_err:
+                    logger.warning(f"Failed to track search events: {track_err}")
 
             # Track Prometheus metrics
             try:
@@ -3845,6 +3877,19 @@ class MemoryClient:
                 memory for memory in results if memory is not None
             ]
             if succeeded:
+                self._clear_recreated_collection_lexical()
+                applied_versions: dict[str, int] = {}
+                if coordinator is not None:
+                    for item in succeeded:
+                        uid = str(item["memory"].user_id)
+                        if uid in applied_versions:
+                            continue
+                        try:
+                            applied_versions[uid] = int(
+                                coordinator.store.get_user_write_version(uid)
+                            )
+                        except Exception:  # noqa: BLE001
+                            continue
                 self.retriever.add_many_to_corpus(
                     [
                         (
@@ -3852,9 +3897,14 @@ class MemoryClient:
                             item["memory"].text,
                             item["collection"],
                             item["memory"].user_id,
+                            {
+                                **item["memory"].model_dump(mode="json"),
+                                "embed_model": self.config.embed_model,
+                            },
                         )
                         for item in succeeded
-                    ]
+                    ],
+                    applied_versions=applied_versions,
                 )
                 for item in succeeded:
                     memory = item["memory"]

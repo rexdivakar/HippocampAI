@@ -20,12 +20,13 @@ from hippocampai.consistency.store import MutationStore
 class RetrievalSettings:
     """Canonical retrieval policy derived from Config or explicit values."""
 
-    top_k_qdrant: int = 200
+    top_k_qdrant: int = 80
     top_k_final: int = 20
     rrf_k: int = 60
     max_per_session: int = 0
     max_per_type: int = 0
     rerank_max_candidates: int = 100
+    balanced_rerank_max_candidates: int = 20
     bm25_max_tenants: int = 32
     bm25_rebuild_page_size: int = 1000
     search_workers: int = 2
@@ -37,7 +38,7 @@ class RetrievalSettings:
     rerank_exact_bypass: bool = True
     rerank_deadline_ms: float = 150.0
     rerank_queue_timeout_ms: float = 50.0
-    rerank_max_pair_tokens: int = 128
+    rerank_max_pair_tokens: int = 64
     rerank_pre_confidence_threshold: float | None = None
     weights: dict[str, float] | None = None
     half_lives: dict[str, int] | None = None
@@ -50,6 +51,7 @@ class RetrievalSettings:
             "max_per_session": self.max_per_session,
             "max_per_type": self.max_per_type,
             "rerank_max_candidates": self.rerank_max_candidates,
+            "balanced_rerank_max_candidates": self.balanced_rerank_max_candidates,
             "bm25_max_tenants": self.bm25_max_tenants,
             "bm25_rebuild_page_size": self.bm25_rebuild_page_size,
             "search_workers": self.search_workers,
@@ -72,12 +74,15 @@ class RetrievalSettings:
         weights = config.get_weights() if hasattr(config, "get_weights") else None
         half_lives = config.get_half_lives() if hasattr(config, "get_half_lives") else None
         return cls(
-            top_k_qdrant=int(getattr(config, "top_k_qdrant", 200)),
+            top_k_qdrant=int(getattr(config, "top_k_qdrant", 80)),
             top_k_final=int(getattr(config, "top_k_final", 20)),
             rrf_k=int(getattr(config, "rrf_k", 60)),
             max_per_session=int(getattr(config, "retrieval_max_per_session", 0)),
             max_per_type=int(getattr(config, "retrieval_max_per_type", 0)),
             rerank_max_candidates=int(getattr(config, "rerank_max_candidates", 100)),
+            balanced_rerank_max_candidates=int(
+                getattr(config, "rerank_balanced_max_candidates", 20)
+            ),
             bm25_max_tenants=int(getattr(config, "bm25_max_tenants", 32)),
             bm25_rebuild_page_size=int(getattr(config, "bm25_rebuild_page_size", 1000)),
             search_workers=int(getattr(config, "retrieval_search_workers", 2)),
@@ -89,7 +94,7 @@ class RetrievalSettings:
             rerank_exact_bypass=bool(getattr(config, "rerank_exact_bypass", True)),
             rerank_deadline_ms=float(getattr(config, "rerank_deadline_ms", 150.0)),
             rerank_queue_timeout_ms=float(getattr(config, "rerank_queue_timeout_ms", 50.0)),
-            rerank_max_pair_tokens=int(getattr(config, "rerank_max_pair_tokens", 128)),
+            rerank_max_pair_tokens=int(getattr(config, "rerank_max_pair_tokens", 64)),
             rerank_pre_confidence_threshold=getattr(
                 config, "rerank_pre_confidence_threshold", None
             ),
@@ -182,6 +187,7 @@ class EngineSettings:
             "retrieval_max_per_session": retrieval.max_per_session,
             "retrieval_max_per_type": retrieval.max_per_type,
             "rerank_max_candidates": retrieval.rerank_max_candidates,
+            "rerank_balanced_max_candidates": retrieval.balanced_rerank_max_candidates,
             "bm25_max_tenants": retrieval.bm25_max_tenants,
             "bm25_rebuild_page_size": retrieval.bm25_rebuild_page_size,
             "retrieval_search_workers": retrieval.search_workers,
