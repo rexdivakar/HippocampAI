@@ -180,7 +180,7 @@ where = ["src"]
 include = ["hippocampai*"]
 
 [tool.setuptools.package-data]
-hippocampai = ["py.typed", "**/*.typed", "**/*.sql"]
+hippocampai = ["py.typed", "**/*.typed", "**/*.sql", "**/*.json"]
 
 [tool.black]
 line-length = 100

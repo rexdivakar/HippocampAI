@@ -39,6 +39,8 @@ from hippocampai.consistency import (
     TombstonedMemoryError,
     VersionConflictError,
 )
+from hippocampai.consistency.errors import BatchPartialFailureError
+from hippocampai.core.contracts import EngineSettings, create_engine_repositories
 from hippocampai.embed.embedder import get_embedder
 from hippocampai.models.memory import Memory, RetrievalResult
 from hippocampai.pipeline.conflict_resolution import ConflictResolutionStrategy
@@ -78,6 +80,36 @@ _background_tasks: Optional[BackgroundTaskManager] = None
 _job_queue: Any = None
 
 
+def build_engine_service(
+    config: Any,
+    *,
+    qdrant: Any,
+    embedder: Any,
+    reranker: Any,
+    redis_store: Any,
+    llm: Any,
+    mutation_store: Any,
+    lifecycle_store: Any,
+) -> MemoryManagementService:
+    """Construct the canonical service using shared engine settings.
+
+    Keeps REST retrieval/lifecycle configuration (TOP_K_QDRANT, RRF_K, graph
+    retrieval, truth maintenance, cache TTL, diversity caps) identical to SDK
+    configuration semantics.
+    """
+    settings = EngineSettings.from_config(config)
+    return MemoryManagementService(
+        qdrant_store=qdrant,
+        embedder=embedder,
+        reranker=reranker,
+        redis_store=redis_store,
+        llm=llm,
+        mutation_store=mutation_store,
+        lifecycle_store=lifecycle_store,
+        **settings.service_kwargs(),
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Lifespan context manager for startup/shutdown."""
@@ -113,13 +145,32 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         ef_construction=config.ef_construction,
         ef_search=config.ef_search,
     )
-    embedder = get_embedder(
-        model_name=config.embed_model,
-        quantized=config.embed_quantized,
-        batch_size=config.embed_batch_size,
-        dimension=config.embed_dimension,
+    if str(getattr(config, "embedding_provider", "local")).lower() in {
+        "openai",
+        "openai-compatible",
+    }:
+        from hippocampai.embed.embedder import create_embedder
+
+        embedder = create_embedder(config)
+    else:
+        embedder = get_embedder(
+            model_name=config.embed_model,
+            quantized=config.embed_quantized,
+            batch_size=config.embed_batch_size,
+            dimension=config.embed_dimension,
+        )
+    reranker = Reranker(
+        model_name=config.reranker_model,
+        cache_ttl=config.rerank_cache_ttl,
+        batch_size=config.rerank_batch_size,
+        concurrency=config.rerank_concurrency,
+        device=config.rerank_device,
+        queue_timeout_ms=config.rerank_queue_timeout_ms,
+        max_pair_tokens=config.rerank_max_pair_tokens,
+        preload=bool(config.rerank_preload),
+        backend=config.rerank_backend,
+        int8=bool(config.rerank_int8),
     )
-    reranker = Reranker(model_name=config.reranker_model, cache_ttl=config.rerank_cache_ttl)
 
     _redis_store = await create_memory_kv_store(
         redis_url=config.redis_url,
@@ -150,13 +201,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     mutation_store = None
     lifecycle_store = None
     if config.enable_mutation_coordination:
-        from hippocampai.consistency import (
-            create_lifecycle_state_store,
-            create_mutation_store,
-        )
-
-        mutation_store = create_mutation_store(config)
-        lifecycle_store = create_lifecycle_state_store(config)
+        mutation_store, lifecycle_store = create_engine_repositories(config)
         app.state.mutation_store = mutation_store
         app.state.lifecycle_store = lifecycle_store
         logger.info(
@@ -168,23 +213,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.mutation_store = None
         app.state.lifecycle_store = None
 
-    # Initialize service
-    _service = MemoryManagementService(
-        qdrant_store=qdrant,
+    # Initialize service with the same settings semantics as the SDK.
+    _service = build_engine_service(
+        config,
+        qdrant=qdrant,
         embedder=embedder,
         reranker=reranker,
         redis_store=_redis_store,
         llm=llm,
-        weights=config.get_weights(),
-        half_lives=config.get_half_lives(),
         mutation_store=mutation_store,
         lifecycle_store=lifecycle_store,
-        retrieval_max_per_session=config.retrieval_max_per_session,
-        retrieval_max_per_type=config.retrieval_max_per_type,
-        rerank_max_candidates=config.rerank_max_candidates,
-        bm25_max_tenants=config.bm25_max_tenants,
-        bm25_rebuild_page_size=config.bm25_rebuild_page_size,
-        retrieval_search_workers=config.retrieval_search_workers,
     )
     from hippocampai.api.deps import get_existing_memory_client
 
@@ -198,6 +236,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             client.forget_memory_artifacts(memory_id, memory, user_id)
 
     _service.register_artifact_cleanup(_cleanup_shared_client_artifacts)
+    _service._jobs_db_path = config.jobs_sqlite_path
 
     if mutation_store is not None:
         try:
@@ -221,6 +260,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             if recovered:
                 logger.info("Recovered %d expired background job lease(s)", recovered)
             logger.info("Durable SQLite job queue initialized at %s", config.jobs_sqlite_path)
+        elif config.jobs_backend == "postgres":
+            from hippocampai.jobs.queue import PostgresJobQueue
+
+            _job_queue = PostgresJobQueue(config)
+            await _job_queue.connect()
+            app.state.job_queue = _job_queue
+            recovered = await _job_queue.recover_expired_leases()
+            if recovered:
+                logger.info("Recovered %d expired background job lease(s)", recovered)
+            logger.info("Durable PostgreSQL job queue initialized")
         else:
             _job_queue = None
         _background_tasks = BackgroundTaskManager(
@@ -554,7 +603,17 @@ async def _require_owned_write(
     actor, ids = await owned_memory_ids(request, write=True)
     if actor is not None:
         for memory_id in ids:
-            require_memory_owner(actor, await service.get_memory(memory_id, track_access=False))
+            memory = await service.get_memory(memory_id, track_access=False)
+            if memory is None:
+                # Idempotent DELETE retry: enforce ownership via the durable tombstone
+                # owner inside service.delete_memory rather than leaking whether the ID existed.
+                if request.method == "DELETE" and request.headers.get("Idempotency-Key"):
+                    coordinator = getattr(service, "mutation_coordinator", None)
+                    if coordinator is not None and coordinator.is_tombstoned(memory_id):
+                        tombstone = coordinator.get_tombstone(memory_id)
+                        if tombstone is not None and tombstone.user_id == actor:
+                            continue
+            require_memory_owner(actor, memory)
 
 
 def _idempotency_key(request: Optional[Request]) -> Optional[str]:
@@ -615,6 +674,8 @@ class MemoryCreate(BaseModel):
     ttl_days: Optional[int] = None
     metadata: Optional[dict[str, Any]] = None
     check_duplicate: bool = True
+    idempotency_key: Optional[str] = None
+    operation_id: Optional[str] = None
 
 
 class MemoryUpdate(BaseModel):
@@ -670,6 +731,8 @@ class RecallRequest(BaseModel):
 class BatchCreateRequest(BaseModel):
     memories: list[MemoryCreate]
     check_duplicates: bool = True
+    continue_on_error: bool = False
+    batch_id: Optional[str] = None
 
 
 class BatchUpdateRequest(BaseModel):
@@ -683,6 +746,17 @@ class BatchDeleteRequest(BaseModel):
 
 class BatchGetRequest(BaseModel):
     memory_ids: list[str]
+
+
+def _enforce_api_budget(kind: str, value: int, budget: int) -> None:
+    if value > budget:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"API request budget exceeded for {kind}: requested {value}, "
+                f"configured max {budget} (API_MAX_BATCH_ITEMS/API_MAX_SEARCH_K)"
+            ),
+        )
 
 
 class AnalyticsRequest(BaseModel):
@@ -889,10 +963,14 @@ async def batch_create_memories(
     request: BatchCreateRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[Memory]:
     """Batch create multiple memories."""
+    _enforce_api_budget("batch create items", len(request.memories), get_config().api_max_batch_items)
     try:
         memories_data = [mem.model_dump(exclude_none=True) for mem in request.memories]
         result: list[Memory] = await service.batch_create_memories(
-            memories_data, check_duplicates=request.check_duplicates
+            memories_data,
+            check_duplicates=request.check_duplicates,
+            batch_id=request.batch_id,
+            continue_on_error=request.continue_on_error,
         )
         users = sorted({memory.user_id for memory in result}) if result else []
         await _audit_event(
@@ -903,6 +981,17 @@ async def batch_create_memories(
             metadata={"count": len(result), "user_ids": users},
         )
         return result
+    except BatchPartialFailureError as e:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Batch completed with partial failures",
+                "batch_id": e.batch_id,
+                "created": len(e.created),
+                "failed": len(e.errors),
+                "errors": e.errors,
+            },
+        ) from e
     except Exception as e:
         logger.error(f"Batch create failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
@@ -917,6 +1006,7 @@ async def batch_update_memories(
     request: BatchUpdateRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[Memory]:
     """Batch update multiple memories."""
+    _enforce_api_budget("batch update items", len(request.updates), get_config().api_max_batch_items)
     try:
         updates_data = [upd.model_dump() for upd in request.updates]
         memories = await service.batch_update_memories(updates_data)
@@ -931,6 +1021,7 @@ async def batch_delete_memories(
     request: BatchDeleteRequest, service: MemoryManagementService = Depends(get_service)
 ) -> dict[str, Any]:
     """Batch delete multiple memories."""
+    _enforce_api_budget("batch delete items", len(request.memory_ids), get_config().api_max_batch_items)
     try:
         results = await service.batch_delete_memories(request.memory_ids, request.user_id)
         for memory_id, was_deleted in results.items():
@@ -963,6 +1054,7 @@ async def batch_get_memories(
     request: BatchGetRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[Memory]:
     """Batch get multiple memories by IDs."""
+    _enforce_api_budget("batch get items", len(request.memory_ids), get_config().api_max_batch_items)
     try:
         memories = []
         for memory_id in request.memory_ids:
@@ -989,6 +1081,7 @@ async def recall_memories(
     request: RecallRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[RetrievalResult]:
     """Recall memories using hybrid search with customizable weights."""
+    _enforce_api_budget("recall k", int(request.k), get_config().api_max_search_k)
     try:
         result: list[RetrievalResult] = await service.recall_memories(
             query=request.query,
@@ -1242,10 +1335,12 @@ async def delete_memory(
     """Delete a memory with durable tombstone and optional version/idempotency checks."""
     expected_version = _expected_version(http_request)
     idempotency_key = _idempotency_key(http_request)
+    actor = authenticated_owner(http_request, write=True) if http_request is not None else None
+    effective_user = user_id or actor
     try:
         deleted = await service.delete_memory(
             memory_id,
-            user_id,
+            effective_user,
             expected_version=expected_version,
             idempotency_key=idempotency_key,
             reason="deleted",
@@ -1256,7 +1351,7 @@ async def delete_memory(
         await _audit_event(
             "memory_delete",
             f"Memory deleted: {memory_id}",
-            user_id,
+            effective_user,
             resource_type="memory",
             resource_id=memory_id,
         )

@@ -474,15 +474,17 @@ class ContextAssembler:
                 return None
             summary = summary.strip()
 
-            # Reject output that cannot fit the available budget.
-            tokens = self._estimate_tokens(summary)
+            # Count the persisted display text (including the summary marker)
+            # so formatting never pushes the pack past its hard token budget.
+            display_text = f"[Summarized] {summary}"
+            tokens = self._estimate_tokens(display_text)
             if tokens > available_tokens:
                 return None
             mem_type = memory.type.value if hasattr(memory.type, "value") else str(memory.type)
             metadata = {**memory.metadata, "summarized": True}
             return SelectedItem(
                 memory_id=memory.id,
-                text=f"[Summarized] {summary}",
+                text=display_text,
                 memory_type=mem_type,
                 relevance_score=relevance_score,
                 importance=memory.importance,
@@ -550,6 +552,8 @@ class ContextAssembler:
                 "drop_reasons": drop_reasons,
                 "token_budget": constraints.token_budget,
                 "tokens_remaining": max(constraints.token_budget - total_tokens, 0),
+                "budget_enforced": total_tokens <= constraints.token_budget,
+                "prompt_text_tokens": self._estimate_tokens(context_text),
             },
         )
 

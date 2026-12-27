@@ -4,7 +4,11 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
+import socket
+import threading
 import time
+import uuid
 import weakref
 from contextlib import AsyncExitStack
 from datetime import datetime, timedelta, timezone
@@ -14,20 +18,31 @@ import numpy as np
 
 from hippocampai.adapters.llm_base import BaseLLM
 from hippocampai.consistency import (
+    DeletionMode,
+    DeletionWorkflowStore,
     IdempotencyConflictError,
     MemoryMutationCoordinator,
     MutationStore,
+    ProvenanceReferenceIndex,
     TombstonedMemoryError,
     request_hash,
 )
+from hippocampai.consistency.errors import (
+    BatchPartialFailureError,
+    OperationLeaseError,
+    StaleOperationError,
+)
+from hippocampai.consistency.forgetting import scrub_registered_exports
 from hippocampai.consistency.lifecycle_store import LifecycleStateStore
 from hippocampai.embed.embedder import Embedder
+from hippocampai.graph.knowledge_graph import KnowledgeGraph
 from hippocampai.models.memory import Memory, MemoryType, RetrievalResult
+from hippocampai.models.search import SearchMode
 from hippocampai.pipeline.conflict_resolution import (
     ConflictResolutionStrategy,
     MemoryConflictResolver,
 )
-from hippocampai.pipeline.consolidate import MemoryConsolidator, is_protected_memory
+from hippocampai.pipeline.consolidate import MemoryConsolidator
 from hippocampai.pipeline.conversation_memory import (
     ConversationMemoryManager,
     ConversationSummary,
@@ -35,6 +50,7 @@ from hippocampai.pipeline.conversation_memory import (
     SpeakerRole,
 )
 from hippocampai.pipeline.dedup import MemoryDeduplicator, same_memory_identity
+from hippocampai.pipeline.entity_recognition import EntityRecognizer
 from hippocampai.pipeline.errors import MemoryNotFoundError
 from hippocampai.pipeline.memory_lifecycle import (
     LifecycleConfig,
@@ -55,6 +71,7 @@ from hippocampai.pipeline.memory_quality import (
     MemoryStoreHealth,
     TopicCoverage,
 )
+from hippocampai.retrieval.graph_retriever import GraphRetriever
 from hippocampai.retrieval.rerank import Reranker
 from hippocampai.retrieval.retriever import HybridRetriever
 from hippocampai.storage.redis_store import AsyncMemoryKVStore
@@ -185,6 +202,26 @@ class MemoryManagementService:
         bm25_max_tenants: int = 32,
         bm25_rebuild_page_size: int = 1000,
         retrieval_search_workers: int = 2,
+        top_k_qdrant: int = 200,
+        top_k_final: int = 20,
+        rrf_k: int = 60,
+        enable_graph_retrieval: bool = False,
+        graph_retrieval_max_depth: int = 2,
+        query_cache_ttl: int = 60,
+        bm25_backend: str = "auto",
+        bm25_max_bytes: int = 64 * 1024 * 1024,
+        bm25_max_documents: int = 200000,
+        profile: str = "balanced",
+        enable_reranking: bool = True,
+        max_concurrent_ingestions: int = 64,
+        lexical_db_path: Optional[str] = None,
+        lexical_cache_kib: int = 32768,
+        rerank_gating: bool = True,
+        rerank_exact_bypass: bool = True,
+        rerank_deadline_ms: float = 150.0,
+        rerank_queue_timeout_ms: float = 50.0,
+        rerank_max_pair_tokens: int = 128,
+        rerank_pre_confidence_threshold: Optional[float] = None,
     ):
         """
         Initialize memory management service.
@@ -211,15 +248,37 @@ class MemoryManagementService:
         self.mutation_coordinator = (
             MemoryMutationCoordinator(mutation_store) if mutation_store is not None else None
         )
+        self.mutation_lease_seconds = 60.0
+        self._access_stats_fallback: dict[str, dict[str, Any]] = {}
+        self._access_stats_lock = threading.Lock()
+        self._deletion_workflows = DeletionWorkflowStore(lifecycle_store)
+        self._provenance_index = ProvenanceReferenceIndex(lifecycle_store)
+        self._jobs_db_path: Optional[str] = None
         self.enable_conflict_resolution = enable_conflict_resolution
         self.conflict_resolution_strategy = conflict_resolution_strategy
         self.enable_lifecycle_management = enable_lifecycle_management
 
-        # Initialize retriever
+        self.enable_graph_retrieval = bool(enable_graph_retrieval)
+        self.graph: Optional[KnowledgeGraph] = None
+        self.entity_recognizer: Optional[EntityRecognizer] = None
+        self.graph_retriever: Optional[GraphRetriever] = None
+        if self.enable_graph_retrieval:
+            self.graph = KnowledgeGraph()
+            self.entity_recognizer = EntityRecognizer(llm=llm)
+            self.graph_retriever = GraphRetriever(
+                graph=self.graph,
+                entity_recognizer=self.entity_recognizer,
+                max_depth=max(1, int(graph_retrieval_max_depth)),
+            )
+
+        # Initialize retriever (single canonical retrieval policy)
         self.retriever = HybridRetriever(
             qdrant_store=qdrant_store,
             embedder=embedder,
             reranker=reranker,
+            top_k_qdrant=top_k_qdrant,
+            top_k_final=top_k_final,
+            rrf_k=rrf_k,
             weights=weights,
             half_lives=half_lives,
             max_per_session=retrieval_max_per_session,
@@ -228,7 +287,25 @@ class MemoryManagementService:
             bm25_max_tenants=bm25_max_tenants,
             bm25_rebuild_page_size=bm25_rebuild_page_size,
             search_workers=retrieval_search_workers,
+            bm25_backend=bm25_backend,
+            bm25_max_bytes=bm25_max_bytes,
+            bm25_max_documents=bm25_max_documents,
+            profile=profile,
+            graph_retriever=self.graph_retriever,
+            lexical_db_path=lexical_db_path,
+            lexical_cache_kib=lexical_cache_kib,
+            rerank_gating=rerank_gating,
+            rerank_exact_bypass=rerank_exact_bypass,
+            rerank_deadline_ms=rerank_deadline_ms,
+            rerank_queue_timeout_ms=rerank_queue_timeout_ms,
+            rerank_max_pair_tokens=rerank_max_pair_tokens,
+            rerank_pre_confidence_threshold=rerank_pre_confidence_threshold,
         )
+        self.enable_reranking = bool(enable_reranking)
+        self._ingestion_semaphore = asyncio.Semaphore(max(1, int(max_concurrent_ingestions)))
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None:
+            self.retriever.configure_lexical_sync(coordinator.store)
 
         # Initialize deduplicator
         self.deduplicator = MemoryDeduplicator(
@@ -302,8 +379,91 @@ class MemoryManagementService:
             Callable[[str, Optional[Memory], Optional[str]], None]
         ] = []
 
-        # Query cache TTL (60 seconds)
-        self.query_cache_ttl = 60
+        # Query cache TTL (config-controlled; default 60s for direct service use)
+        self.query_cache_ttl = max(0, int(query_cache_ttl))
+
+    def _get_provenance_index(self) -> ProvenanceReferenceIndex:
+        index = getattr(self, "_provenance_index", None)
+        if index is None:
+            index = ProvenanceReferenceIndex(getattr(self, "lifecycle_store", None))
+            self._provenance_index = index
+        return index
+
+    def _index_provenance_references(self, memory: Memory) -> None:
+        if not isinstance(getattr(memory, "metadata", None), dict):
+            return
+        index = self._get_provenance_index()
+        refs = index.referenced_ids(memory.id, memory.metadata)
+        if refs or index.memory_exists(memory.id):
+            try:
+                index.record_memory(memory.id, memory.user_id, memory.metadata)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Provenance index update failed for %s: %s", memory.id, exc)
+
+    def _get_deletion_workflows(self) -> DeletionWorkflowStore:
+        workflows = getattr(self, "_deletion_workflows", None)
+        if workflows is None:
+            workflows = DeletionWorkflowStore(getattr(self, "lifecycle_store", None))
+            self._deletion_workflows = workflows
+        return workflows
+
+    @staticmethod
+    def _mutation_owner(prefix: str = "service") -> str:
+        return f"{socket.gethostname()}:{os.getpid()}:{prefix}:{uuid.uuid4().hex[:12]}"
+
+    def _claim_resumed_operation(
+        self, coordinator: MemoryMutationCoordinator, record: Any, owner: str
+    ) -> Any:
+        """Claim an existing idempotent pending/failed operation or reject it."""
+        if record.status == "failed":
+            record = coordinator.store.retry_operation(record.operation_id)
+            if record is None:
+                raise StaleOperationError(record.operation_id if record else "unknown", "missing")
+        if record.status != "pending":
+            raise StaleOperationError(record.operation_id, f"operation_status_{record.status}")
+        claimed = coordinator.claim(
+            record.operation_id, owner=owner, lease_seconds=self.mutation_lease_seconds
+        )
+        if claimed is None:
+            raise StaleOperationError(record.operation_id, "claim_failed")
+        return claimed
+
+    async def _restore_latest_committed(
+        self,
+        memory_id: str,
+        collection: str,
+        owner: Optional[str],
+        coordinator: MemoryMutationCoordinator,
+    ) -> None:
+        """Restore Qdrant/cache to the last committed snapshot after a stale write.
+
+        The stale operation itself is rejected by the mutation store; this
+        best-effort recovery avoids leaving the rejected payload as the visible
+        memory when a lease expired mid-write.
+        """
+        try:
+            latest = coordinator.restore_latest_committed(memory_id)
+            tombstoned = coordinator.is_tombstoned(memory_id)
+            if tombstoned or (isinstance(latest, dict) and latest.get("deleted") is True):
+                self.qdrant.delete(collection_name=collection, ids=[memory_id])
+                self.retriever.remove_from_corpus([memory_id], collection, user_id=owner)
+                await self.redis.delete_memory(memory_id)
+                return
+            if isinstance(latest, dict) and latest.get("id") and latest.get("text"):
+                restored = Memory(**latest)
+                vector = self.embedder.encode_single(restored.text)
+                self.qdrant.upsert(
+                    collection_name=collection,
+                    id=restored.id,
+                    vector=vector,
+                    payload=restored.model_dump(mode="json"),
+                )
+                self.retriever.update_in_corpus(
+                    restored.id, restored.text, collection, user_id=restored.user_id
+                )
+                await self._set_memory_cache(restored.id, restored.model_dump(mode="json"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not restore committed snapshot for %s: %s", memory_id, exc)
 
     def register_artifact_cleanup(
         self, callback: Callable[[str, Optional[Memory], Optional[str]], None]
@@ -447,6 +607,103 @@ class MemoryManagementService:
         await store.set(key, str(version))
         return version
 
+    def _update_service_graph(self, memory: Memory, vector: np.ndarray) -> None:
+        """Maintain optional graph state for REST/service parity with the SDK."""
+        if self.graph is None or self.entity_recognizer is None:
+            return
+        try:
+            if memory.id in self.graph.graph:
+                self.graph.remove_memory(memory.id)
+            self.graph.add_memory(
+                memory.id,
+                memory.user_id,
+                {
+                    "node_type": "memory",
+                    "type": memory.type.value,
+                    "created_at": memory.created_at.isoformat(),
+                },
+                embedding=vector,
+            )
+            for entity in self.entity_recognizer.extract_entities(memory.text):
+                self.graph.add_entity(entity)
+                self.graph.link_memory_to_entity(
+                    memory.id, entity.entity_id, confidence=entity.confidence
+                )
+            for relationship in self.entity_recognizer.extract_relationships(memory.text, []):
+                self.graph.link_entities(relationship)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Service graph update failed for %s: %s", memory.id, exc)
+
+    async def _write_cache_version(self, memory_id: str) -> None:
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is None:
+            return
+        key = f"hippocampai:memory_cache_version:{memory_id}"
+        try:
+            version = coordinator.store.get_current_version(memory_id)
+            await self.redis.store.set(key, str(version), ttl_seconds=self.redis.cache_ttl)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not write cache version for %s: %s", memory_id, exc)
+
+    async def _set_memory_cache(self, memory_id: str, payload: dict[str, Any]) -> None:
+        await self.redis.set_memory(memory_id, payload)
+        await self._write_cache_version(memory_id)
+
+    async def _delete_memory_cache(self, memory_id: str) -> None:
+        await self.redis.delete_memory(memory_id)
+        try:
+            await self.redis.store.delete(f"hippocampai:memory_cache_version:{memory_id}")
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def _cached_memory_is_current(self, memory_id: str) -> bool:
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is None:
+            return True
+        try:
+            raw = await self.redis.store.get(f"hippocampai:memory_cache_version:{memory_id}")
+            if raw is None:
+                return False
+            return int(raw) == coordinator.store.get_current_version(memory_id)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _visibility_excluded_ids(self, user_id: str, memory_ids: list[str]) -> set[str]:
+        """Candidate-scoped tombstone + TMS visibility checks (no full-history load)."""
+        ids = [str(mid) for mid in memory_ids]
+        if not ids:
+            return set()
+        excluded: set[str] = set()
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None:
+            try:
+                excluded |= coordinator.store.get_tombstoned_ids_among(ids, user_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Tombstone candidate check failed: %s", exc)
+        truth = getattr(self, "truth_maintenance", None)
+        if truth is not None:
+            checker = getattr(truth, "get_inactive_ids_among", None)
+            try:
+                if callable(checker):
+                    excluded |= checker(ids)
+                else:
+                    for memory_id in ids:
+                        belief = truth.get_belief_by_memory(memory_id)
+                        if belief is not None and belief.state.value != "active":
+                            excluded.add(memory_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("TMS candidate check failed: %s", exc)
+        return excluded
+
+    def _durable_write_version(self, user_id: str) -> float:
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is None:
+            return 0.0
+        try:
+            return float(coordinator.store.get_user_write_version(user_id))
+        except Exception:  # noqa: BLE001
+            return 0.0
+
     async def _store_and_cache_memory(self, memory: Memory, vector: np.ndarray) -> None:
         """Store memory in vector DB and cache."""
         collection = memory.collection_name(
@@ -459,7 +716,8 @@ class MemoryManagementService:
             vector=vector,
             payload=memory.model_dump(mode="json"),
         )
-        await self.redis.set_memory(memory.id, memory.model_dump(mode="json"))
+        self._update_service_graph(memory, vector)
+        await self._set_memory_cache(memory.id, memory.model_dump(mode="json"))
         await self._mark_bm25_dirty(memory.user_id)
 
         try:
@@ -532,6 +790,8 @@ class MemoryManagementService:
 
         coordinator = getattr(self, "mutation_coordinator", None)
         durable_operation_id: Optional[str] = None
+        mutation_owner = self._mutation_owner("create")
+        fencing_token: Optional[int] = None
         if coordinator is not None:
             request_data = {
                 "op": "create",
@@ -564,6 +824,8 @@ class MemoryManagementService:
                 idempotency_key=idempotency_key,
                 operation_id=operation_id,
                 request_digest=request_hash(request_data),
+                claim_owner=mutation_owner,
+                lease_seconds=self.mutation_lease_seconds,
             )
             durable_operation_id = record.operation_id
             if not created:
@@ -573,9 +835,14 @@ class MemoryManagementService:
                     raise TombstonedMemoryError(
                         f"Memory {record.memory_id} was deleted before replay"
                     )
+                if record.status == "stale":
+                    raise StaleOperationError(record.operation_id, "stale_create_replay")
                 memory.id = record.memory_id
-                if record.status == "failed":
-                    coordinator.store.retry_operation(record.operation_id)
+                claimed = self._claim_resumed_operation(coordinator, record, mutation_owner)
+                mutation_owner = claimed.lease_owner or mutation_owner
+                fencing_token = claimed.fencing_token
+            else:
+                fencing_token = record.fencing_token
             if coordinator.is_tombstoned(memory.id):
                 coordinator.store.compensate_operation(
                     record.operation_id, "tombstoned_before_create"
@@ -583,37 +850,73 @@ class MemoryManagementService:
                 raise TombstonedMemoryError(f"Memory {memory.id} is durably deleted")
 
         try:
-            async with self.qdrant.write_lock(user_id) as lock:
-                stored = await self._store_unless_duplicate(
-                    memory,
-                    metadata,
-                    check_duplicate,
-                    check_conflicts,
-                    auto_resolve_conflicts,
-                    lock,
-                    resolution_strategy,
-                )
+            semaphore = getattr(self, "_ingestion_semaphore", None)
+            if semaphore is not None:
+                await semaphore.acquire()
+            try:
+                async with self.qdrant.write_lock(user_id) as lock:
+                    stored = await self._store_unless_duplicate(
+                        memory,
+                        metadata,
+                        check_duplicate,
+                        check_conflicts,
+                        auto_resolve_conflicts,
+                        lock,
+                        resolution_strategy,
+                    )
+            finally:
+                if semaphore is not None:
+                    semaphore.release()
         except Exception as exc:
             if coordinator is not None and durable_operation_id is not None:
-                coordinator.fail(durable_operation_id, str(exc), retryable=True)
+                try:
+                    coordinator.fail(
+                        durable_operation_id,
+                        str(exc),
+                        retryable=True,
+                        fencing_token=fencing_token,
+                        owner=mutation_owner,
+                    )
+                except StaleOperationError:
+                    pass
             raise
 
         if coordinator is not None and durable_operation_id is not None:
             result_json = stored.model_dump(mode="json")
-            if stored.id == memory.id:
-                coordinator.complete(
-                    durable_operation_id,
-                    result=result_json,
-                    mark_version={
-                        "memory_id": stored.id,
-                        "user_id": stored.user_id,
-                        "create": True,
-                    },
+            try:
+                if stored.id == memory.id:
+                    coordinator.complete(
+                        durable_operation_id,
+                        result=result_json,
+                        mark_version={
+                            "memory_id": stored.id,
+                            "user_id": stored.user_id,
+                            "collection": collection,
+                            "create": True,
+                        },
+                        fencing_token=fencing_token,
+                        owner=mutation_owner,
+                    )
+                else:
+                    coordinator.complete(
+                        durable_operation_id,
+                        result=result_json,
+                        fencing_token=fencing_token,
+                        owner=mutation_owner,
+                    )
+                    if coordinator.store.get_current_version(stored.id) == 0:
+                        coordinator.store.set_created_version(stored.id, stored.user_id)
+            except StaleOperationError:
+                await self._restore_latest_committed(
+                    memory.id,
+                    memory.collection_name(
+                        self.qdrant.collection_facts, self.qdrant.collection_prefs
+                    ),
+                    stored.user_id,
+                    coordinator,
                 )
-            else:
-                coordinator.complete(durable_operation_id, result=result_json)
-                if coordinator.store.get_current_version(stored.id) == 0:
-                    coordinator.store.set_created_version(stored.id, stored.user_id)
+                raise
+        self._index_provenance_references(stored)
         if self.truth_maintenance is not None and (
             stored.id == memory.id
             and self.truth_maintenance.get_belief_by_memory(stored.id) is None
@@ -646,11 +949,14 @@ class MemoryManagementService:
         ``lock`` must be held, so that no other writer adds a similar memory meanwhile.
         """
         text, user_id, memory_type = memory.text, memory.user_id, memory.type.value
+        from hippocampai.pipeline.quality import apply_poisoning_guard
+
+        poisoned = apply_poisoning_guard(memory)
 
         # Encode at most once unless explicit resolution changes the stored text.
         vector = self.embedder.encode_single(text)
         # Check duplicates
-        if check_duplicate:
+        if check_duplicate and not poisoned:
             existing, should_continue = await self._handle_duplicate_check(
                 memory, user_id, metadata, vector
             )
@@ -658,7 +964,7 @@ class MemoryManagementService:
                 return cast(Memory, existing)
 
         # Check for conflicts
-        if check_conflicts and self.enable_conflict_resolution:
+        if check_conflicts and self.enable_conflict_resolution and not poisoned:
             existing_memories = await self.get_memories(
                 user_id=user_id,
                 memory_type=memory_type,
@@ -688,6 +994,90 @@ class MemoryManagementService:
         logger.info(f"Created memory {memory.id} for user {user_id}")
         return memory
 
+    @staticmethod
+    def _parse_access_datetime(value: Any) -> Optional[datetime]:
+        if value is None or isinstance(value, datetime):
+            return value
+        try:
+            parsed = datetime.fromisoformat(str(value))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed
+        except ValueError:
+            return None
+
+    def _read_access_stat(self, memory_id: str) -> Optional[dict[str, Any]]:
+        store = getattr(self, "lifecycle_store", None)
+        if store is not None:
+            try:
+                record = store.get("memory_access", memory_id)
+                if isinstance(record, dict):
+                    return record
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Access stat read failed for %s: %s", memory_id, exc)
+        fallback = getattr(self, "_access_stats_fallback", None)
+        if fallback is None:
+            return None
+        lock = getattr(self, "_access_stats_lock", None)
+        if lock is None:
+            record = fallback.get(memory_id)
+            return dict(record) if record is not None else None
+        with lock:
+            record = fallback.get(memory_id)
+            return dict(record) if record is not None else None
+
+    def _mutate_access_stat(
+        self, memory_id: str, mutator: Any, *, user_id: Optional[str] = None
+    ) -> dict[str, Any]:
+        store = getattr(self, "lifecycle_store", None)
+        if store is not None:
+            return cast(
+                dict[str, Any],
+                store.update("memory_access", memory_id, mutator, user_id=user_id),
+            )
+        fallback = getattr(self, "_access_stats_fallback", None)
+        if fallback is None:
+            fallback = {}
+            self._access_stats_fallback = fallback
+        lock = getattr(self, "_access_stats_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._access_stats_lock = lock
+        with lock:
+            existing = fallback.get(memory_id)
+            updated = mutator(dict(existing) if existing is not None else None)
+            fallback[memory_id] = updated
+            return dict(updated)
+
+    def _delete_access_stat(self, memory_id: str) -> None:
+        store = getattr(self, "lifecycle_store", None)
+        if store is not None:
+            try:
+                store.delete("memory_access", memory_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Access stat delete failed for %s: %s", memory_id, exc)
+        fallback = getattr(self, "_access_stats_fallback", None)
+        if fallback is None:
+            return
+        lock = getattr(self, "_access_stats_lock", None)
+        if lock is None:
+            fallback.pop(memory_id, None)
+            return
+        with lock:
+            fallback.pop(memory_id, None)
+
+    def _apply_access_stat(self, memory: Memory) -> Memory:
+        """Overlay durable access statistics on a returned in-memory snapshot."""
+        record = self._read_access_stat(memory.id)
+        if record:
+            try:
+                stats_count = int(record.get("access_count", 0))
+                if stats_count > memory.access_count:
+                    memory.access_count = stats_count
+            except (TypeError, ValueError):
+                pass
+        return memory
+
     async def get_memory(self, memory_id: str, track_access: bool = True) -> Optional[Memory]:
         """
         Get a memory by ID.
@@ -702,16 +1092,18 @@ class MemoryManagementService:
         coordinator = getattr(self, "mutation_coordinator", None)
         if coordinator is not None and coordinator.is_tombstoned(memory_id):
             return None
-        # Try Redis cache first
+        # Try Redis cache first, but only when the cached snapshot matches the durable generation.
         cached = await self.redis.get_memory(memory_id)
-        if cached:
+        if cached and await self._cached_memory_is_current(memory_id):
             memory = Memory(**cached)
+            if cached.get("is_deleted") or memory.metadata.get("retracted"):
+                return None
             if track_access and self.enable_lifecycle_management:
                 # Increment access count asynchronously without mutating the returned object
                 memory_copy = memory.model_copy(deep=True)
                 memory_copy.access_count += 1
                 asyncio.create_task(self._update_memory_access(memory_copy))
-            return memory
+            return self._apply_access_stat(memory)
 
         # Fall back to vector store
         # Try both collections
@@ -720,6 +1112,10 @@ class MemoryManagementService:
                 point = self.qdrant.get(collection_name=collection, id=memory_id)
                 if point:
                     payload = point["payload"]
+                    if payload.get("is_deleted") or (payload.get("metadata") or {}).get(
+                        "retracted"
+                    ):
+                        continue
                     memory = Memory(**payload)
 
                     if track_access and self.enable_lifecycle_management:
@@ -729,8 +1125,8 @@ class MemoryManagementService:
                         asyncio.create_task(self._update_memory_access(memory_copy))
 
                     # Cache in Redis without in-place mutations
-                    await self.redis.set_memory(memory_id, memory.model_dump(mode="json"))
-                    return memory
+                    await self._set_memory_cache(memory_id, memory.model_dump(mode="json"))
+                    return self._apply_access_stat(memory)
             except Exception as e:
                 logger.debug(f"Memory {memory_id} not found in {collection}: {e}")
 
@@ -804,6 +1200,8 @@ class MemoryManagementService:
 
         durable_operation_id: Optional[str] = None
         request_digest: Optional[str] = None
+        mutation_owner = self._mutation_owner("update")
+        fencing_token: Optional[int] = None
         if coordinator is not None:
             request_data = {
                 "op": "update",
@@ -815,27 +1213,28 @@ class MemoryManagementService:
                 "expires_at": expires_at.isoformat() if expires_at else None,
             }
             request_digest = request_hash(request_data)
+            coordinator.store.check_version(memory_id, expected_version)
+            existing = None
             if idempotency_key is not None:
                 existing = coordinator.store.get_operation_by_idempotency(
                     memory.user_id, idempotency_key
                 )
-                if existing is not None:
-                    if existing.request_hash != request_digest:
-                        raise IdempotencyConflictError(
-                            "Idempotency key was reused with a different request payload"
-                        )
-                    if existing.status == "completed" and isinstance(existing.result, dict):
-                        return Memory(**existing.result)
-                    if existing.memory_id != memory_id:
-                        raise IdempotencyConflictError(
-                            "Idempotency key belongs to a different memory"
-                        )
-                    durable_operation_id = existing.operation_id
-                    if existing.status == "failed":
-                        coordinator.store.retry_operation(existing.operation_id)
-            coordinator.store.check_version(memory_id, expected_version)
+            if existing is not None:
+                if existing.request_hash != request_digest:
+                    raise IdempotencyConflictError(
+                        "Idempotency key was reused with a different request payload"
+                    )
+                if existing.status == "completed" and isinstance(existing.result, dict):
+                    return Memory(**existing.result)
+                if existing.memory_id != memory_id:
+                    raise IdempotencyConflictError("Idempotency key belongs to a different memory")
+                claimed = self._claim_resumed_operation(coordinator, existing, mutation_owner)
+                durable_operation_id = claimed.operation_id
+                mutation_owner = claimed.lease_owner or mutation_owner
+                fencing_token = claimed.fencing_token
 
-        # Update fields
+        # Update fields (only the target memory object; durable reservation is atomic below)
+        text_changed = text is not None and text != memory.text
         if text is not None:
             memory.text = text
             memory.calculate_size_metrics()
@@ -854,39 +1253,61 @@ class MemoryManagementService:
         collection = memory.collection_name(
             self.qdrant.collection_facts, self.qdrant.collection_prefs
         )
-        if coordinator is not None:
+        if coordinator is not None and durable_operation_id is None:
             payload = {
                 "memory": memory.model_dump(mode="json"),
                 "collection": collection,
             }
-            if durable_operation_id is None:
-                record, _ = coordinator.begin(
-                    user_id=memory.user_id,
-                    memory_id=memory_id,
-                    operation="update",
-                    payload=payload,
-                    idempotency_key=idempotency_key,
-                    operation_id=operation_id,
-                    request_digest=request_digest,
-                )
-                durable_operation_id = record.operation_id
+            record, _ = coordinator.begin(
+                user_id=memory.user_id,
+                memory_id=memory_id,
+                operation="update",
+                payload=payload,
+                idempotency_key=idempotency_key,
+                operation_id=operation_id,
+                request_digest=request_digest,
+                expected_version=expected_version,
+                claim_owner=mutation_owner,
+                lease_seconds=self.mutation_lease_seconds,
+            )
+            durable_operation_id = record.operation_id
+            fencing_token = record.fencing_token
 
-        # Always re-upsert with re-embedding (simpler and ensures consistency)
-        vector = self.embedder.encode_single(memory.text)
+        # Re-embed only when text changed; payload-only updates avoid model calls.
+        vector = self.embedder.encode_single(memory.text) if text_changed else None
         try:
-            self.qdrant.upsert(
+            if vector is not None:
+                self.qdrant.upsert(
+                    collection_name=collection,
+                    id=memory.id,
+                    vector=vector,
+                    payload=memory.model_dump(mode="json"),
+                )
+                self._update_service_graph(memory, vector)
+            elif not self.qdrant.update(
                 collection_name=collection,
                 id=memory.id,
-                vector=vector,
                 payload=memory.model_dump(mode="json"),
-            )
+            ):
+                raise RuntimeError(f"Qdrant did not update memory {memory.id}")
 
             # Update cache
-            await self.redis.set_memory(memory.id, memory.model_dump(mode="json"))
+            await self._set_memory_cache(memory.id, memory.model_dump(mode="json"))
             await self._mark_bm25_dirty(memory.user_id)
         except Exception as exc:
             if coordinator is not None and durable_operation_id is not None:
-                coordinator.fail(durable_operation_id, str(exc), retryable=True)
+                try:
+                    coordinator.fail(
+                        durable_operation_id,
+                        str(exc),
+                        retryable=True,
+                        fencing_token=fencing_token,
+                        owner=mutation_owner,
+                    )
+                except StaleOperationError:
+                    await self._restore_latest_committed(
+                        memory_id, collection, memory.user_id, coordinator
+                    )
             raise
 
         if coordinator is not None and durable_operation_id is not None:
@@ -902,17 +1323,36 @@ class MemoryManagementService:
                 )
                 await self.redis.delete_memory(memory_id)
                 return None
-            coordinator.complete(
-                durable_operation_id,
-                result=memory.model_dump(mode="json"),
-                mark_version={
-                    "memory_id": memory.id,
-                    "user_id": memory.user_id,
-                    "deleted": False,
-                    "create": False,
-                },
-            )
+            try:
+                coordinator.complete(
+                    durable_operation_id,
+                    result=memory.model_dump(mode="json"),
+                    mark_version={
+                        "memory_id": memory.id,
+                        "user_id": memory.user_id,
+                        "collection": collection,
+                        "deleted": False,
+                        "create": False,
+                    },
+                    fencing_token=fencing_token,
+                    owner=mutation_owner,
+                )
+            except StaleOperationError:
+                await self._restore_latest_committed(
+                    memory_id, collection, memory.user_id, coordinator
+                )
+                raise
 
+        self._index_provenance_references(memory)
+        if text_changed:
+            lineage_result = self.invalidate_derived_memories(
+                memory.user_id, memory.id, delete_when_invalid=False
+            )
+            for child_id, child_payload in lineage_result.get("updated_payloads", {}).items():
+                try:
+                    await self._set_memory_cache(child_id, child_payload)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Derived memory cache refresh failed for %s: %s", child_id, exc)
         if self.truth_maintenance is not None:
             try:
                 belief = self.truth_maintenance.get_belief_by_memory(memory.id)
@@ -946,54 +1386,54 @@ class MemoryManagementService:
         idempotency_key: Optional[str] = None,
         operation_id: Optional[str] = None,
         reason: str = "deleted",
+        *,
+        deletion_mode: Optional[DeletionMode] = None,
+        purge_snapshots: bool = False,
     ) -> bool:
-        """
-        Delete a memory.
+        """Delete a memory through a durable staged workflow.
 
-        Args:
-            memory_id: Memory identifier
-            user_id: Optional user ID for authorization
-            expected_version: Optional optimistic-concurrency version
-            idempotency_key: Optional caller-supplied idempotency key
-            operation_id: Optional externally supplied operation ID
-            reason: Durable tombstone reason (deleted, expired, retention, ...)
-
-        Returns:
-            True if deleted, False otherwise
+        Every stage (visibility revocation/tombstone, vector delete, lexical
+        index delete, lifecycle artifact cleanup, mutation snapshot scrub,
+        cache invalidation, backup implication recording and verification) is
+        persisted and idempotent so interrupted deletions can be resumed.
         """
         coordinator = getattr(self, "mutation_coordinator", None)
+        mode = deletion_mode or DeletionMode.from_reason(reason)
         if coordinator is not None and coordinator.is_tombstoned(memory_id):
-            if coordinator is not None and idempotency_key and user_id:
-                existing = coordinator.store.get_operation_by_idempotency(user_id, idempotency_key)
-                if (
-                    existing is not None
-                    and existing.memory_id == memory_id
-                    and existing.status == "completed"
-                ):
-                    return True
+            if idempotency_key:
+                tombstone = coordinator.get_tombstone(memory_id)
+                owner_for_lookup = user_id or (tombstone.user_id if tombstone is not None else None)
+                if owner_for_lookup:
+                    if user_id and tombstone is not None and tombstone.user_id != user_id:
+                        return False
+                    existing = coordinator.store.get_operation_by_idempotency(
+                        owner_for_lookup, idempotency_key
+                    )
+                    if (
+                        existing is not None
+                        and existing.memory_id == memory_id
+                        and existing.status == "completed"
+                    ):
+                        return True
             return False
 
-        # Acquire lock using the lock manager (atomic operation)
         lock = await _memory_lock_manager.acquire(memory_id)
-
         try:
-            # Get memory to check ownership and determine collection
             memory = await self.get_memory(memory_id, track_access=False)
             if not memory:
                 return False
-
-            # Check authorization
             if user_id and memory.user_id != user_id:
                 logger.warning(
-                    f"Unauthorized delete attempt for memory {memory_id} by user {user_id}"
+                    "Unauthorized delete attempt for memory %s by user %s", memory_id, user_id
                 )
                 return False
 
-            # Delete from vector store
             collection = memory.collection_name(
                 self.qdrant.collection_facts, self.qdrant.collection_prefs
             )
             durable_operation_id: Optional[str] = None
+            mutation_owner = self._mutation_owner("delete")
+            fencing_token: Optional[int] = None
             if coordinator is not None:
                 request_data = {
                     "op": "delete",
@@ -1001,33 +1441,37 @@ class MemoryManagementService:
                     "user_id": memory.user_id,
                     "expected_version": expected_version,
                     "reason": reason,
+                    "mode": mode.value,
                 }
                 request_digest = request_hash(request_data)
+                coordinator.store.check_version(memory_id, expected_version)
+                existing = None
                 if idempotency_key is not None:
                     existing = coordinator.store.get_operation_by_idempotency(
                         memory.user_id, idempotency_key
                     )
-                    if existing is not None:
-                        if existing.request_hash != request_digest:
-                            raise IdempotencyConflictError(
-                                "Idempotency key was reused with a different request payload"
-                            )
-                        if existing.status == "completed":
-                            return True
-                        if existing.memory_id != memory_id:
-                            raise IdempotencyConflictError(
-                                "Idempotency key belongs to a different memory"
-                            )
-                        durable_operation_id = existing.operation_id
-                        if existing.status == "failed":
-                            coordinator.store.retry_operation(existing.operation_id)
-                coordinator.store.check_version(memory_id, expected_version)
-                payload = {
-                    "memory": memory.model_dump(mode="json"),
-                    "collection": collection,
-                    "reason": reason,
-                }
+                if existing is not None:
+                    if existing.request_hash != request_digest:
+                        raise IdempotencyConflictError(
+                            "Idempotency key was reused with a different request payload"
+                        )
+                    if existing.status == "completed":
+                        return True
+                    if existing.memory_id != memory_id:
+                        raise IdempotencyConflictError(
+                            "Idempotency key belongs to a different memory"
+                        )
+                    claimed = self._claim_resumed_operation(coordinator, existing, mutation_owner)
+                    durable_operation_id = claimed.operation_id
+                    mutation_owner = claimed.lease_owner or mutation_owner
+                    fencing_token = claimed.fencing_token
                 if durable_operation_id is None:
+                    payload = {
+                        "memory": memory.model_dump(mode="json"),
+                        "collection": collection,
+                        "reason": reason,
+                        "mode": mode.value,
+                    }
                     record, _ = coordinator.begin(
                         user_id=memory.user_id,
                         memory_id=memory_id,
@@ -1036,79 +1480,573 @@ class MemoryManagementService:
                         idempotency_key=idempotency_key,
                         operation_id=operation_id,
                         request_digest=request_digest,
+                        expected_version=expected_version,
+                        claim_owner=mutation_owner,
+                        lease_seconds=self.mutation_lease_seconds,
                         tombstone_reason=reason,
                         tombstone_metadata={
                             "expected_version": expected_version,
                             "reason": reason,
+                            "mode": mode.value,
+                            "content_scrubbed": False,
                         },
                     )
                     durable_operation_id = record.operation_id
+                    fencing_token = record.fencing_token
 
             try:
-                self.qdrant.delete(collection_name=collection, ids=[memory_id])
-                self.retriever.remove_from_corpus([memory_id], collection, user_id=memory.user_id)
-
-                # Delete from Redis cache
-                await self.redis.delete_memory(memory_id)
-
-                # Invalidate BM25 corpus for this user across all workers
-                await self._mark_bm25_dirty(memory.user_id)
+                workflow_state = await self._run_deletion_workflow(
+                    memory=memory,
+                    collection=collection,
+                    mode=mode,
+                    reason=reason,
+                    purge_snapshots=purge_snapshots,
+                    active_operation_id=durable_operation_id,
+                )
             except Exception as exc:
                 if coordinator is not None and durable_operation_id is not None:
-                    coordinator.fail(durable_operation_id, str(exc), retryable=True)
+                    try:
+                        coordinator.fail(
+                            durable_operation_id,
+                            str(exc),
+                            retryable=True,
+                            fencing_token=fencing_token,
+                            owner=mutation_owner,
+                        )
+                    except StaleOperationError:
+                        pass
                 raise
 
             if coordinator is not None and durable_operation_id is not None:
-                coordinator.complete(
-                    durable_operation_id,
-                    result={"deleted": True, "memory_id": memory_id, "reason": reason},
-                    mark_version={
-                        "memory_id": memory_id,
-                        "user_id": memory.user_id,
-                        "deleted": True,
-                        "create": False,
-                    },
-                )
+                try:
+                    coordinator.complete(
+                        durable_operation_id,
+                        result={
+                            "deleted": True,
+                            "memory_id": memory_id,
+                            "reason": reason,
+                            "mode": mode.value,
+                            "workflow_status": workflow_state.get("status"),
+                        },
+                        mark_version={
+                            "memory_id": memory_id,
+                            "user_id": memory.user_id,
+                            "collection": collection,
+                            "deleted": True,
+                            "create": False,
+                        },
+                        fencing_token=fencing_token,
+                        owner=mutation_owner,
+                    )
+                except StaleOperationError:
+                    await self._restore_latest_committed(
+                        memory_id, collection, memory.user_id, coordinator
+                    )
+                    return False
+            if mode is DeletionMode.HARD_FORGET:
+                try:
+                    self._get_deletion_workflows().scrub_metadata(memory_id)
+                except Exception:  # noqa: BLE001
+                    logger.debug("Deletion workflow metadata scrub skipped for %s", memory_id)
+            logger.info("Deleted memory %s (mode=%s)", memory_id, mode.value)
+            return True
+        finally:
+            await _memory_lock_manager.release(memory_id, lock)
 
+    async def forget_memory(
+        self,
+        memory_id: str,
+        user_id: Optional[str] = None,
+        raise_on_error: bool = False,
+        purge_snapshots: bool = True,
+    ) -> bool:
+        """Hard-forget a memory, purge snapshots and scrub durable snapshots."""
+        try:
+            deleted = await self.delete_memory(
+                memory_id,
+                user_id=user_id,
+                reason="hard_forgotten",
+                deletion_mode=DeletionMode.HARD_FORGET,
+                purge_snapshots=purge_snapshots,
+            )
+        except Exception:
+            if raise_on_error:
+                raise
+            return False
+        return bool(deleted)
+
+    def get_deletion_status(self, memory_id: str) -> Optional[dict[str, Any]]:
+        """Return persistent staged-deletion progress for *memory_id*."""
+        return self._get_deletion_workflows().status(memory_id)
+
+    async def resume_deletion(
+        self,
+        memory_id: str,
+        *,
+        user_id: Optional[str] = None,
+        purge_snapshots: bool = False,
+    ) -> Optional[dict[str, Any]]:
+        """Resume an interrupted staged deletion from the last completed stage."""
+        workflows = self._get_deletion_workflows()
+        state = workflows.status(memory_id)
+        if state is None:
+            return None
+        owner = user_id or state.get("user_id")
+        mode = DeletionMode(state.get("mode", DeletionMode.DELETION.value))
+        reason = str(state.get("reason") or mode.value)
+        memory_type = str(state.get("memory_type") or "fact")
+        placeholder = Memory(
+            id=memory_id,
+            text="",
+            user_id=owner or "unknown",
+            session_id=state.get("session_id"),
+            type=MemoryType(memory_type),
+            metadata={},
+        )
+        collection = str(
+            state.get("collection")
+            or placeholder.collection_name(
+                self.qdrant.collection_facts, self.qdrant.collection_prefs
+            )
+        )
+        return await self._run_deletion_workflow(
+            memory=placeholder,
+            collection=collection,
+            mode=mode,
+            reason=reason,
+            purge_snapshots=purge_snapshots,
+            verify_text=False,
+        )
+
+    async def _run_deletion_workflow(
+        self,
+        *,
+        memory: Memory,
+        collection: str,
+        mode: DeletionMode,
+        reason: str,
+        purge_snapshots: bool = False,
+        verify_text: bool = True,
+        active_operation_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        coordinator = getattr(self, "mutation_coordinator", None)
+        workflows = self._get_deletion_workflows()
+        owner = memory.user_id
+        memory_id = memory.id
+
+        async def stage_visibility() -> dict[str, Any]:
+            tombstoned = bool(coordinator is not None and coordinator.is_tombstoned(memory_id))
+            return {"tombstoned": tombstoned}
+
+        async def stage_vector() -> dict[str, Any]:
+            self.qdrant.delete(collection_name=collection, ids=[memory_id])
+            return {"vector_deleted": True}
+
+        async def stage_lexical() -> dict[str, Any]:
+            self.retriever.remove_from_corpus([memory_id], collection, user_id=owner)
+            await self._mark_bm25_dirty(owner)
+            return {"lexical_removed": True}
+
+        async def stage_lifecycle() -> dict[str, Any]:
             if self.truth_maintenance is not None:
                 try:
                     self.truth_maintenance.forget_memory(memory_id, reason=f"memory_{reason}")
-                except Exception as tms_err:  # noqa: BLE001
-                    logger.warning("TMS cleanup failed for memory %s: %s", memory_id, tms_err)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("TMS cleanup failed for memory %s: %s", memory_id, exc)
             try:
                 self.feedback_manager.remove_memory(memory_id)
-            except Exception as feedback_err:  # noqa: BLE001
-                logger.warning("Feedback cleanup failed for memory %s: %s", memory_id, feedback_err)
-
-            try:
-                self.scrub_provenance_references(memory.user_id, memory_id)
-            except Exception as provenance_err:  # noqa: BLE001
-                logger.warning(
-                    "Provenance cleanup failed for memory %s: %s", memory_id, provenance_err
-                )
-
-            for callback in list(self._artifact_cleanup_callbacks):
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Feedback cleanup failed for memory %s: %s", memory_id, exc)
+            self._delete_access_stat(memory_id)
+            lifecycle_store = getattr(self, "lifecycle_store", None)
+            if lifecycle_store is not None:
                 try:
-                    callback(memory_id, memory, memory.user_id)
-                except Exception as cleanup_err:  # noqa: BLE001
+                    lifecycle_store.purge_memory_state(memory_id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Lifecycle state purge failed for %s: %s", memory_id, exc)
+            if self.graph is not None:
+                try:
+                    self.graph.remove_memory(memory_id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Graph cleanup failed for %s: %s", memory_id, exc)
+            try:
+                lineage_result = self.invalidate_derived_memories(
+                    owner,
+                    memory_id,
+                    delete_when_invalid=(mode is DeletionMode.HARD_FORGET),
+                )
+                for child_id, child_payload in lineage_result.get("updated_payloads", {}).items():
+                    try:
+                        await self._set_memory_cache(child_id, child_payload)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug(
+                            "Derived memory cache refresh failed for %s: %s", child_id, exc
+                        )
+                self.scrub_provenance_references(owner, memory_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Provenance scrub failed for %s: %s", memory_id, exc)
+            try:
+                export_result = scrub_registered_exports(lifecycle_store, self, owner, memory_id)
+            except Exception as exc:  # noqa: BLE001
+                export_result = {"exports_scanned": 0, "records_removed": 0, "export_errors": 1}
+                logger.warning("Export scrub failed for %s: %s", memory_id, exc)
+            jobs_scrubbed = 0
+            jobs_path = getattr(self, "_jobs_db_path", None)
+            if jobs_path:
+                try:
+                    from hippocampai.jobs.queue import scrub_jobs_database
+
+                    jobs_scrubbed = scrub_jobs_database(
+                        jobs_path, memory_id, needle=memory.text or None
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Job payload scrub failed for %s: %s", memory_id, exc)
+            callback_failures = 0
+            for callback in list(getattr(self, "_artifact_cleanup_callbacks", [])):
+                try:
+                    callback(memory_id, memory, owner)
+                except Exception as exc:  # noqa: BLE001
+                    callback_failures += 1
                     logger.warning(
                         "Registered artifact cleanup failed for memory %s: %s",
                         memory_id,
-                        cleanup_err,
+                        exc,
                     )
+            return {
+                "artifacts_cleaned": True,
+                "exports_scanned": int(export_result.get("exports_scanned", 0)),
+                "export_records_removed": int(export_result.get("records_removed", 0)),
+                "jobs_scrubbed": int(jobs_scrubbed),
+                "callback_failures": int(callback_failures),
+            }
 
-            logger.info(f"Deleted memory {memory_id}")
+        async def stage_mutations() -> dict[str, Any]:
+            if coordinator is None:
+                return {"scrubbed": True}
+            counts = coordinator.store.scrub_memory(
+                memory_id, owner, exclude_operation_id=active_operation_id
+            )
+            return {key: int(value) for key, value in counts.items()}
+
+        async def stage_cache() -> dict[str, Any]:
+            try:
+                await self._delete_memory_cache(memory_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Cache cleanup failed for memory %s: %s", memory_id, exc)
+            try:
+                await self._invalidate_user_query_cache(owner)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Query cache cleanup failed for %s: %s", owner, exc)
+            return {"cache_invalidated": True}
+
+        async def stage_backups() -> dict[str, Any]:
+            result: dict[str, Any] = {
+                "immutable_backup_limitation": True,
+                "external_export_limitation": True,
+            }
+            if purge_snapshots and mode is DeletionMode.HARD_FORGET:
+                try:
+                    snapshot_result = self.purge_snapshots()
+                    result["snapshots_purged"] = len(snapshot_result.get("deleted", []))
+                    result["snapshot_errors"] = len(snapshot_result.get("errors", []))
+                except Exception as exc:  # noqa: BLE001
+                    raise RuntimeError(f"Snapshot purge failed: {type(exc).__name__}") from exc
+            return result
+
+        async def stage_verify() -> dict[str, Any]:
+            if coordinator is not None and not coordinator.is_tombstoned(memory_id):
+                raise RuntimeError("Deletion tombstone is missing")
+            getter = getattr(self.qdrant, "get", None)
+            if callable(getter):
+                if getter(collection, memory_id) is not None:
+                    raise RuntimeError("Vector record still visible after deletion")
+            if mode is DeletionMode.HARD_FORGET and verify_text and memory.text:
+                if coordinator is not None:
+                    refs = coordinator.store.find_content_references(
+                        memory.text, memory_id=memory_id
+                    )
+                    if any(refs.values()):
+                        raise RuntimeError(
+                            "Durable mutation snapshots still contain forgotten text"
+                        )
+                lifecycle_store = getattr(self, "lifecycle_store", None)
+                if lifecycle_store is not None and hasattr(
+                    lifecycle_store, "find_content_references"
+                ):
+                    if lifecycle_store.find_content_references(memory.text, user_id=owner) > 0:
+                        raise RuntimeError("Lifecycle state still contains forgotten text")
+            return {"verified": True}
+
+        handlers = {
+            "visibility_revoked": stage_visibility,
+            "vector_deleted": stage_vector,
+            "lexical_index_deleted": stage_lexical,
+            "lifecycle_artifacts_cleaned": stage_lifecycle,
+            "mutation_snapshots_scrubbed": stage_mutations,
+            "cache_invalidated": stage_cache,
+            "backup_implications_recorded": stage_backups,
+            "verified": stage_verify,
+        }
+        backup_implications = {
+            "immutable_backup_limitation": True,
+            "external_export_limitation": True,
+            "snapshots_purge_requested": bool(purge_snapshots and mode is DeletionMode.HARD_FORGET),
+            "note": "Immutable backups and external exports are outside live-engine erasure",
+        }
+        return await workflows.run_async(
+            memory_id,
+            user_id=owner,
+            mode=mode,
+            handlers=handlers,
+            metadata={
+                "collection": collection,
+                "session_id": memory.session_id,
+                "reason": reason,
+                "memory_type": memory.type.value
+                if hasattr(memory.type, "value")
+                else str(memory.type),
+            },
+            backup_implications=backup_implications,
+        )
+
+    async def soft_delete_memory(self, memory_id: str, user_id: str) -> bool:
+        """Logically hide a memory while keeping its record restorable."""
+        lock = await _memory_lock_manager.acquire(memory_id)
+        try:
+            memory = await self.get_memory(memory_id, track_access=False)
+            if not memory or memory.user_id != user_id:
+                return False
+            coordinator = getattr(self, "mutation_coordinator", None)
+            if coordinator is not None and coordinator.is_tombstoned(memory_id):
+                return False
+            collection = memory.collection_name(
+                self.qdrant.collection_facts, self.qdrant.collection_prefs
+            )
+            if not self.qdrant.update(
+                collection_name=collection,
+                id=memory_id,
+                payload={"is_deleted": True},
+            ):
+                return False
+            await self.redis.delete_memory(memory_id)
+            self.retriever.remove_from_corpus([memory_id], collection, user_id=user_id)
+            await self._mark_bm25_dirty(user_id)
+            await self._invalidate_user_query_cache(user_id)
+            lifecycle_store = getattr(self, "lifecycle_store", None)
+            record = {
+                "memory_id": memory_id,
+                "user_id": user_id,
+                "mode": DeletionMode.LOGICAL.value,
+                "reason": "logical_delete",
+                "collection": collection,
+                "deleted_at": datetime.now(timezone.utc).isoformat(),
+            }
+            if lifecycle_store is not None:
+                lifecycle_store.put("deletion_visibility", memory_id, record, user_id=user_id)
+            else:
+                visibility = getattr(self, "_logical_deletions_fallback", None)
+                if visibility is None:
+                    visibility = {}
+                    self._logical_deletions_fallback = visibility
+                visibility[memory_id] = record
             return True
         finally:
-            # Release lock using the lock manager (handles cleanup automatically)
             await _memory_lock_manager.release(memory_id, lock)
 
+    async def restore_soft_deleted_memory(self, memory_id: str, user_id: str) -> bool:
+        """Restore a logically deleted memory; hard-forgotten records stay blocked."""
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None and coordinator.is_tombstoned(memory_id):
+            return False
+        lock = await _memory_lock_manager.acquire(memory_id)
+        try:
+            lifecycle_store = getattr(self, "lifecycle_store", None)
+            record = None
+            if lifecycle_store is not None:
+                record = lifecycle_store.get("deletion_visibility", memory_id)
+            if record is None:
+                fallback = getattr(self, "_logical_deletions_fallback", {})
+                record = fallback.get(memory_id)
+            if not record or record.get("user_id") != user_id:
+                return False
+            if record.get("mode") != DeletionMode.LOGICAL.value:
+                return False
+            collection = record.get("collection")
+            point = self.qdrant.get(collection, memory_id) if collection else None
+            if point is None:
+                for candidate in (
+                    self.qdrant.collection_facts,
+                    self.qdrant.collection_prefs,
+                ):
+                    point = self.qdrant.get(candidate, memory_id)
+                    if point is not None:
+                        collection = candidate
+                        break
+            if point is None:
+                return False
+            payload = point.get("payload") or {}
+            if payload.get("user_id") != user_id:
+                return False
+            if not self.qdrant.update(
+                collection_name=collection, id=memory_id, payload={"is_deleted": False}
+            ):
+                return False
+            memory = Memory(**payload)
+            memory.id = memory_id
+            restored_payload = memory.model_dump(mode="json")
+            restored_payload["is_deleted"] = False
+            await self._set_memory_cache(memory_id, restored_payload)
+            self.retriever.add_to_corpus(memory_id, memory.text, collection, user_id=user_id)
+            await self._mark_bm25_dirty(user_id)
+            await self._invalidate_user_query_cache(user_id)
+            if lifecycle_store is not None:
+                lifecycle_store.delete("deletion_visibility", memory_id)
+            else:
+                getattr(self, "_logical_deletions_fallback", {}).pop(memory_id, None)
+            return True
+        finally:
+            await _memory_lock_manager.release(memory_id, lock)
+
+    async def retract_memory(
+        self, memory_id: str, user_id: str, reason: str = "retraction"
+    ) -> bool:
+        """Retract a belief/memory (hidden, tombstone-free, distinct from quarantine)."""
+        lock = await _memory_lock_manager.acquire(memory_id)
+        try:
+            memory = await self.get_memory(memory_id, track_access=False)
+            if not memory or memory.user_id != user_id:
+                return False
+            collection = memory.collection_name(
+                self.qdrant.collection_facts, self.qdrant.collection_prefs
+            )
+            point = self.qdrant.get(collection, memory_id)
+            if point is None:
+                return False
+            metadata = dict((point.get("payload") or {}).get("metadata") or {})
+            metadata["retracted"] = True
+            metadata["retraction_reason"] = reason
+            if not self.qdrant.update(
+                collection_name=collection,
+                id=memory_id,
+                payload={"metadata": metadata},
+            ):
+                return False
+            await self.redis.delete_memory(memory_id)
+            self.retriever.remove_from_corpus([memory_id], collection, user_id=user_id)
+            await self._mark_bm25_dirty(user_id)
+            await self._invalidate_user_query_cache(user_id)
+            truth_maintenance = getattr(self, "truth_maintenance", None)
+            if truth_maintenance is not None:
+                try:
+                    truth_maintenance.update_memory_belief(
+                        memory_id,
+                        text=memory.text,
+                        confidence=memory.confidence,
+                        user_id=user_id,
+                        reason=f"memory_{reason}",
+                    )
+                    belief = truth_maintenance.get_belief_by_memory(memory_id)
+                    if belief is not None:
+                        truth_maintenance.revise_belief(
+                            belief.belief_id, "retracted", reason=reason
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("TMS retraction failed for %s: %s", memory_id, exc)
+            lifecycle_store = getattr(self, "lifecycle_store", None)
+            record = {
+                "memory_id": memory_id,
+                "user_id": user_id,
+                "mode": DeletionMode.RETRACTION.value,
+                "reason": reason,
+                "collection": collection,
+                "retracted_at": datetime.now(timezone.utc).isoformat(),
+            }
+            if lifecycle_store is not None:
+                lifecycle_store.put("deletion_visibility", memory_id, record, user_id=user_id)
+            return True
+        finally:
+            await _memory_lock_manager.release(memory_id, lock)
+
+    async def _invalidate_user_query_cache(self, user_id: str) -> int:
+        """Delete tracked query-cache entries for a tenant (hard-forget cache cleanup)."""
+        store = self.redis.store
+        keys_key = f"hippocampai:query_cache_keys:{user_id}"
+        try:
+            keys = await store.smembers(keys_key)
+        except Exception:  # noqa: BLE001
+            keys = set()
+        removed = 0
+        for key in list(keys or []):
+            try:
+                if await store.delete(str(key)):
+                    removed += 1
+            except Exception:  # noqa: BLE001
+                continue
+        try:
+            await store.delete(keys_key)
+        except Exception:  # noqa: BLE001
+            pass
+        return removed
+
+    def invalidate_derived_memories(
+        self,
+        owner: Optional[str],
+        memory_id: str,
+        *,
+        delete_when_invalid: bool = False,
+    ) -> dict[str, Any]:
+        """Mark/delete derived memories whose evidence source changed or vanished."""
+        if not owner or not memory_id:
+            return {}
+        from hippocampai.pipeline.lineage import invalidate_derived_memories
+
+        try:
+            index = self._get_provenance_index()
+        except Exception:  # noqa: BLE001
+            return {}
+        return invalidate_derived_memories(
+            index,
+            owner,
+            memory_id,
+            collections=[self.qdrant.collection_facts, self.qdrant.collection_prefs],
+            get_point=lambda collection, point_id: self.qdrant.get(collection, point_id),
+            update_point=lambda collection, point_id, payload: bool(
+                self.qdrant.update(collection_name=collection, id=point_id, payload=payload)
+            ),
+            delete_point=lambda collection, point_id: self.qdrant.delete(
+                collection_name=collection, ids=[point_id]
+            ),
+            delete_when_invalid=delete_when_invalid,
+        )
+
     def scrub_provenance_references(self, owner: Optional[str], memory_id: str) -> int:
-        """Remove forgotten memory IDs from remaining memories' lineage metadata."""
+        """Remove forgotten ID references using indexed reverse references."""
         if not owner:
             return 0
         from hippocampai.pipeline.provenance_tracker import ProvenanceTracker
 
+        indexed = hasattr(self, "_provenance_index") or hasattr(self, "lifecycle_store")
+        if indexed:
+            index = self._get_provenance_index()
+            removed = index.remove_memory(memory_id, owner)
+            updated = 0
+            for child_id in removed.get("children_to_scrub", []):
+                for collection in [self.qdrant.collection_facts, self.qdrant.collection_prefs]:
+                    point = self.qdrant.get(collection, child_id)
+                    if not point:
+                        continue
+                    payload = dict(point.get("payload") or {})
+                    metadata = dict(payload.get("metadata") or {})
+                    if ProvenanceTracker.scrub_forgotten_references(metadata, [memory_id]):
+                        payload["metadata"] = metadata
+                        if self.qdrant.update(
+                            collection_name=collection, id=child_id, payload=payload
+                        ):
+                            updated += 1
+                    break
+            return updated
+
+        # Legacy fallback for callers constructed without lifecycle state.
         updated = 0
         for collection in [self.qdrant.collection_facts, self.qdrant.collection_prefs]:
             points = self.qdrant.scroll_all(
@@ -1130,6 +2068,23 @@ class MemoryManagementService:
                     ):
                         updated += 1
         return updated
+
+    def rebuild_provenance_index(self, user_id: str) -> int:
+        """Explicit one-time rebuild of reverse lineage references for legacy records."""
+
+        index = self._get_provenance_index()
+        rebuilt = 0
+        for collection in [self.qdrant.collection_facts, self.qdrant.collection_prefs]:
+            for point in self.qdrant.scroll_all(
+                collection_name=collection, filters={"user_id": user_id}, page_size=1000
+            ):
+                payload = point.get("payload") or {}
+                metadata = payload.get("metadata") or {}
+                memory_id = str(point.get("id"))
+                if memory_id and index.referenced_ids(memory_id, metadata):
+                    index.record_memory(memory_id, user_id, metadata)
+                    rebuilt += 1
+        return rebuilt
 
     def purge_snapshots(self, collection: Optional[str] = None) -> dict[str, Any]:
         """Delete Qdrant snapshots for forgetting/retention cleanup (admin use)."""
@@ -1193,76 +2148,65 @@ class MemoryManagementService:
         Returns:
             List of memories
         """
-        memories = []
-        coordinator = getattr(self, "mutation_coordinator", None)
-        tombstoned_ids = (
-            coordinator.store.get_tombstone_ids(user_id) if coordinator is not None else set()
-        )
-        inactive_ids = (
-            self.truth_maintenance.get_inactive_memory_ids(user_id)
-            if self.truth_maintenance is not None
-            else set()
-        )
-        hidden_ids = tombstoned_ids | inactive_ids
-
-        # Build filter
+        offset = max(0, int(offset))
+        if limit <= 0:
+            return []
         query_filter = dict(filters or {})
         include_quarantined = bool(query_filter.pop("include_quarantined", False))
         query_filter["user_id"] = user_id
         if memory_type:
             query_filter["type"] = memory_type
-
-        offset = max(0, int(offset))
-        fetch_limit = (limit + offset) * 2 + len(hidden_ids)
-        # Query both collections
-        for collection in [self.qdrant.collection_facts, self.qdrant.collection_prefs]:
-            try:
-                results = self.qdrant.scroll(
-                    collection_name=collection,
-                    filters=query_filter,
-                    limit=fetch_limit,  # Get more for filtering/pagination
-                )
+        wanted = limit + offset
+        fetch_limit = max(wanted * 2, 32)
+        memories: list[Memory] = []
+        while True:
+            candidates: list[Memory] = []
+            for collection in [self.qdrant.collection_facts, self.qdrant.collection_prefs]:
+                try:
+                    results = self.qdrant.scroll(
+                        collection_name=collection,
+                        filters=query_filter,
+                        limit=fetch_limit,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Error querying %s: %s", collection, exc)
+                    continue
                 for result in results:
                     payload = result["payload"]
                     memory = Memory(**payload)
                     if memory.user_id != user_id:
                         continue
-                    if memory.id in hidden_ids:
+                    if memory.metadata.get("retracted"):
                         continue
                     if not include_quarantined and memory.is_quarantined:
                         continue
-
-                    # Apply advanced filters
+                    if (
+                        memory.metadata.get("lineage_invalid")
+                        or memory.metadata.get("lineage_status") == "invalid"
+                    ):
+                        continue
                     if tags and not any(tag in memory.tags for tag in tags):
                         continue
-
                     if importance_min is not None and memory.importance < importance_min:
                         continue
-
                     if importance_max is not None and memory.importance > importance_max:
                         continue
-
                     if created_after and memory.created_at < created_after:
                         continue
-
                     if created_before and memory.created_at > created_before:
                         continue
-
                     if updated_after and memory.updated_at < updated_after:
                         continue
-
                     if updated_before and memory.updated_at > updated_before:
                         continue
-
                     if search_text and search_text.lower() not in memory.text.lower():
                         continue
-
-                    memories.append(memory)
-
-            except Exception as e:
-                logger.debug(f"Error querying {collection}: {e}")
-
-        # Sort by created_at descending
+                    candidates.append(memory)
+            excluded = self._visibility_excluded_ids(user_id, [memory.id for memory in candidates])
+            memories = [memory for memory in candidates if memory.id not in excluded]
+            if len(memories) >= wanted or fetch_limit >= max(10000, wanted * 8):
+                break
+            fetch_limit *= 2
         memories.sort(key=lambda m: m.created_at, reverse=True)
         return memories[offset : offset + limit]
 
@@ -1270,59 +2214,229 @@ class MemoryManagementService:
         self,
         memories: list[dict[str, Any]],
         check_duplicates: bool = True,
+        *,
+        idempotency_keys: Optional[list[Optional[str]]] = None,
+        operation_ids: Optional[list[Optional[str]]] = None,
+        batch_id: Optional[str] = None,
+        continue_on_error: bool = False,
     ) -> list[Memory]:
-        """
-        Batch create multiple memories with parallel embeddings and bulk upsert (5-10x faster).
+        """Store non-duplicate memories using one precomputed embedding batch.
 
-        Args:
-            memories: List of memory data dictionaries
-            check_duplicates: Whether to check for duplicates
-
-        Returns:
-            List of created memories
+        When durable mutation coordination is configured, every item reserves
+        its generation and is recorded in a durable batch progress row. Per-item
+        idempotency keys (``idempotency_keys`` or item ``idempotency_key``) make
+        retries safe. Item failures are explicit: by default any failure raises
+        ``BatchPartialFailureError`` after recording successes/failures; pass
+        ``continue_on_error=True`` to receive the successful subset. Detailed
+        per-item outcomes are available via ``get_batch_status(batch_id)``.
         """
+        result = await self._batch_create_detailed(
+            memories,
+            check_duplicates=check_duplicates,
+            idempotency_keys=idempotency_keys,
+            operation_ids=operation_ids,
+            batch_id=batch_id,
+            continue_on_error=continue_on_error,
+        )
+        if isinstance(result.get("_exception"), BatchPartialFailureError):
+            raise result["_exception"]
+        return cast(list[Memory], result["memories"])
+
+    async def batch_create_memories_detailed(
+        self,
+        memories: list[dict[str, Any]],
+        check_duplicates: bool = True,
+        *,
+        idempotency_keys: Optional[list[Optional[str]]] = None,
+        operation_ids: Optional[list[Optional[str]]] = None,
+        batch_id: Optional[str] = None,
+        continue_on_error: bool = True,
+    ) -> dict[str, Any]:
+        """Batch create with explicit per-item success/skip/failure details."""
+        return await self._batch_create_detailed(
+            memories,
+            check_duplicates=check_duplicates,
+            idempotency_keys=idempotency_keys,
+            operation_ids=operation_ids,
+            batch_id=batch_id,
+            continue_on_error=continue_on_error,
+        )
+
+    def get_batch_status(self, batch_id: str) -> Optional[dict[str, Any]]:
+        """Return durable batch progress (or the in-process fallback when no store)."""
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None:
+            return coordinator.store.get_batch(batch_id)
+        progress = getattr(self, "_batch_progress_fallback", {}).get(batch_id)
+        return dict(progress) if progress is not None else None
+
+    async def _batch_create_detailed(
+        self,
+        memories: list[dict[str, Any]],
+        *,
+        check_duplicates: bool,
+        idempotency_keys: Optional[list[Optional[str]]] = None,
+        operation_ids: Optional[list[Optional[str]]] = None,
+        batch_id: Optional[str] = None,
+        continue_on_error: bool = False,
+    ) -> dict[str, Any]:
         if not memories:
-            return []
+            return {
+                "batch_id": batch_id,
+                "status": "completed",
+                "memories": [],
+                "created": 0,
+                "skipped": 0,
+                "failed": 0,
+                "errors": [],
+            }
+        count = len(memories)
+        if idempotency_keys is not None and len(idempotency_keys) != count:
+            raise ValueError("idempotency_keys must match the number of memories")
+        if operation_ids is not None and len(operation_ids) != count:
+            raise ValueError("operation_ids must match the number of memories")
 
-        # Phase 1: Create Memory objects
-        memory_objects = []
-        for mem_data in memories:
-            # Build kwargs, only including optional fields if provided
-            mem_kwargs = {
+        batch_id = batch_id or f"batch-{uuid.uuid4().hex}"
+        coordinator = getattr(self, "mutation_coordinator", None)
+        memory_objects: list[Memory] = []
+        keys: list[Optional[str]] = []
+        op_ids: list[Optional[str]] = []
+        request_digests: list[str] = []
+        for idx, mem_data in enumerate(memories):
+            mem_kwargs: dict[str, Any] = {
                 "text": mem_data["text"],
                 "user_id": mem_data["user_id"],
                 "type": MemoryType(mem_data.get("type", "fact")),
                 "tags": mem_data.get("tags", []),
                 "metadata": mem_data.get("metadata", {}),
             }
-
-            # Only include optional fields if they are provided
             if "session_id" in mem_data:
                 mem_kwargs["session_id"] = mem_data["session_id"]
             if "importance" in mem_data:
                 mem_kwargs["importance"] = mem_data["importance"]
-
             memory = Memory(**mem_kwargs)
-
-            # Handle TTL
             if mem_data.get("ttl_days"):
                 memory.expires_at = datetime.now(timezone.utc) + timedelta(
                     days=mem_data["ttl_days"]
                 )
-
+            memory.calculate_size_metrics()
             memory_objects.append(memory)
+            key = (
+                idempotency_keys[idx]
+                if idempotency_keys is not None
+                else mem_data.get("idempotency_key")
+            )
+            op_id = (
+                operation_ids[idx] if operation_ids is not None else mem_data.get("operation_id")
+            )
+            keys.append(str(key) if key is not None else None)
+            op_ids.append(str(op_id) if op_id is not None else None)
+            canonical_item = {
+                "text": mem_data.get("text"),
+                "user_id": mem_data.get("user_id"),
+                "session_id": mem_data.get("session_id"),
+                "type": mem_data.get("type", "fact"),
+                "importance": mem_data.get("importance"),
+                "tags": mem_data.get("tags"),
+                "metadata": mem_data.get("metadata"),
+                "ttl_days": mem_data.get("ttl_days"),
+            }
+            request_digests.append(request_hash({"op": "batch_create", "item": canonical_item}))
 
-        # Phase 2: Parallel embedding generation (5-10x faster than sequential)
-        texts = [m.text for m in memory_objects]
-        vectors = self.embedder.encode(texts)  # Batch encoding in parallel
+        users = {memory.user_id for memory in memory_objects}
+        batch_user = next(iter(users)) if len(users) == 1 else "mixed"
+        if coordinator is not None:
+            coordinator.store.create_batch(batch_id, batch_user, count)
+        else:
+            fallback = getattr(self, "_batch_progress_fallback", None)
+            if fallback is None:
+                fallback = {}
+                self._batch_progress_fallback = fallback
+            fallback[batch_id] = {
+                "batch_id": batch_id,
+                "user_id": batch_user,
+                "status": "in_progress",
+                "total": count,
+                "completed": 0,
+                "failed": 0,
+                "skipped": 0,
+                "results": [],
+                "errors": [],
+            }
+
+        # Embed once for the whole batch; duplicate checks and writes reuse these vectors.
+        vectors = self.embedder.encode([memory.text for memory in memory_objects])
 
         async with AsyncExitStack() as stack:
-            # A fixed order, so that overlapping batches cannot wait for each other
             locks = [
                 await stack.enter_async_context(self.qdrant.write_lock(user_id))
-                for user_id in sorted({m.user_id for m in memory_objects})
+                for user_id in sorted(users)
             ]
-            return await self._store_batch(memory_objects, vectors, check_duplicates, locks)
+            outcome = await self._store_batch(
+                memory_objects,
+                vectors,
+                check_duplicates,
+                locks,
+                idempotency_keys=keys,
+                operation_ids=op_ids,
+                request_digests=request_digests,
+                batch_id=batch_id,
+                continue_on_error=continue_on_error,
+            )
+
+        errors = cast(list[dict[str, Any]], outcome.get("errors", []))
+        created_memories = cast(list[Memory], outcome["memories"])
+        result: dict[str, Any] = {
+            "batch_id": batch_id,
+            "status": outcome.get("status", "completed"),
+            "memories": created_memories,
+            "created": outcome.get("created", len(created_memories)),
+            "skipped": outcome.get("skipped", 0),
+            "failed": outcome.get("failed", len(errors)),
+            "errors": errors,
+        }
+        if outcome.get("exception") is not None:
+            result["_exception"] = outcome["exception"]
+        return result
+
+    def _record_batch_progress(
+        self,
+        coordinator: Optional[MemoryMutationCoordinator],
+        batch_id: str,
+        *,
+        completed_delta: int = 0,
+        failed_delta: int = 0,
+        skipped_delta: int = 0,
+        add_result: Optional[dict[str, Any]] = None,
+        add_error: Optional[dict[str, Any]] = None,
+        status: Optional[str] = None,
+    ) -> None:
+        if coordinator is not None:
+            try:
+                coordinator.store.update_batch(
+                    batch_id,
+                    completed_delta=completed_delta,
+                    failed_delta=failed_delta,
+                    skipped_delta=skipped_delta,
+                    add_result=add_result,
+                    add_error=add_error,
+                    status=status,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not update batch progress %s: %s", batch_id, exc)
+            return
+        fallback = getattr(self, "_batch_progress_fallback", {}).get(batch_id)
+        if fallback is None:
+            return
+        fallback["completed"] += completed_delta
+        fallback["failed"] += failed_delta
+        fallback["skipped"] += skipped_delta
+        if add_result:
+            fallback["results"].append(add_result)
+        if add_error:
+            fallback["errors"].append(add_error)
+        if status:
+            fallback["status"] = status
 
     async def _store_batch(
         self,
@@ -1330,81 +2444,607 @@ class MemoryManagementService:
         vectors: np.ndarray,
         check_duplicates: bool,
         locks: list[WriteLock],
-    ) -> list[Memory]:
-        """Store the memories that are not duplicates. ``locks`` must be held."""
-        # Phase 3: Optionally check for duplicates
-        if check_duplicates:
-            # Note: Bulk duplicate checking can be optimized in future
-            filtered_memories: list[Memory] = []
-            filtered_vectors: list[np.ndarray] = []
-            for memory, vector in zip(memory_objects, vectors):
-                action, _ = self.deduplicator.check_duplicate(memory, memory.user_id)
-                if action == "store":
-                    filtered_memories.append(memory)
-                    filtered_vectors.append(vector)
-                else:
-                    logger.debug(f"Skipping duplicate memory for user {memory.user_id}")
-            memory_objects = filtered_memories
-            vectors = np.array(filtered_vectors)
-
-        if not memory_objects:
-            logger.info("All memories were duplicates, skipping batch create")
-            return []
-
-        # Phase 4: Bulk upsert to Qdrant (3-5x faster than individual upserts)
-        # Group by collection
-        facts_memories = []
-        facts_vectors = []
-        facts_ids = []
-        prefs_memories = []
-        prefs_vectors = []
-        prefs_ids = []
-
-        for memory, vector in zip(memory_objects, vectors):
-            collection = memory.collection_name(
-                self.qdrant.collection_facts, self.qdrant.collection_prefs
-            )
-            if collection == self.qdrant.collection_facts:
-                facts_memories.append(memory)
-                facts_vectors.append(vector)
-                facts_ids.append(memory.id)
-            else:
-                prefs_memories.append(memory)
-                prefs_vectors.append(vector)
-                prefs_ids.append(memory.id)
-
+        *,
+        idempotency_keys: Optional[list[Optional[str]]] = None,
+        operation_ids: Optional[list[Optional[str]]] = None,
+        request_digests: Optional[list[str]] = None,
+        batch_id: Optional[str] = None,
+        continue_on_error: bool = False,
+    ) -> dict[str, Any]:
+        """Coordinated, idempotent batch store with explicit partial failures."""
+        keys = list(idempotency_keys or [None] * len(memory_objects))
+        op_ids = list(operation_ids or [None] * len(memory_objects))
+        digests = list(request_digests or [])
+        coordinator = getattr(self, "mutation_coordinator", None)
+        lease_seconds = float(getattr(self, "mutation_lease_seconds", 60.0))
+        owner_prefix = self._mutation_owner("batch")
+        batch_id = batch_id or f"batch-{uuid.uuid4().hex}"
+        vector_list = [np.asarray(v) for v in vectors]
+        batch_duplicates: Optional[dict[str, tuple[str, list[str]]]] = None
+        if check_duplicates and hasattr(self.deduplicator, "check_duplicates_batch"):
+            try:
+                batch_duplicates = self.deduplicator.check_duplicates_batch(
+                    memory_objects, vector_list
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Batch duplicate detection fell back to per-item: %s", exc)
+                batch_duplicates = None
         for lock in locks:
             lock.ensure_held()
 
-        # Bulk upsert facts
-        if facts_memories:
-            self.qdrant.bulk_upsert(
-                collection_name=self.qdrant.collection_facts,
-                ids=facts_ids,
-                vectors=facts_vectors,
-                payloads=[m.model_dump(mode="json") for m in facts_memories],
+        created: list[Memory] = []
+        already_completed: list[Memory] = []
+        pending_writes: list[dict[str, Any]] = []
+        skipped_count = 0
+        failed_count = 0
+        errors: list[dict[str, Any]] = []
+        seen_identity: dict[str, Memory] = {}
+        # Process in deterministic order; every item records durable progress.
+        for index, (memory, vector, key, op_id) in enumerate(
+            zip(memory_objects, vector_list, keys, op_ids)
+        ):
+            request_digest = (
+                digests[index]
+                if index < len(digests)
+                else request_hash(
+                    {
+                        "op": "batch_create",
+                        "item": memory.model_dump(
+                            mode="json", exclude={"id", "created_at", "updated_at"}
+                        ),
+                    }
+                )
+            )
+            owner = f"{owner_prefix}:{index}"
+            # 0. Per-item idempotency takes precedence over duplicate detection so
+            # a retried request replays its original durable operation.
+            if coordinator is not None and key is not None:
+                existing_record = coordinator.store.get_operation_by_idempotency(
+                    memory.user_id, key
+                )
+                if existing_record is not None:
+                    if existing_record.request_hash != request_digest:
+                        failed_count += 1
+                        error = {
+                            "index": index,
+                            "memory_id": existing_record.memory_id,
+                            "error_type": "IdempotencyConflictError",
+                            "error": "Idempotency key was reused with a different request payload",
+                        }
+                        errors.append(error)
+                        self._record_batch_progress(
+                            coordinator,
+                            batch_id,
+                            failed_delta=1,
+                            add_error=error,
+                            add_result={
+                                "index": index,
+                                "memory_id": existing_record.memory_id,
+                                "status": "failed",
+                            },
+                        )
+                        continue
+                    if existing_record.status == "completed" and isinstance(
+                        existing_record.result, dict
+                    ):
+                        try:
+                            restored = Memory(**existing_record.result)
+                        except Exception:
+                            restored = memory
+                        already_completed.append(restored)
+                        self._record_batch_progress(
+                            coordinator,
+                            batch_id,
+                            completed_delta=1,
+                            add_result={
+                                "index": index,
+                                "memory_id": restored.id,
+                                "status": "already_completed",
+                            },
+                        )
+                        continue
+                    if existing_record.status in {"stale", "compensated"}:
+                        failed_count += 1
+                        error = {
+                            "index": index,
+                            "memory_id": existing_record.memory_id,
+                            "error_type": "StaleOperationError",
+                            "error": f"operation_status_{existing_record.status}",
+                        }
+                        errors.append(error)
+                        self._record_batch_progress(
+                            coordinator,
+                            batch_id,
+                            failed_delta=1,
+                            add_error=error,
+                            add_result={
+                                "index": index,
+                                "memory_id": existing_record.memory_id,
+                                "status": "stale",
+                            },
+                        )
+                        continue
+                    try:
+                        claimed = self._claim_resumed_operation(coordinator, existing_record, owner)
+                    except (OperationLeaseError, StaleOperationError) as exc:
+                        failed_count += 1
+                        error = {
+                            "index": index,
+                            "memory_id": existing_record.memory_id,
+                            "error_type": type(exc).__name__,
+                            "error": str(exc)[:300],
+                        }
+                        errors.append(error)
+                        self._record_batch_progress(
+                            coordinator,
+                            batch_id,
+                            failed_delta=1,
+                            add_error=error,
+                            add_result={
+                                "index": index,
+                                "memory_id": existing_record.memory_id,
+                                "status": "failed",
+                            },
+                        )
+                        continue
+                    memory.id = claimed.memory_id
+                    pending_writes.append(
+                        {
+                            "index": index,
+                            "memory": memory,
+                            "vector": vector,
+                            "owner": claimed.lease_owner or owner,
+                            "durable_id": claimed.operation_id,
+                            "fencing_token": claimed.fencing_token,
+                        }
+                    )
+                    continue
+
+            # 1. Within-batch exact duplicates consume a result slot only once.
+            if check_duplicates and memory.expires_at is None:
+                snapshot = memory.model_dump(mode="json")
+                identity_fields = {
+                    field: snapshot.get(field)
+                    for field in (
+                        "text",
+                        "user_id",
+                        "type",
+                        "session_id",
+                        "agent_id",
+                        "run_id",
+                        "visibility",
+                        "tags",
+                        "metadata",
+                        "importance",
+                    )
+                }
+                identity_key = hashlib.sha256(
+                    json.dumps(identity_fields, sort_keys=True, default=str).encode()
+                ).hexdigest()
+                first = seen_identity.get(identity_key)
+                if first is not None:
+                    skipped_count += 1
+                    self._record_batch_progress(
+                        coordinator,
+                        batch_id,
+                        skipped_delta=1,
+                        add_result={
+                            "index": index,
+                            "memory_id": first.id,
+                            "status": "skipped_duplicate_in_batch",
+                        },
+                    )
+                    if key is not None and coordinator is not None:
+                        owner = f"{owner_prefix}:duplicate:{index}"
+                        try:
+                            rec, _ = coordinator.begin(
+                                user_id=memory.user_id,
+                                memory_id=memory.id,
+                                operation="create",
+                                payload={
+                                    "memory": memory.model_dump(mode="json"),
+                                    "collection": memory.collection_name(
+                                        self.qdrant.collection_facts,
+                                        self.qdrant.collection_prefs,
+                                    ),
+                                },
+                                idempotency_key=key,
+                                operation_id=op_id,
+                                request_digest=request_digest,
+                                claim_owner=owner,
+                                lease_seconds=lease_seconds,
+                                batch_id=batch_id,
+                            )
+                            coordinator.complete(
+                                rec.operation_id,
+                                result=first.model_dump(mode="json"),
+                                fencing_token=rec.fencing_token,
+                                owner=owner,
+                            )
+                        except StaleOperationError:
+                            pass
+                    continue
+                seen_identity[identity_key] = memory
+
+            # 2. Persisted exact duplicate check reuses the precomputed vector.
+            duplicate_of: Optional[Memory] = None
+            if check_duplicates:
+                if batch_duplicates is not None:
+                    action, duplicate_ids = batch_duplicates.get(memory.id, ("store", []))
+                else:
+                    try:
+                        action, duplicate_ids = self.deduplicator.check_duplicate(
+                            memory, memory.user_id, vector=vector
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        action, duplicate_ids = "store", []
+                        logger.debug("Batch duplicate check failed for %s: %s", memory.id, exc)
+                if action in ("skip", "update") and duplicate_ids:
+                    candidate_id = duplicate_ids[0]
+                    if coordinator is not None and coordinator.is_tombstoned(candidate_id):
+                        duplicate_of = None
+                    else:
+                        existing_memory = await self.get_memory(candidate_id, track_access=False)
+                        if existing_memory is not None and same_memory_identity(
+                            memory, existing_memory.model_dump(mode="json")
+                        ):
+                            duplicate_of = existing_memory
+            if duplicate_of is not None:
+                skipped_count += 1
+                self._record_batch_progress(
+                    coordinator,
+                    batch_id,
+                    skipped_delta=1,
+                    add_result={
+                        "index": index,
+                        "memory_id": duplicate_of.id,
+                        "status": "skipped_duplicate_persisted",
+                    },
+                )
+                if key is not None and coordinator is not None:
+                    owner = f"{owner_prefix}:duplicate:{index}"
+                    try:
+                        rec, _ = coordinator.begin(
+                            user_id=memory.user_id,
+                            memory_id=memory.id,
+                            operation="create",
+                            payload={
+                                "memory": memory.model_dump(mode="json"),
+                                "collection": memory.collection_name(
+                                    self.qdrant.collection_facts,
+                                    self.qdrant.collection_prefs,
+                                ),
+                            },
+                            idempotency_key=key,
+                            operation_id=op_id,
+                            request_digest=request_digest,
+                            claim_owner=owner,
+                            lease_seconds=lease_seconds,
+                            batch_id=batch_id,
+                        )
+                        coordinator.complete(
+                            rec.operation_id,
+                            result=duplicate_of.model_dump(mode="json"),
+                            fencing_token=rec.fencing_token,
+                            owner=owner,
+                        )
+                    except StaleOperationError:
+                        pass
+                continue
+
+            # 3. Reserve the item's generation and claim its operation lease.
+            durable_id: Optional[str] = None
+            fencing_token: Optional[int] = None
+            if coordinator is not None:
+                collection = memory.collection_name(
+                    self.qdrant.collection_facts, self.qdrant.collection_prefs
+                )
+                payload = {
+                    "memory": memory.model_dump(mode="json"),
+                    "collection": collection,
+                }
+                try:
+                    record, created_op = coordinator.begin(
+                        user_id=memory.user_id,
+                        memory_id=memory.id,
+                        operation="create",
+                        payload=payload,
+                        idempotency_key=key,
+                        operation_id=op_id,
+                        request_digest=request_digest,
+                        claim_owner=owner,
+                        lease_seconds=lease_seconds,
+                        batch_id=batch_id,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    failed_count += 1
+                    error = {
+                        "index": index,
+                        "memory_id": memory.id,
+                        "error_type": type(exc).__name__,
+                        "error": str(exc)[:300],
+                    }
+                    errors.append(error)
+                    self._record_batch_progress(
+                        coordinator,
+                        batch_id,
+                        failed_delta=1,
+                        add_error=error,
+                        add_result={"index": index, "memory_id": memory.id, "status": "failed"},
+                    )
+                    continue
+                durable_id = record.operation_id
+                if not created_op:
+                    if record.status == "completed" and isinstance(record.result, dict):
+                        try:
+                            restored = Memory(**record.result)
+                        except Exception:
+                            restored = memory
+                        already_completed.append(restored)
+                        self._record_batch_progress(
+                            coordinator,
+                            batch_id,
+                            completed_delta=1,
+                            add_result={
+                                "index": index,
+                                "memory_id": restored.id,
+                                "status": "already_completed",
+                            },
+                        )
+                        continue
+                    if record.status in {"stale", "compensated"}:
+                        failed_count += 1
+                        error = {
+                            "index": index,
+                            "memory_id": memory.id,
+                            "error_type": "StaleOperationError",
+                            "error": f"operation_status_{record.status}",
+                        }
+                        errors.append(error)
+                        self._record_batch_progress(
+                            coordinator,
+                            batch_id,
+                            failed_delta=1,
+                            add_error=error,
+                            add_result={"index": index, "memory_id": memory.id, "status": "stale"},
+                        )
+                        continue
+                    try:
+                        claimed = self._claim_resumed_operation(coordinator, record, owner)
+                    except (OperationLeaseError, StaleOperationError) as exc:
+                        failed_count += 1
+                        error = {
+                            "index": index,
+                            "memory_id": memory.id,
+                            "error_type": type(exc).__name__,
+                            "error": str(exc)[:300],
+                        }
+                        errors.append(error)
+                        self._record_batch_progress(
+                            coordinator,
+                            batch_id,
+                            failed_delta=1,
+                            add_error=error,
+                            add_result={"index": index, "memory_id": memory.id, "status": "failed"},
+                        )
+                        continue
+                    durable_id = claimed.operation_id
+                    owner = claimed.lease_owner or owner
+                    fencing_token = claimed.fencing_token
+                else:
+                    fencing_token = record.fencing_token
+                if coordinator.is_tombstoned(memory.id):
+                    coordinator.store.compensate_operation(
+                        record.operation_id, "tombstoned_before_batch_create"
+                    )
+                    failed_count += 1
+                    error = {
+                        "index": index,
+                        "memory_id": memory.id,
+                        "error_type": "TombstonedMemoryError",
+                        "error": "tombstoned_before_batch_create",
+                    }
+                    errors.append(error)
+                    self._record_batch_progress(
+                        coordinator,
+                        batch_id,
+                        failed_delta=1,
+                        add_error=error,
+                        add_result={"index": index, "memory_id": memory.id, "status": "failed"},
+                    )
+                    continue
+            pending_writes.append(
+                {
+                    "index": index,
+                    "memory": memory,
+                    "vector": vector,
+                    "owner": owner,
+                    "durable_id": durable_id,
+                    "fencing_token": fencing_token,
+                }
             )
 
-        # Bulk upsert preferences
-        if prefs_memories:
-            self.qdrant.bulk_upsert(
-                collection_name=self.qdrant.collection_prefs,
-                ids=prefs_ids,
-                vectors=prefs_vectors,
-                payloads=[m.model_dump(mode="json") for m in prefs_memories],
+        # 4. Bulk upsert per collection, falling back to per-item upserts so one
+        # bad record does not fail unrelated items (explicit partial failure).
+        by_collection: dict[str, list[dict[str, Any]]] = {}
+        for item in pending_writes:
+            memory = item["memory"]
+            collection = memory.collection_name(
+                self.qdrant.collection_facts, self.qdrant.collection_prefs
             )
+            by_collection.setdefault(collection, []).append(item)
 
-        # Phase 5: Bulk cache to Redis
-        await self.redis.batch_set_memories(
-            [(m.id, m.model_dump(mode="json")) for m in memory_objects]
+        for collection, items in by_collection.items():
+            for lock in locks:
+                lock.ensure_held()
+            bulk_error: Optional[Exception] = None
+            try:
+                self.qdrant.bulk_upsert(
+                    collection_name=collection,
+                    ids=[item["memory"].id for item in items],
+                    vectors=[item["vector"] for item in items],
+                    payloads=[item["memory"].model_dump(mode="json") for item in items],
+                )
+            except Exception as exc:  # noqa: BLE001
+                bulk_error = exc
+            succeeded: list[dict[str, Any]] = []
+            failed: list[tuple[dict[str, Any], Exception]] = []
+            if bulk_error is None:
+                succeeded = list(items)
+            else:
+                logger.warning(
+                    "Batch bulk upsert failed for %s (%s); retrying %d item(s) individually",
+                    collection,
+                    type(bulk_error).__name__,
+                    len(items),
+                )
+                for item in items:
+                    try:
+                        self.qdrant.upsert(
+                            collection_name=collection,
+                            id=item["memory"].id,
+                            vector=item["vector"],
+                            payload=item["memory"].model_dump(mode="json"),
+                        )
+                        succeeded.append(item)
+                    except Exception as failure:  # noqa: BLE001
+                        failed.append((item, failure))
+
+            for item, failure_error in failed:
+                memory = item["memory"]
+                failed_count += 1
+                error = {
+                    "index": item["index"],
+                    "memory_id": memory.id,
+                    "error_type": type(failure_error).__name__,
+                    "error": str(failure_error)[:300],
+                }
+                errors.append(error)
+                if coordinator is not None and item["durable_id"] is not None:
+                    try:
+                        coordinator.fail(
+                            item["durable_id"],
+                            str(failure_error),
+                            retryable=True,
+                            fencing_token=item["fencing_token"],
+                            owner=item["owner"],
+                        )
+                    except StaleOperationError:
+                        pass
+                self._record_batch_progress(
+                    coordinator,
+                    batch_id,
+                    failed_delta=1,
+                    add_error=error,
+                    add_result={
+                        "index": item["index"],
+                        "memory_id": memory.id,
+                        "status": "failed",
+                    },
+                )
+
+            for item in succeeded:
+                memory = item["memory"]
+                if coordinator is not None and item["durable_id"] is not None:
+                    try:
+                        coordinator.complete(
+                            item["durable_id"],
+                            result=memory.model_dump(mode="json"),
+                            mark_version={
+                                "memory_id": memory.id,
+                                "user_id": memory.user_id,
+                                "collection": collection,
+                                "create": True,
+                                "deleted": False,
+                            },
+                            fencing_token=item["fencing_token"],
+                            owner=item["owner"],
+                        )
+                    except StaleOperationError:
+                        await self._restore_latest_committed(
+                            memory.id, collection, memory.user_id, coordinator
+                        )
+                        failed_count += 1
+                        error = {
+                            "index": item["index"],
+                            "memory_id": memory.id,
+                            "error_type": "StaleOperationError",
+                            "error": "stale_batch_complete",
+                        }
+                        errors.append(error)
+                        self._record_batch_progress(
+                            coordinator,
+                            batch_id,
+                            failed_delta=1,
+                            add_error=error,
+                            add_result={
+                                "index": item["index"],
+                                "memory_id": memory.id,
+                                "status": "stale",
+                            },
+                        )
+                        continue
+                created.append(memory)
+                self._record_batch_progress(
+                    coordinator,
+                    batch_id,
+                    completed_delta=1,
+                    add_result={
+                        "index": item["index"],
+                        "memory_id": memory.id,
+                        "status": "created",
+                    },
+                )
+
+        # 5. Cache + lexical index invalidation for created memories only.
+        if created:
+            try:
+                await self.redis.batch_set_memories(
+                    [(m.id, m.model_dump(mode="json")) for m in created]
+                )
+                for memory in created:
+                    await self._write_cache_version(memory.id)
+            except Exception as cache_exc:  # noqa: BLE001
+                logger.warning("Batch cache update failed: %s", cache_exc)
+            for user_id in {m.user_id for m in created}:
+                try:
+                    await self._mark_bm25_dirty(user_id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Batch BM25 invalidation failed for %s: %s", user_id, exc)
+
+        created.extend(already_completed)
+        unique_created: dict[str, Memory] = {}
+        for memory in created:
+            unique_created.setdefault(memory.id, memory)
+        created = list(unique_created.values())
+
+        completed_total = len(created)
+        status = (
+            "completed"
+            if failed_count == 0
+            else ("partial" if completed_total or skipped_count else "failed")
         )
-        for user_id in {m.user_id for m in memory_objects}:
-            await self._mark_bm25_dirty(user_id)
+        self._record_batch_progress(coordinator, batch_id, status=status)
+        exception: Optional[BatchPartialFailureError] = None
+        if failed_count and not continue_on_error:
+            exception = BatchPartialFailureError(batch_id, created, errors)
 
         logger.info(
-            f"Batch created {len(memory_objects)} memories ({len(facts_memories)} facts, {len(prefs_memories)} prefs) using parallel embeddings + bulk upsert"
+            "Batch %s stored %d memories (skipped=%d, failed=%d) using precomputed embeddings",
+            batch_id,
+            len(created),
+            skipped_count,
+            failed_count,
         )
-        return memory_objects
+        return {
+            "memories": created,
+            "created": len(created),
+            "skipped": skipped_count,
+            "failed": failed_count,
+            "errors": errors,
+            "status": status,
+            "exception": exception,
+        }
 
     async def batch_update_memories(self, updates: list[dict[str, Any]]) -> list[Optional[Memory]]:
         """
@@ -1475,20 +3115,11 @@ class MemoryManagementService:
         # Cache entries are scoped to a user write version; mutations supersede
         # existing query cache entries without scanning Redis keys.
         recall_started_at = time.perf_counter()
-        coordinator = getattr(self, "mutation_coordinator", None)
-        tombstoned_ids = (
-            coordinator.store.get_tombstone_ids(user_id) if coordinator is not None else set()
-        )
-        truth_maintenance = getattr(self, "truth_maintenance", None)
-        inactive_ids = (
-            truth_maintenance.get_inactive_memory_ids(user_id)
-            if truth_maintenance is not None
-            else set()
-        )
-        hidden_ids = tombstoned_ids | inactive_ids
         bm25_version_key = f"hippocampai:bm25_write_version:{user_id}"
         last_write_raw = await self.redis.store.get(bm25_version_key)
-        last_write_version = float(last_write_raw) if last_write_raw is not None else 0.0
+        cache_version = float(last_write_raw) if last_write_raw is not None else 0.0
+        durable_version = self._durable_write_version(user_id)
+        last_write_version = max(cache_version, durable_version)
         cache_key = self._generate_query_cache_key(
             query, user_id, session_id, k, filters, custom_weights, str(last_write_version)
         )
@@ -1496,11 +3127,18 @@ class MemoryManagementService:
         cached_results = await self.redis.store.get(cache_key)
         if cached_results is not None:
             results = [RetrievalResult(**result) for result in cached_results]
+            excluded_cached = self._visibility_excluded_ids(
+                user_id, [result.memory.id for result in results]
+            )
             if all(
                 result.memory.user_id == user_id
-                and result.memory.id not in hidden_ids
+                and result.memory.id not in excluded_cached
                 and not result.memory.is_expired()
                 and not result.memory.is_archived
+                and not result.memory.metadata.get("retracted")
+                and not result.memory.metadata.get("quarantined")
+                and not result.memory.metadata.get("lineage_invalid")
+                and result.memory.metadata.get("lineage_status") != "invalid"
                 and (session_id is None or result.memory.session_id == session_id)
                 for result in results
             ):
@@ -1533,35 +3171,39 @@ class MemoryManagementService:
                 f"BM25 rebuilt for user {user_id} (write_version={last_write_version:.0f})"
             )
 
-        candidate_k = k
-        if hidden_ids:
-            candidate_k = min(k + len(hidden_ids), max(k, self.retriever.top_k_qdrant))
+        profile_name = getattr(self.retriever, "profile", "balanced")
+        search_mode = (
+            SearchMode.GRAPH_HYBRID
+            if profile_name == "deep"
+            and getattr(self, "enable_graph_retrieval", False)
+            and self.retriever.graph_retriever is not None
+            else SearchMode.HYBRID
+        )
+        visibility_filter = lambda pairs: self._visibility_excluded_ids(  # noqa: E731
+            user_id, [doc_id for doc_id, _payload in pairs]
+        )
         results = await asyncio.to_thread(
             self.retriever.retrieve,
             query=query,
             user_id=user_id,
             session_id=session_id,
-            k=candidate_k,
+            k=k,
             filters=filters,
             weight_overrides=custom_weights,
+            search_mode=search_mode,
+            enable_reranking=getattr(self, "enable_reranking", True),
+            visibility_filter=visibility_filter,
         )
-        if hidden_ids:
-            from hippocampai.pipeline.truth_maintenance import BeliefState
 
-            filtered_results = []
-            for result in results:
-                if result.memory.id in hidden_ids:
-                    continue
-                if self.truth_maintenance is not None:
-                    belief = self.truth_maintenance.get_belief_by_memory(str(result.memory.id))
-                    if belief is not None and belief.state != BeliefState.ACTIVE:
-                        continue
-                filtered_results.append(result)
-            results = filtered_results[:k]
-
-        # Cache the results
+        # Cache the results and track the key per tenant for hard-forget invalidation.
         serialized_results = [result.model_dump(mode="json") for result in results]
         await self.redis.store.set(cache_key, serialized_results, ttl_seconds=self.query_cache_ttl)
+        try:
+            sadd = getattr(self.redis.store, "sadd", None)
+            if callable(sadd):
+                await sadd(f"hippocampai:query_cache_keys:{user_id}", cache_key)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not track query cache key for %s: %s", user_id, exc)
 
         # Track Prometheus metrics
         try:
@@ -1686,8 +3328,13 @@ class MemoryManagementService:
                     processed.add(member.id)
                 consolidation_groups.append(similar_group)
                 group_ids = [member.id for member in similar_group]
-                if any(is_protected_memory(member) for member in similar_group):
-                    skipped.append({"memory_ids": group_ids, "reason": "protected_memory"})
+                from hippocampai.pipeline.safeguards import AutonomousActionGuard
+
+                guard_decision = AutonomousActionGuard().check_consolidation(similar_group)
+                if not guard_decision.allowed:
+                    skipped.append(
+                        {"memory_ids": group_ids, "reason": guard_decision.reason}
+                    )
                     continue
 
                 # Preview with deterministic evidence-preserving merge (never calls LLM).
@@ -1911,7 +3558,7 @@ JSON:"""
                         vector=vector,
                         payload=memory.model_dump(mode="json"),
                     )
-                    await self.redis.set_memory(memory.id, memory.model_dump(mode="json"))
+                    await self._set_memory_cache(memory.id, memory.model_dump(mode="json"))
                     await self._mark_bm25_dirty(memory.user_id)
                     is_new = (
                         record.operation == "create"
@@ -1923,6 +3570,7 @@ JSON:"""
                         mark_version={
                             "memory_id": memory.id,
                             "user_id": memory.user_id,
+                            "collection": payload.get("collection"),
                             "deleted": False,
                             "create": is_new,
                         },
@@ -1948,6 +3596,7 @@ JSON:"""
                         mark_version={
                             "memory_id": record.memory_id,
                             "user_id": record.user_id,
+                            "collection": payload.get("collection"),
                             "deleted": True,
                             "create": False,
                         },
@@ -2443,55 +4092,81 @@ JSON:"""
         return result
 
     async def _update_memory_access(self, memory: Memory) -> None:
-        """
-        Update memory access patterns and lifecycle tier.
+        """Record access/temperature in the lifecycle statistics repository only.
 
-        Args:
-            memory: Memory object with updated access_count
+        This intentionally never writes a full memory snapshot back to Qdrant or
+        the cache: concurrent text/trust/deletion/metadata updates and deletes
+        must not be overwritten or resurrected by background read tracking.
         """
         try:
-            # Calculate temperature
-            temperature = self.lifecycle_manager.calculate_temperature(
-                memory_id=memory.id,
-                created_at=memory.created_at,
-                access_count=memory.access_count,
-                last_access=datetime.now(timezone.utc),
-                importance=memory.importance,
-            )
-
-            # Get current tier from metadata
-            current_tier_str = memory.metadata.get("lifecycle", {}).get("tier")
-            current_tier = MemoryTier(current_tier_str) if current_tier_str else MemoryTier.WARM
-
-            # Update metadata with lifecycle info
-            memory_data = memory.model_dump()
-            memory_data = self.lifecycle_manager.update_access_metadata(memory_data, temperature)
-
-            # Check if tier migration is needed
-            if self.lifecycle_manager.should_migrate(current_tier, temperature.tier):
-                logger.info(
-                    f"Memory {memory.id} tier change: {current_tier.value} -> {temperature.tier.value} "
-                    f"(temp: {temperature.temperature_score:.1f})"
-                )
-
-            # Update in vector store
+            coordinator = getattr(self, "mutation_coordinator", None)
+            if coordinator is not None and coordinator.is_tombstoned(memory.id):
+                return
             collection = memory.collection_name(
                 self.qdrant.collection_facts, self.qdrant.collection_prefs
             )
-            self.qdrant.update(
-                collection_name=collection,
-                id=memory.id,
-                payload=memory_data,
-            )
+            if self.qdrant.get(collection, memory.id) is None:
+                return
+            now = datetime.now(timezone.utc)
+            created_at = memory.created_at
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
 
-            # Update cache
-            await self.redis.set_memory(memory.id, memory_data)
+            def _update(existing: Optional[dict[str, Any]]) -> dict[str, Any]:
+                if existing is None:
+                    access_count = max(1, int(memory.access_count or 0))
+                    current_tier = None
+                else:
+                    try:
+                        access_count = int(existing.get("access_count", 0)) + 1
+                    except (TypeError, ValueError):
+                        access_count = 1
+                    current_tier = existing.get("tier")
+                temperature = self.lifecycle_manager.calculate_temperature(
+                    memory_id=memory.id,
+                    created_at=created_at,
+                    access_count=access_count,
+                    last_access=now,
+                    importance=memory.importance,
+                )
+                tier = current_tier or temperature.tier.value
+                return {
+                    "memory_id": memory.id,
+                    "user_id": memory.user_id,
+                    "access_count": access_count,
+                    "last_access": now.isoformat(),
+                    "tier": tier,
+                    "recommended_tier": temperature.tier.value,
+                    "temperature": temperature.temperature_score,
+                    "lifecycle": temperature.model_dump(mode="json"),
+                    "updated_at": now.isoformat(),
+                }
 
+            record = self._mutate_access_stat(memory.id, _update, user_id=memory.user_id)
+            if coordinator is not None and coordinator.is_tombstoned(memory.id):
+                self._delete_access_stat(memory.id)
+                return
+            previous_tier = memory.metadata.get("lifecycle", {}).get("tier")
+            if previous_tier:
+                try:
+                    current_tier = MemoryTier(previous_tier)
+                    recommended = MemoryTier(record.get("recommended_tier", current_tier.value))
+                    if self.lifecycle_manager.should_migrate(current_tier, recommended):
+                        logger.info(
+                            "Memory %s tier change: %s -> %s (temp: %.1f)",
+                            memory.id,
+                            current_tier.value,
+                            recommended.value,
+                            float(record.get("temperature", 0.0)),
+                        )
+                except ValueError:
+                    pass
             logger.debug(
-                f"Updated memory {memory.id} access: count={memory.access_count}, "
-                f"tier={temperature.tier.value}, temp={temperature.temperature_score:.1f}"
+                "Updated memory %s access: count=%s, temp=%.1f",
+                memory.id,
+                record.get("access_count"),
+                float(record.get("temperature", 0.0)),
             )
-
         except Exception as e:
             logger.error(f"Failed to update memory access for {memory.id}: {e}")
 
@@ -2511,12 +4186,23 @@ JSON:"""
         memory = await self.get_memory(memory_id, track_access=False)
         if not memory or memory.user_id != user_id:
             return None
+        stat = self._read_access_stat(memory_id)
+        access_count = memory.access_count
+        last_access: Optional[datetime] = self._parse_access_datetime(
+            memory.metadata.get("lifecycle", {}).get("last_tier_update")
+        )
+        if stat:
+            try:
+                access_count = max(access_count, int(stat.get("access_count", 0)))
+            except (TypeError, ValueError):
+                pass
+            last_access = self._parse_access_datetime(stat.get("last_access")) or last_access
 
         temperature = self.lifecycle_manager.calculate_temperature(
             memory_id=memory.id,
             created_at=memory.created_at,
-            access_count=memory.access_count,
-            last_access=memory.metadata.get("lifecycle", {}).get("last_tier_update"),
+            access_count=access_count,
+            last_access=last_access,
             importance=memory.importance,
         )
 

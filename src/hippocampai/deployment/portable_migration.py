@@ -202,9 +202,13 @@ def migrate_postgres_to_sqlite(
             source.close()
 
         status = sqlite_migration_status(temp_target)
-        if not status["initialized"] or status.get("current") != "0003":
+        from hippocampai.deployment.metadata import MIGRATIONS
+
+        head_version = MIGRATIONS[-1].version
+        if not status["initialized"] or status.get("current") != head_version:
             raise PortableMigrationError(
-                f"Migrated SQLite schema failed validation: current={status.get('current')}"
+                f"Migrated SQLite schema failed validation: current={status.get('current')} "
+                f"expected={head_version}"
             )
         if target.exists():
             timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")

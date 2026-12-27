@@ -835,8 +835,290 @@ class SQLiteJobQueue:
                 "db_path": self.db_path,
             }
 
+    async def scrub_memory(self, memory_id: str, *, needle: Optional[str] = None) -> int:
+        """Scrub job payloads/results that reference a hard-forgotten memory."""
+        return scrub_jobs_database(self.db_path, memory_id, needle=needle)
+
     async def _ensure_connected(self) -> None:
         if self._conn is None:
             await self.connect()
         if self._conn is None:
             raise RuntimeError("SQLiteJobQueue is not connected")
+
+
+def scrub_jobs_database(db_path: str, memory_id: str, *, needle: Optional[str] = None) -> int:
+    """Redact memory-referencing pending/terminal job payloads from a SQLite jobs DB.
+
+    Safe to call when the jobs database does not exist. Pending jobs matching the
+    memory are cancelled so they cannot execute after hard forgetting.
+    """
+    import sqlite3
+
+    path = os.path.expanduser(str(db_path))
+    if not path or not os.path.exists(path):
+        return 0
+    scrubbed = 0
+    conn = sqlite3.connect(path, timeout=5.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        columns = {
+            str(row[1]) for row in conn.execute("PRAGMA table_info(background_jobs)").fetchall()
+        }
+        if not columns:
+            return 0
+        rows = conn.execute("SELECT id, payload, result, status FROM background_jobs").fetchall()
+        for row in rows:
+            blob = f"{row['payload'] or ''} {row['result'] or ''}"
+            if memory_id not in blob and (not needle or needle not in blob):
+                continue
+            redacted = json.dumps(
+                {"redacted": True, "reason": "hard_forgotten", "memory_id": memory_id}
+            )
+            new_status = "cancelled" if row["status"] in {"pending", "running"} else row["status"]
+            conn.execute(
+                "UPDATE background_jobs SET payload = ?, result = NULL, "
+                "last_error = ?, status = ?, updated_at = ?, "
+                "lease_owner = NULL, lease_expires_at = NULL WHERE id = ?",
+                (
+                    redacted,
+                    "content_scrubbed",
+                    new_status,
+                    _iso(_utcnow()),
+                    row["id"],
+                ),
+            )
+            scrubbed += 1
+        conn.commit()
+    finally:
+        conn.close()
+    return scrubbed
+
+
+class _AsyncPgCursor:
+    """Thin async facade over a psycopg2 cursor (queue operations are serialized)."""
+
+    def __init__(self, cursor: Any) -> None:
+        self._cursor = cursor
+
+    @property
+    def rowcount(self) -> int:
+        return int(self._cursor.rowcount or 0)
+
+    async def fetchone(self) -> Any:
+        return self._cursor.fetchone()
+
+    async def fetchall(self) -> list[Any]:
+        return list(self._cursor.fetchall() or [])
+
+
+class _AsyncPgConnection:
+    """Async-compatible connection wrapper using psycopg2 in worker threads."""
+
+    def __init__(self, connection: Any) -> None:
+        self._connection = connection
+
+    async def execute(self, query: str, params: tuple[Any, ...] = ()) -> _AsyncPgCursor:
+        translated = query.replace("?", "%s")
+
+        def _run() -> Any:
+            cursor = self._connection.cursor()
+            cursor.execute(translated, params or None)
+            return cursor
+
+        cursor = await asyncio.to_thread(_run)
+        return _AsyncPgCursor(cursor)
+
+    async def commit(self) -> None:
+        # Connection is in autocommit mode; commit is a no-op compatibility hook.
+        return None
+
+    async def close(self) -> None:
+        await asyncio.to_thread(self._connection.close)
+
+
+class PostgresJobQueue(SQLiteJobQueue):
+    """PostgreSQL-backed durable queue sharing the SQLite queue contract.
+
+    Uses row-level locking (``FOR UPDATE SKIP LOCKED``) so multiple worker
+    processes can atomically claim distinct jobs, plus lease/fencing columns and
+    shared cache/state semantics. PostgreSQL remains optional; SQLite is the
+    default standalone queue.
+    """
+
+    def __init__(
+        self,
+        config: Any,
+        default_max_retries: int = 3,
+        retry_backoff_seconds: float = 5.0,
+        max_backoff_seconds: float = 300.0,
+    ) -> None:
+        super().__init__(
+            db_path="postgresql",
+            default_max_retries=default_max_retries,
+            retry_backoff_seconds=retry_backoff_seconds,
+            max_backoff_seconds=max_backoff_seconds,
+        )
+        self._config = config
+
+    def _connect_kwargs(self) -> dict[str, Any]:
+        return {
+            "host": str(getattr(self._config, "postgres_host", "localhost")),
+            "port": int(getattr(self._config, "postgres_port", 5432)),
+            "dbname": str(getattr(self._config, "postgres_db", "hippocampai")),
+            "user": str(getattr(self._config, "postgres_user", "hippocampai")),
+            "password": str(getattr(self._config, "postgres_password", "")),
+            "connect_timeout": 5,
+        }
+
+    async def connect(self) -> None:
+        if self._conn is not None:
+            return
+        import psycopg2
+        import psycopg2.extras
+
+        connection = await asyncio.to_thread(psycopg2.connect, **self._connect_kwargs())
+        connection.autocommit = True
+        connection.cursor_factory = psycopg2.extras.RealDictCursor
+        raw = connection.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        statements = [
+            """
+            CREATE TABLE IF NOT EXISTS background_jobs (
+                id TEXT PRIMARY KEY,
+                job_key TEXT UNIQUE,
+                job_type TEXT NOT NULL,
+                payload TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending',
+                priority INTEGER NOT NULL DEFAULT 0,
+                run_at TEXT NOT NULL,
+                interval_seconds INTEGER NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                max_retries INTEGER NOT NULL DEFAULT 3,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                result TEXT,
+                last_error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                started_at TEXT,
+                completed_at TEXT,
+                lease_owner TEXT,
+                lease_expires_at TEXT,
+                fencing_token INTEGER NOT NULL DEFAULT 0
+            )
+            """,
+            """
+            ALTER TABLE background_jobs ADD COLUMN IF NOT EXISTS lease_owner TEXT
+            """,
+            """
+            ALTER TABLE background_jobs ADD COLUMN IF NOT EXISTS lease_expires_at TEXT
+            """,
+            """
+            ALTER TABLE background_jobs ADD COLUMN IF NOT EXISTS fencing_token INTEGER NOT NULL DEFAULT 0
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_background_jobs_due
+                ON background_jobs(status, enabled, run_at)
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_background_jobs_key
+                ON background_jobs(job_key)
+            """,
+        ]
+
+        def _setup() -> None:
+            try:
+                for statement in statements:
+                    raw.execute(statement)
+            finally:
+                raw.close()
+
+        try:
+            await asyncio.to_thread(_setup)
+        except Exception:
+            await asyncio.to_thread(connection.close)
+            raise
+        self._conn = _AsyncPgConnection(connection)
+        self._pg_connection = connection
+
+    async def _ensure_connected(self) -> None:
+        if self._conn is None:
+            await self.connect()
+        if self._conn is None:
+            raise RuntimeError("PostgresJobQueue is not connected")
+
+    async def claim_next(
+        self,
+        now: Optional[datetime] = None,
+        *,
+        worker_id: Optional[str] = None,
+        lease_seconds: float = 300.0,
+    ) -> Optional[JobRecord]:
+        """Atomically claim one due job across processes using SKIP LOCKED."""
+        async with self._lock:
+            await self._ensure_connected()
+            current = now or _utcnow()
+            now_iso = _iso(current)
+            lease_until = current + timedelta(seconds=max(1.0, float(lease_seconds)))
+            row = await self._fetch_one(
+                """
+                UPDATE background_jobs
+                SET status = 'running', attempts = attempts + 1,
+                    started_at = ?, completed_at = NULL, updated_at = ?,
+                    lease_owner = ?, lease_expires_at = ?,
+                    fencing_token = COALESCE(fencing_token, 0) + 1
+                WHERE id = (
+                    SELECT id FROM background_jobs
+                    WHERE status = 'pending' AND enabled = 1 AND run_at <= ?
+                    ORDER BY priority DESC, run_at ASC, created_at ASC
+                    FOR UPDATE SKIP LOCKED
+                    LIMIT 1
+                )
+                RETURNING *
+                """,
+                (
+                    now_iso,
+                    now_iso,
+                    worker_id or "worker",
+                    _iso(lease_until),
+                    now_iso,
+                ),
+            )
+            await self._conn.commit()
+            if row is None:
+                return None
+            return self._row_to_job(row)
+
+    async def scrub_memory(self, memory_id: str, *, needle: Optional[str] = None) -> int:
+        """Scrub hard-forgotten memory references from PostgreSQL job payloads."""
+        async with self._lock:
+            await self._ensure_connected()
+            cursor = await self._conn.execute(
+                "SELECT id, payload, result, status FROM background_jobs"
+            )
+            rows = await cursor.fetchall()
+            scrubbed = 0
+            now = _iso(_utcnow())
+            for row in rows:
+                blob = f"{row.get('payload') or ''} {row.get('result') or ''}"
+                if memory_id not in blob and (not needle or needle not in blob):
+                    continue
+                redacted = json.dumps(
+                    {"redacted": True, "reason": "hard_forgotten", "memory_id": memory_id}
+                )
+                new_status = (
+                    "cancelled" if row.get("status") in {"pending", "running"} else row["status"]
+                )
+                await self._conn.execute(
+                    "UPDATE background_jobs SET payload = ?, result = NULL, "
+                    "last_error = ?, status = ?, updated_at = ?, "
+                    "lease_owner = NULL, lease_expires_at = NULL WHERE id = ?",
+                    (redacted, "content_scrubbed", new_status, now, row["id"]),
+                )
+                scrubbed += 1
+            await self._conn.commit()
+            return scrubbed
+
+    async def stats(self) -> dict[str, Any]:
+        data = await super().stats()
+        data["backend"] = "postgres"
+        data["db_path"] = "postgresql"
+        return data

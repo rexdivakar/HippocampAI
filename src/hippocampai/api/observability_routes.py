@@ -164,7 +164,7 @@ async def get_observability_overview(
         },
         "jobs": {
             "backend": config.jobs_backend,
-            "durable": config.jobs_backend == "sqlite",
+            "durable": config.jobs_backend in {"sqlite", "postgres"},
             "poll_seconds": config.jobs_poll_seconds,
             "lease_seconds": config.jobs_lease_seconds,
             "max_concurrency": config.jobs_max_concurrency,

@@ -9,7 +9,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +103,56 @@ class LifecycleStateStore:
                 ),
             )
 
+    def update(
+        self,
+        namespace: str,
+        key: str,
+        mutator: Callable[[Optional[dict[str, Any]]], dict[str, Any]],
+        *,
+        user_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Atomically apply *mutator* to one JSON document in a write transaction."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT payload, user_id FROM lifecycle_state WHERE namespace = ? AND key = ?",
+                (namespace, key),
+            ).fetchone()
+            existing: Optional[dict[str, Any]] = None
+            if row is not None:
+                value = row["payload"]
+                if isinstance(value, dict):
+                    existing = value
+                elif isinstance(value, str):
+                    try:
+                        parsed = json.loads(value)
+                    except (TypeError, ValueError):
+                        parsed = None
+                    existing = parsed if isinstance(parsed, dict) else None
+            updated = mutator(existing)
+            resolved_user = (
+                user_id if user_id is not None else (row["user_id"] if row is not None else None)
+            )
+            conn.execute(
+                """
+                INSERT INTO lifecycle_state (namespace, key, user_id, payload, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(namespace, key) DO UPDATE SET
+                    user_id = excluded.user_id,
+                    payload = excluded.payload,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    namespace,
+                    key,
+                    resolved_user,
+                    json.dumps(updated, default=str),
+                    _iso(datetime.now(timezone.utc)),
+                ),
+            )
+            conn.commit()
+            return updated
+
     def get(self, namespace: str, key: str) -> Optional[dict[str, Any]]:
         with self._connect(write=False) as conn:
             row = conn.execute(
@@ -121,6 +171,35 @@ class LifecycleStateStore:
             except (TypeError, ValueError):
                 return None
             return parsed if isinstance(parsed, dict) else None
+
+    def get_many(self, namespace: str, keys: list[str]) -> dict[str, dict[str, Any]]:
+        """Fetch many JSON documents in one connection (bounded parameter chunks)."""
+        unique = [str(key) for key in dict.fromkeys(keys)]
+        if not unique:
+            return {}
+        result: dict[str, dict[str, Any]] = {}
+        with self._connect(write=False) as conn:
+            for start in range(0, len(unique), 400):
+                chunk = unique[start : start + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT key, payload FROM lifecycle_state WHERE namespace = ? AND key IN ({placeholders})",
+                    (namespace, *chunk),
+                ).fetchall()
+                for row in rows:
+                    value = row["payload"]
+                    if isinstance(value, dict):
+                        result[str(row["key"])] = value
+                        continue
+                    if not isinstance(value, str):
+                        continue
+                    try:
+                        parsed = json.loads(value)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(parsed, dict):
+                        result[str(row["key"])] = parsed
+        return result
 
     def list(self, namespace: str, *, user_id: Optional[str] = None) -> dict[str, dict[str, Any]]:
         with self._connect(write=False) as conn:
@@ -164,6 +243,43 @@ class LifecycleStateStore:
                 (namespace, user_id),
             )
             return int(cursor.rowcount or 0)
+
+    def find_content_references(
+        self,
+        needle: str,
+        *,
+        namespace: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> int:
+        """Count lifecycle JSON documents whose payload contains *needle*."""
+        escaped = str(needle).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        clauses = ["payload LIKE ? ESCAPE '\\'"]
+        params: list[Any] = [pattern]
+        if namespace is not None:
+            clauses.append("namespace = ?")
+            params.append(namespace)
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            params.append(user_id)
+        with self._connect(write=False) as conn:
+            row = conn.execute(
+                f"SELECT COUNT(*) AS count FROM lifecycle_state WHERE {' AND '.join(clauses)}",
+                tuple(params),
+            ).fetchone()
+            return int(row["count"]) if row else 0
+
+    def purge_memory_state(self, memory_id: str) -> dict[str, int]:
+        """Delete memory-keyed lifecycle documents (feedback/access) by key."""
+        removed: dict[str, int] = {}
+        with self._connect() as conn:
+            for namespace in ("memory_access", "feedback"):
+                cursor = conn.execute(
+                    "DELETE FROM lifecycle_state WHERE namespace = ? AND key = ?",
+                    (namespace, memory_id),
+                )
+                removed[namespace] = int(cursor.rowcount or 0)
+        return removed
 
     def stats(self) -> dict[str, int]:
         with self._connect(write=False) as conn:

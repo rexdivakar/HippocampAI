@@ -133,6 +133,11 @@ dmypy.json
 *.json
 !examples/traces/*.json
 !docs/benchmarks/*.json
+!docs/benchmarks/phaseF-after-model-backends/result.json
+!docs/benchmarks/phaseF-artifacts/**/*.json
+!docs/benchmarks/phaseF-after-model-backends/eval.log
+!src/hippocampai/retrieval/calibration.json
+!bench/calibration/pre_rerank_calibration.json
 *.jsonl
 *.parquet
 *.pkl
@@ -238,6 +243,7 @@ dist
 frontend/node_modules/
 data/consolidation.db
 data/hippocampai_auth.db*
+data/hippocampai_lexical*.db*
 data/hippocampai_jobs.db*
 
 # Agent skills (generated locally; not part of the repository)

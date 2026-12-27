@@ -106,6 +106,10 @@ def is_active_payload(payload: dict[str, Any]) -> bool:
     if isinstance(metadata, dict):
         if metadata.get("quarantined"):
             return False
+        if metadata.get("retracted"):
+            return False
+        if metadata.get("lineage_invalid") or metadata.get("lineage_status") == "invalid":
+            return False
         trust = metadata.get("trust")
         if isinstance(trust, dict) and trust.get("quarantined"):
             return False

@@ -31,6 +31,10 @@ MUTATION_COORDINATION_VERSION = "0002"
 MUTATION_COORDINATION_NAME = "memory mutation outbox, tombstones and entity versions"
 LIFECYCLE_STATE_VERSION = "0003"
 LIFECYCLE_STATE_NAME = "persistent feedback, truth-maintenance beliefs and retention policies"
+MUTATION_LEASES_VERSION = "0004"
+MUTATION_LEASES_NAME = "mutation version reservation, operation leases/fencing and batch progress"
+LEXICAL_CHANGE_TRACKING_VERSION = "0005"
+LEXICAL_CHANGE_TRACKING_NAME = "monotonic tenant write versions and lexical change tracking"
 
 AUTH_DIR = Path(__file__).resolve().parents[1] / "auth"
 SQLITE_SCHEMA_PATH = AUTH_DIR / "schema_sqlite.sql"
@@ -45,6 +49,20 @@ SQLITE_LIFECYCLE_PATH = AUTH_DIR / "migrations" / "0003_lifecycle_state.sqlite.s
 POSTGRES_LIFECYCLE_PATH = AUTH_DIR / "migrations" / "0003_lifecycle_state.postgres.sql"
 SQLITE_LIFECYCLE_DOWN_PATH = AUTH_DIR / "migrations" / "0003_lifecycle_state_down.sqlite.sql"
 POSTGRES_LIFECYCLE_DOWN_PATH = AUTH_DIR / "migrations" / "0003_lifecycle_state_down.postgres.sql"
+SQLITE_MUTATIONS_0004_PATH = AUTH_DIR / "migrations" / "0004_mutation_leases.sqlite.sql"
+POSTGRES_MUTATIONS_0004_PATH = AUTH_DIR / "migrations" / "0004_mutation_leases.postgres.sql"
+SQLITE_MUTATIONS_0004_DOWN_PATH = AUTH_DIR / "migrations" / "0004_mutation_leases_down.sqlite.sql"
+POSTGRES_MUTATIONS_0004_DOWN_PATH = (
+    AUTH_DIR / "migrations" / "0004_mutation_leases_down.postgres.sql"
+)
+SQLITE_LEXICAL_0005_PATH = AUTH_DIR / "migrations" / "0005_lexical_change_tracking.sqlite.sql"
+POSTGRES_LEXICAL_0005_PATH = AUTH_DIR / "migrations" / "0005_lexical_change_tracking.postgres.sql"
+SQLITE_LEXICAL_0005_DOWN_PATH = (
+    AUTH_DIR / "migrations" / "0005_lexical_change_tracking_down.sqlite.sql"
+)
+POSTGRES_LEXICAL_0005_DOWN_PATH = (
+    AUTH_DIR / "migrations" / "0005_lexical_change_tracking_down.postgres.sql"
+)
 
 REQUIRED_TABLES = {
     "users",
@@ -133,6 +151,22 @@ MIGRATIONS: tuple[Migration, ...] = (
         postgres_up_path=POSTGRES_LIFECYCLE_PATH,
         sqlite_down_sql=SQLITE_LIFECYCLE_DOWN_PATH.read_text(encoding="utf-8"),
         postgres_down_sql=POSTGRES_LIFECYCLE_DOWN_PATH.read_text(encoding="utf-8"),
+    ),
+    Migration(
+        MUTATION_LEASES_VERSION,
+        MUTATION_LEASES_NAME,
+        sqlite_up_path=SQLITE_MUTATIONS_0004_PATH,
+        postgres_up_path=POSTGRES_MUTATIONS_0004_PATH,
+        sqlite_down_sql=SQLITE_MUTATIONS_0004_DOWN_PATH.read_text(encoding="utf-8"),
+        postgres_down_sql=POSTGRES_MUTATIONS_0004_DOWN_PATH.read_text(encoding="utf-8"),
+    ),
+    Migration(
+        LEXICAL_CHANGE_TRACKING_VERSION,
+        LEXICAL_CHANGE_TRACKING_NAME,
+        sqlite_up_path=SQLITE_LEXICAL_0005_PATH,
+        postgres_up_path=POSTGRES_LEXICAL_0005_PATH,
+        sqlite_down_sql=SQLITE_LEXICAL_0005_DOWN_PATH.read_text(encoding="utf-8"),
+        postgres_down_sql=POSTGRES_LEXICAL_0005_DOWN_PATH.read_text(encoding="utf-8"),
     ),
 )
 MIGRATION_BY_VERSION = {migration.version: migration for migration in MIGRATIONS}

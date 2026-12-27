@@ -23,6 +23,11 @@ class QueryRouter:
         "never",
         "habit",
         "routine",
+        "favorite",
+        "favourite",
+        "suggest",
+        "advice",
+        "advise",
     }
 
     FACT_KEYWORDS = {
@@ -49,7 +54,11 @@ class QueryRouter:
         "working"→"work", "lived"→"live", etc.
         """
         for word in words:
+            if len(word) < 2:
+                continue
             for kw in keywords:
+                if len(kw) < 2:
+                    continue
                 if word == kw or word.startswith(kw) or kw.startswith(word):
                     return True
         return False
@@ -70,5 +79,33 @@ class QueryRouter:
         if has_pref and not has_fact:
             return "prefs"
         if has_fact and not has_pref:
+            return "facts"
+        if has_pref and has_fact:
+            return "both"
+        # Factual interrogatives without preference cues belong to the broad
+        # factual collection; terse/ambiguous queries still fan out to both so
+        # callers can fall back safely when the routed primary is sparse.
+        normalized = " ".join((query or "").casefold().split())
+        if normalized.startswith(
+            (
+                "what ",
+                "what's ",
+                "when ",
+                "where ",
+                "who ",
+                "whom ",
+                "whose ",
+                "which ",
+                "how ",
+                "did ",
+                "do ",
+                "does ",
+                "is ",
+                "are ",
+                "was ",
+                "were ",
+                "can you remind ",
+            )
+        ):
             return "facts"
         return "both"

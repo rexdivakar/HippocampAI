@@ -1,6 +1,11 @@
 """Main MemoryClient - public API."""
 
+import hashlib
+import json
 import logging
+import os
+import socket
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 from uuid import uuid4
@@ -11,12 +16,16 @@ from hippocampai.adapters.factory import create_llm
 from hippocampai.adapters.llm_base import BaseLLM
 from hippocampai.config import Config, get_config
 from hippocampai.consistency import (
+    DeletionMode,
+    DeletionWorkflowStore,
     LifecycleStateStore,
     MemoryMutationCoordinator,
-    create_lifecycle_state_store,
-    create_mutation_store,
+    ProvenanceReferenceIndex,
     request_hash,
 )
+from hippocampai.consistency.errors import StaleOperationError
+from hippocampai.consistency.forgetting import scrub_registered_exports
+from hippocampai.core.contracts import create_engine_repositories, resolve_lexical_db_path
 from hippocampai.embed.embedder import get_embedder
 from hippocampai.graph import RelationType
 from hippocampai.graph.knowledge_graph import KnowledgeGraph
@@ -32,7 +41,7 @@ from hippocampai.models.memory import Memory, MemoryType, RetrievalResult
 from hippocampai.models.search import SearchMode
 from hippocampai.models.session import Session, SessionSearchResult, SessionStatus
 from hippocampai.multiagent import MultiAgentManager
-from hippocampai.pipeline.consolidate import MemoryConsolidator, is_protected_memory
+from hippocampai.pipeline.consolidate import MemoryConsolidator
 from hippocampai.pipeline.conversation_memory import ConversationSummary, ConversationTurn
 from hippocampai.pipeline.dedup import MemoryDeduplicator, same_memory_identity
 from hippocampai.pipeline.entity_recognition import (
@@ -224,10 +233,9 @@ class MemoryClient:
         self.lifecycle_store: Optional[LifecycleStateStore] = None
         if getattr(self.config, "enable_mutation_coordination", True):
             try:
-                self.mutation_coordinator = MemoryMutationCoordinator(
-                    create_mutation_store(self.config)
-                )
-                self.lifecycle_store = create_lifecycle_state_store(self.config)
+                mutation_store, lifecycle_store = create_engine_repositories(self.config)
+                self.mutation_coordinator = MemoryMutationCoordinator(mutation_store)
+                self.lifecycle_store = lifecycle_store
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "Durable lifecycle state unavailable (db_type=%s, sqlite path %s): %s",
@@ -235,6 +243,8 @@ class MemoryClient:
                     self.config.sqlite_path,
                     type(exc).__name__,
                 )
+        self._deletion_workflows = DeletionWorkflowStore(self.lifecycle_store)
+        self._provenance_index = ProvenanceReferenceIndex(self.lifecycle_store)
 
         self.qdrant = QdrantStore(
             url=self.config.qdrant_url,
@@ -247,15 +257,32 @@ class MemoryClient:
             ef_search=self.config.ef_search,
         )
 
-        self.embedder = get_embedder(
-            model_name=self.config.embed_model,
-            batch_size=self.config.embed_batch_size,
-            quantized=self.config.embed_quantized,
-            dimension=self.config.embed_dimension,
-        )
+        if str(getattr(self.config, "embedding_provider", "local")).lower() in {
+            "openai",
+            "openai-compatible",
+        }:
+            from hippocampai.embed.embedder import create_embedder
+
+            self.embedder = create_embedder(self.config)
+        else:
+            self.embedder = get_embedder(
+                model_name=self.config.embed_model,
+                batch_size=self.config.embed_batch_size,
+                quantized=self.config.embed_quantized,
+                dimension=self.config.embed_dimension,
+            )
 
         self.reranker = Reranker(
-            model_name=self.config.reranker_model, cache_ttl=self.config.rerank_cache_ttl
+            model_name=self.config.reranker_model,
+            cache_ttl=self.config.rerank_cache_ttl,
+            batch_size=getattr(self.config, "rerank_batch_size", 32),
+            concurrency=getattr(self.config, "rerank_concurrency", 1),
+            device=getattr(self.config, "rerank_device", None),
+            queue_timeout_ms=getattr(self.config, "rerank_queue_timeout_ms", 50.0),
+            max_pair_tokens=getattr(self.config, "rerank_max_pair_tokens", 128),
+            preload=bool(getattr(self.config, "rerank_preload", False)),
+            backend=getattr(self.config, "rerank_backend", "torch"),
+            int8=bool(getattr(self.config, "rerank_int8", False)),
         )
 
         self.retriever = HybridRetriever(
@@ -273,8 +300,27 @@ class MemoryClient:
             bm25_max_tenants=self.config.bm25_max_tenants,
             bm25_rebuild_page_size=self.config.bm25_rebuild_page_size,
             search_workers=self.config.retrieval_search_workers,
+            bm25_backend=getattr(self.config, "bm25_backend", "auto"),
+            bm25_max_bytes=getattr(self.config, "bm25_max_bytes", 64 * 1024 * 1024),
+            bm25_max_documents=getattr(self.config, "bm25_max_documents", 200000),
+            profile=getattr(self.config, "retrieval_profile", "balanced"),
+            lexical_db_path=resolve_lexical_db_path(self.config),
+            lexical_cache_kib=int(getattr(self.config, "lexical_cache_kib", 32768)),
+            rerank_gating=bool(getattr(self.config, "rerank_gating", True)),
+            rerank_exact_bypass=bool(getattr(self.config, "rerank_exact_bypass", True)),
+            rerank_deadline_ms=float(getattr(self.config, "rerank_deadline_ms", 150.0)),
+            rerank_queue_timeout_ms=float(
+                getattr(self.config, "rerank_queue_timeout_ms", 50.0)
+            ),
+            rerank_max_pair_tokens=int(getattr(self.config, "rerank_max_pair_tokens", 256)),
+            rerank_pre_confidence_threshold=getattr(
+                self.config, "rerank_pre_confidence_threshold", None
+            ),
             # graph_retriever and feedback_manager are wired after their initialization below
         )
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None:
+            self.retriever.configure_lexical_sync(coordinator.store)
 
         # LLM (optional)
         self.llm = _initialize_llm(self.config)
@@ -451,7 +497,7 @@ class MemoryClient:
             qdrant_store=self.qdrant,
             embedder=self.embedder,
             llm=self.llm,
-            collection_name="hippocampai_sessions",
+            collection_name=getattr(self.config, "collection_sessions", "hippocampai_sessions"),
         )
 
         # Scheduler (optional)
@@ -602,6 +648,9 @@ class MemoryClient:
 
         # Auto-enrich with semantic categorization
         memory = self.categorizer.enrich_memory_with_categories(memory)
+        from hippocampai.pipeline.quality import apply_poisoning_guard
+
+        apply_poisoning_guard(memory)
         memory.calculate_size_metrics()
         return memory
 
@@ -677,6 +726,95 @@ class MemoryClient:
         """
         return self.qdrant.write_lock(user_id)
 
+    def _get_provenance_index(self) -> ProvenanceReferenceIndex:
+        index = getattr(self, "_provenance_index", None)
+        if index is None:
+            index = ProvenanceReferenceIndex(getattr(self, "lifecycle_store", None))
+            self._provenance_index = index
+        return index
+
+    def _index_provenance_references(self, memory: Memory) -> None:
+        if not isinstance(getattr(memory, "metadata", None), dict):
+            return
+        index = self._get_provenance_index()
+        refs = index.referenced_ids(memory.id, memory.metadata)
+        if refs or index.memory_exists(memory.id):
+            try:
+                index.record_memory(memory.id, memory.user_id, memory.metadata)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Provenance index update failed for %s: %s", memory.id, exc)
+
+    def _get_deletion_workflows(self) -> DeletionWorkflowStore:
+        workflows = getattr(self, "_deletion_workflows", None)
+        if workflows is None:
+            workflows = DeletionWorkflowStore(getattr(self, "lifecycle_store", None))
+            self._deletion_workflows = workflows
+        return workflows
+
+    @staticmethod
+    def _mutation_owner(prefix: str = "client") -> str:
+        return f"{socket.gethostname()}:{os.getpid()}:{prefix}:{uuid4().hex[:12]}"
+
+    def _visibility_excluded_ids(self, user_id: str, memory_ids: list[str]) -> set[str]:
+        """Candidate-scoped tombstone + TMS visibility checks (no full history load)."""
+        ids = [str(mid) for mid in memory_ids]
+        if not ids:
+            return set()
+        excluded: set[str] = set()
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None:
+            try:
+                excluded |= coordinator.store.get_tombstoned_ids_among(ids, user_id)
+            except Exception:  # noqa: BLE001
+                pass
+        truth = getattr(self, "truth_maintenance", None)
+        if truth is not None:
+            try:
+                checker = getattr(truth, "get_inactive_ids_among", None)
+                if callable(checker):
+                    excluded |= checker(ids)
+                else:
+                    for memory_id in ids:
+                        belief = truth.get_belief_by_memory(memory_id)
+                        if belief is not None and belief.state.value != "active":
+                            excluded.add(memory_id)
+            except Exception:  # noqa: BLE001
+                pass
+        return excluded
+
+    def _restore_latest_committed_sync(
+        self,
+        memory_id: str,
+        collection: str,
+        owner: Optional[str],
+        coordinator: MemoryMutationCoordinator,
+    ) -> None:
+        """Best-effort restoration of the last committed snapshot after a stale write."""
+        try:
+            latest = coordinator.restore_latest_committed(memory_id)
+            if coordinator.is_tombstoned(memory_id) or (
+                isinstance(latest, dict) and latest.get("deleted") is True
+            ):
+                self.qdrant.delete(collection_name=collection, ids=[memory_id])
+                self.retriever.remove_from_corpus([memory_id], collection, user_id=owner)
+                self.kv_store.delete_memory(memory_id)
+                return
+            if isinstance(latest, dict) and latest.get("id") and latest.get("text"):
+                restored = Memory(**latest)
+                vector = self.embedder.encode_single(restored.text)
+                self.qdrant.upsert(
+                    collection_name=collection,
+                    id=restored.id,
+                    vector=vector,
+                    payload=restored.model_dump(mode="json"),
+                )
+                self.retriever.update_in_corpus(
+                    restored.id, restored.text, collection, user_id=restored.user_id
+                )
+                self.kv_store.set_memory(restored.id, restored.model_dump(mode="json"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not restore committed snapshot for %s: %s", memory_id, exc)
+
     def _store_unless_duplicate(
         self, memory: Memory, trace_id: str, user_id: str, lock: WriteLock, vector: np.ndarray
     ) -> tuple[Memory, Optional[str]]:
@@ -706,6 +844,11 @@ class MemoryClient:
         )
         coordinator = getattr(self, "mutation_coordinator", None)
         durable_operation_id: Optional[str] = None
+        mutation_owner = self._mutation_owner("remember")
+        fencing_token: Optional[int] = None
+        lease_seconds = float(
+            getattr(getattr(self, "config", None), "mutation_lease_seconds", 60.0)
+        )
         if coordinator is not None:
             coordinator.ensure_not_tombstoned(memory.id)
             payload = {
@@ -718,26 +861,48 @@ class MemoryClient:
                 operation="create",
                 payload=payload,
                 request_digest=request_hash({"op": "create", **payload}),
+                claim_owner=mutation_owner,
+                lease_seconds=lease_seconds,
             )
             durable_operation_id = record.operation_id
+            fencing_token = record.fencing_token
         try:
             collection = self._store_memory_in_qdrant(memory, trace_id, vector)
             self.retriever.add_to_corpus(memory.id, memory.text, collection, user_id=memory.user_id)
         except Exception as exc:
             if coordinator is not None and durable_operation_id is not None:
-                coordinator.fail(durable_operation_id, str(exc), retryable=True)
+                try:
+                    coordinator.fail(
+                        durable_operation_id,
+                        str(exc),
+                        retryable=True,
+                        fencing_token=fencing_token,
+                        owner=mutation_owner,
+                    )
+                except StaleOperationError:
+                    pass
             raise
         if coordinator is not None and durable_operation_id is not None:
-            coordinator.complete(
-                durable_operation_id,
-                result=memory.model_dump(mode="json"),
-                mark_version={
-                    "memory_id": memory.id,
-                    "user_id": memory.user_id,
-                    "create": True,
-                    "deleted": False,
-                },
-            )
+            try:
+                coordinator.complete(
+                    durable_operation_id,
+                    result=memory.model_dump(mode="json"),
+                    mark_version={
+                        "memory_id": memory.id,
+                        "user_id": memory.user_id,
+                        "collection": collection,
+                        "create": True,
+                        "deleted": False,
+                    },
+                    fencing_token=fencing_token,
+                    owner=mutation_owner,
+                )
+            except StaleOperationError:
+                self._restore_latest_committed_sync(
+                    memory.id, collection, memory.user_id, coordinator
+                )
+                raise
+        self._index_provenance_references(memory)
         return memory, collection
 
     def _store_memory_in_qdrant(self, memory: Memory, trace_id: str, vector: np.ndarray) -> str:
@@ -1234,63 +1399,43 @@ class MemoryClient:
         try:
             # Rebuild BM25 if needed (sync client is single-process; no Redis
             # version check required pass last_write_ts=0.0 so only None-check fires)
-            if self.retriever.needs_bm25_rebuild(user_id):
+            coordinator = getattr(self, "mutation_coordinator", None)
+            durable_version = 0.0
+            if coordinator is not None:
+                try:
+                    durable_version = float(coordinator.store.get_user_write_version(user_id))
+                except Exception:  # noqa: BLE001
+                    durable_version = 0.0
+            if self.retriever.needs_bm25_rebuild(user_id, durable_version):
                 self.telemetry.add_event(trace_id, "bm25_rebuild", status="in_progress")
-                self.retriever.rebuild_bm25(user_id)
+                self.retriever.rebuild_bm25(user_id, durable_version)
                 self.telemetry.add_event(trace_id, "bm25_rebuild", status="success")
 
             self.telemetry.add_event(trace_id, "hybrid_retrieval", status="in_progress")
+            profile_name = getattr(self.retriever, "profile", "balanced")
             search_mode = (
                 SearchMode.GRAPH_HYBRID
-                if self.config.enable_graph_retrieval and self.graph_retriever is not None
+                if profile_name == "deep"
+                and self.config.enable_graph_retrieval
+                and self.graph_retriever is not None
                 else SearchMode.HYBRID
             )
-            candidate_k = k
-            coordinator = getattr(self, "mutation_coordinator", None)
-            tombstoned_ids = (
-                coordinator.store.get_tombstone_ids(user_id) if coordinator is not None else set()
+            visibility_filter = lambda pairs: self._visibility_excluded_ids(  # noqa: E731
+                user_id, [str(doc_id) for doc_id, _payload in pairs]
             )
-            if self.truth_maintenance:
-                inactive_ids = self.truth_maintenance.get_inactive_memory_ids(user_id)
-                excluded_count = len(inactive_ids) + len(tombstoned_ids)
-                if excluded_count:
-                    candidate_k = min(k + excluded_count, max(k, self.config.top_k_qdrant))
-            elif tombstoned_ids:
-                candidate_k = min(k + len(tombstoned_ids), max(k, self.config.top_k_qdrant))
             results = cast(
                 list[Any],
                 self.retriever.retrieve(
                     query=query,
                     user_id=user_id,
                     session_id=session_id,
-                    k=candidate_k,
+                    k=k,
                     filters=filters,
                     search_mode=search_mode,
+                    enable_reranking=getattr(self.config, "enable_reranking", True),
+                    visibility_filter=visibility_filter,
                 ),
-            )
-            if tombstoned_ids:
-                results = cast(
-                    list[Any],
-                    [result for result in results if str(result.memory.id) not in tombstoned_ids],
-                )
-            if self.truth_maintenance:
-                from hippocampai.pipeline.truth_maintenance import BeliefState
-
-                results = cast(
-                    list[Any],
-                    [
-                        result
-                        for result in results
-                        if (
-                            belief := self.truth_maintenance.get_belief_by_memory(
-                                str(result.memory.id)
-                            )
-                        )
-                        is None
-                        or belief.state == BeliefState.ACTIVE
-                    ],
-                )
-            results = results[:k]
+            )[:k]
             self.telemetry.add_event(
                 trace_id, "hybrid_retrieval", status="success", results_count=len(results)
             )
@@ -1348,6 +1493,7 @@ class MemoryClient:
                         user_id=user_id,
                         context_text=query,
                     )
+                    prospective_results: list[RetrievalResult] = []
                     for intent in triggered_intents:
                         prospective_memory = Memory(
                             text=f"[Prospective] {intent.intent_text}: {intent.action_description}",
@@ -1357,17 +1503,24 @@ class MemoryClient:
                             tags=intent.tags,
                             metadata={"prospective_intent_id": intent.id},
                         )
-                        results.append(
+                        prospective_results.append(
                             RetrievalResult(
                                 memory=prospective_memory,
-                                score=intent.priority / 10.0,
+                                score=float(intent.priority) / 10.0,
                                 breakdown={"source": "prospective"},
                             )
                         )
-                    if triggered_intents:
+                    if prospective_results:
+                        # Triggered reminders share the same top-k budget as memories.
+                        results = sorted(
+                            [*results, *prospective_results],
+                            key=lambda item: item.score,
+                            reverse=True,
+                        )[:k]
                         logger.info(
-                            f"Prospective memory: {len(triggered_intents)} intent(s) "
-                            f"triggered for user {user_id}"
+                            "Prospective memory: %d intent(s) triggered for user %s",
+                            len(prospective_results),
+                            user_id,
                         )
                 except Exception as prosp_err:
                     logger.warning(f"Prospective memory evaluation failed: {prosp_err}")
@@ -1630,12 +1783,14 @@ class MemoryClient:
         """Apply updates to memory and return new vector if text changed."""
         vector = None
         if text is not None:
+            changed = text != memory.text
             memory.text = text
             memory.calculate_size_metrics()
             self.telemetry.track_memory_size(memory.text_length, memory.token_count)
-            self.telemetry.add_event(trace_id, "re_embedding", status="in_progress")
-            vector = self.embedder.encode_single(text)
-            self.telemetry.add_event(trace_id, "re_embedding", status="success")
+            if changed:
+                self.telemetry.add_event(trace_id, "re_embedding", status="in_progress")
+                vector = self.embedder.encode_single(text)
+                self.telemetry.add_event(trace_id, "re_embedding", status="success")
 
         if importance is not None:
             memory.importance = importance
@@ -1772,6 +1927,11 @@ class MemoryClient:
             )
 
             durable_operation_id: Optional[str] = None
+            mutation_owner = self._mutation_owner("update")
+            fencing_token: Optional[int] = None
+            lease_seconds = float(
+                getattr(getattr(self, "config", None), "mutation_lease_seconds", 60.0)
+            )
             if coordinator is not None:
                 update_payload = {
                     "memory": memory.model_dump(mode="json"),
@@ -1783,8 +1943,11 @@ class MemoryClient:
                     operation="update",
                     payload=update_payload,
                     request_digest=request_hash({"op": "update", **update_payload}),
+                    claim_owner=mutation_owner,
+                    lease_seconds=lease_seconds,
                 )
                 durable_operation_id = record.operation_id
+                fencing_token = record.fencing_token
 
             # Update in Qdrant
             self.telemetry.add_event(trace_id, "update_vector_store", status="in_progress")
@@ -1808,7 +1971,18 @@ class MemoryClient:
                     )
             except Exception as exc:
                 if coordinator is not None and durable_operation_id is not None:
-                    coordinator.fail(durable_operation_id, str(exc), retryable=True)
+                    try:
+                        coordinator.fail(
+                            durable_operation_id,
+                            str(exc),
+                            retryable=True,
+                            fencing_token=fencing_token,
+                            owner=mutation_owner,
+                        )
+                    except StaleOperationError:
+                        self._restore_latest_committed_sync(
+                            memory_id, collection, memory.user_id, coordinator
+                        )
                 raise
             self.telemetry.add_event(trace_id, "update_vector_store", status="success")
             self.kv_store.set_memory(memory.id, memory.model_dump(mode="json"))
@@ -1828,15 +2002,29 @@ class MemoryClient:
                         trace_id, status="error", result={"error": "not_found"}
                     )
                     return None
-                coordinator.complete(
-                    durable_operation_id,
-                    result=memory.model_dump(mode="json"),
-                    mark_version={
-                        "memory_id": memory.id,
-                        "user_id": memory.user_id,
-                        "create": False,
-                        "deleted": False,
-                    },
+                try:
+                    coordinator.complete(
+                        durable_operation_id,
+                        result=memory.model_dump(mode="json"),
+                        mark_version={
+                            "memory_id": memory.id,
+                            "user_id": memory.user_id,
+                            "collection": collection,
+                            "create": False,
+                            "deleted": False,
+                        },
+                        fencing_token=fencing_token,
+                        owner=mutation_owner,
+                    )
+                except StaleOperationError:
+                    self._restore_latest_committed_sync(
+                        memory_id, collection, memory.user_id, coordinator
+                    )
+                    raise
+            self._index_provenance_references(memory)
+            if text is not None and text != previous_snapshot.get("text"):
+                self.invalidate_derived_memories(
+                    memory.user_id, memory.id, delete_when_invalid=False
                 )
             if self.truth_maintenance:
                 self.truth_maintenance.update_memory_belief(
@@ -1931,6 +2119,8 @@ class MemoryClient:
         memory_id: str,
         memory: Optional[Memory] = None,
         user_id: Optional[str] = None,
+        *,
+        delete_when_invalid: bool = False,
     ) -> None:
         """Best-effort cleanup of derived state owned by this client instance.
 
@@ -1938,9 +2128,13 @@ class MemoryClient:
         lazily constructed MemoryClient used by graph/session/prospective routes)
         after a memory delete or tombstone.
         """
-        self._forget_memory_artifacts(memory_id, memory, user_id)
+        self._forget_memory_artifacts(
+            memory_id, memory, user_id, delete_when_invalid=delete_when_invalid
+        )
         try:
-            self.telemetry.forget_memory(memory_id)
+            self.telemetry.forget_memory(
+                memory_id, forgotten_texts=[memory.text] if memory is not None else None
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Telemetry cleanup failed for deleted memory %s: %s", memory_id, exc)
 
@@ -1949,6 +2143,8 @@ class MemoryClient:
         memory_id: str,
         memory: Optional[Memory],
         user_id: Optional[str],
+        *,
+        delete_when_invalid: bool = False,
     ) -> None:
         """Invalidate every derived store/cache that can retain a deleted memory."""
         owner = memory.user_id if memory is not None else user_id
@@ -1958,6 +2154,14 @@ class MemoryClient:
             self.kv_store.delete_memory(memory_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Cache cleanup failed for deleted memory %s: %s", memory_id, exc)
+
+        lifecycle_store = getattr(self, "lifecycle_store", None)
+        if lifecycle_store is not None:
+            try:
+                lifecycle_store.purge_memory_state(memory_id)
+                lifecycle_store.delete("deletion_visibility", memory_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Lifecycle state cleanup failed for %s: %s", memory_id, exc)
 
         try:
             self.graph.remove_memory(memory_id)
@@ -2015,6 +2219,9 @@ class MemoryClient:
             logger.warning("Bi-temporal cleanup failed for deleted memory %s: %s", memory_id, exc)
 
         try:
+            self.invalidate_derived_memories(
+                owner, memory_id, delete_when_invalid=delete_when_invalid
+            )
             self._scrub_provenance_references(owner, memory_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Provenance cleanup failed for deleted memory %s: %s", memory_id, exc)
@@ -2038,10 +2245,73 @@ class MemoryClient:
                     "Version/audit cleanup failed for deleted memory %s: %s", memory_id, exc
                 )
 
+    def invalidate_derived_memories(
+        self,
+        owner: Optional[str],
+        memory_id: str,
+        *,
+        delete_when_invalid: bool = False,
+    ) -> dict[str, Any]:
+        """Mark/delete derived memories whose evidence source changed or vanished."""
+        if not owner or not memory_id:
+            return {}
+        from hippocampai.pipeline.lineage import invalidate_derived_memories
+
+        try:
+            index = self._get_provenance_index()
+        except Exception:  # noqa: BLE001
+            return {}
+        return invalidate_derived_memories(
+            index,
+            owner,
+            memory_id,
+            collections=[self.config.collection_facts, self.config.collection_prefs],
+            get_point=lambda collection, point_id: self.qdrant.get(collection, point_id),
+            update_point=lambda collection, point_id, payload: bool(
+                self.qdrant.update(collection_name=collection, id=point_id, payload=payload)
+            ),
+            delete_point=lambda collection, point_id: self.qdrant.delete(
+                collection_name=collection, ids=[point_id]
+            ),
+            cache_payload=lambda point_id, payload: self.kv_store.set_memory(point_id, payload),
+            delete_when_invalid=delete_when_invalid,
+            exempt_derived_ids=set(getattr(self, "_lineage_invalidation_exempt_ids", set())),
+        )
+
     def _scrub_provenance_references(self, owner: Optional[str], memory_id: str) -> int:
         """Remove forgotten memory IDs from remaining memories' lineage metadata."""
         if not owner or self.provenance_tracker is None:
             return 0
+        from hippocampai.pipeline.provenance_tracker import ProvenanceTracker
+
+        indexed = hasattr(self, "_provenance_index") or hasattr(self, "lifecycle_store")
+        if indexed:
+            index = self._get_provenance_index()
+            removed = index.remove_memory(memory_id, owner)
+            updated = 0
+            for child_id in removed.get("children_to_scrub", []):
+                for collection in [self.config.collection_facts, self.config.collection_prefs]:
+                    point = self.qdrant.get(collection, child_id)
+                    if not point:
+                        continue
+                    payload = dict(point.get("payload") or {})
+                    metadata = dict(payload.get("metadata") or {})
+                    if ProvenanceTracker.scrub_forgotten_references(metadata, [memory_id]):
+                        payload["metadata"] = metadata
+                        if self.qdrant.update(
+                            collection_name=collection,
+                            id=str(child_id),
+                            payload=payload,
+                        ):
+                            updated += 1
+                            try:
+                                self.kv_store.set_memory(str(child_id), payload)
+                            except Exception:  # noqa: BLE001
+                                logger.debug("Could not refresh cache for %s", child_id)
+                    break
+            return updated
+
+        # Legacy fallback for callers constructed without durable lifecycle state.
         updated = 0
         for collection in [self.config.collection_facts, self.config.collection_prefs]:
             points = self.qdrant.scroll_all(
@@ -2068,10 +2338,26 @@ class MemoryClient:
                             logger.debug("Could not refresh cache for %s", point["id"])
         return updated
 
+    def rebuild_provenance_index(self, user_id: str) -> int:
+        """Explicit one-time rebuild of reverse lineage references for legacy records."""
+        index = self._get_provenance_index()
+        rebuilt = 0
+        for collection in [self.config.collection_facts, self.config.collection_prefs]:
+            for point in self.qdrant.scroll_all(
+                collection_name=collection, filters={"user_id": user_id}, page_size=1000
+            ):
+                payload = point.get("payload") or {}
+                metadata = payload.get("metadata") or {}
+                memory_id = str(point.get("id"))
+                if memory_id and index.referenced_ids(memory_id, metadata):
+                    index.record_memory(memory_id, user_id, metadata)
+                    rebuilt += 1
+        return rebuilt
+
     def delete_memory(
         self, memory_id: str, user_id: Optional[str] = None, raise_on_error: bool = False
     ) -> bool:
-        """Delete a memory by ID.
+        """Delete a memory by ID through the durable staged deletion workflow.
 
         Returns False if the memory does not exist or belongs to someone other than
         ``user_id``. A failed delete also returns False, unless ``raise_on_error`` is set.
@@ -2089,39 +2375,40 @@ class MemoryClient:
         user_id: Optional[str] = None,
         raise_on_error: bool = False,
         reason: str = "deleted",
+        *,
+        deletion_mode: Optional[DeletionMode] = None,
+        purge_snapshots: bool = False,
     ) -> bool:
-        """Delete implementation with an explicit durable tombstone reason."""
-        # Start telemetry trace
+        """Delete implementation with durable mode and staged workflow."""
         trace_id = self.telemetry.start_trace(
             operation=OperationType.DELETE,
             user_id=user_id or "system",
             memory_id=memory_id,
         )
-
+        mode = deletion_mode or DeletionMode.from_reason(reason)
         try:
             coordinator = getattr(self, "mutation_coordinator", None)
             if coordinator is not None and coordinator.is_tombstoned(memory_id):
                 logger.warning(f"Memory {memory_id} is already durably deleted")
                 self.telemetry.end_trace(trace_id, status="error", result={"error": "not_found"})
                 return False
-            # Try both collections
             deleted = False
             deleted_memory: Optional[Memory] = None
             for coll in [self.config.collection_facts, self.config.collection_prefs]:
                 self.telemetry.add_event(trace_id, f"delete_from_{coll}", status="in_progress")
-                # Check if exists first
                 memory_data = self.qdrant.get(coll, memory_id, raise_on_error=raise_on_error)
                 if memory_data:
-                    # Verify user_id if provided
                     if user_id and memory_data["payload"].get("user_id") != user_id:
                         logger.warning(
-                            f"User {user_id} attempted to delete memory {memory_id} owned by {memory_data['payload'].get('user_id')}"
+                            "User %s attempted to delete memory %s owned by %s",
+                            user_id,
+                            memory_id,
+                            memory_data["payload"].get("user_id"),
                         )
                         self.telemetry.end_trace(
                             trace_id, status="error", result={"error": "unauthorized"}
                         )
                         return False
-
                     try:
                         deleted_memory = Memory(**memory_data["payload"])
                     except Exception:
@@ -2132,15 +2419,22 @@ class MemoryClient:
                         else str(memory_data["payload"].get("user_id") or "unknown")
                     )
                     durable_operation_id: Optional[str] = None
+                    mutation_owner = self._mutation_owner("delete")
+                    fencing_token: Optional[int] = None
+                    lease_seconds = float(
+                        getattr(getattr(self, "config", None), "mutation_lease_seconds", 60.0)
+                    )
                     if coordinator is not None:
-                        if deleted_memory is not None:
-                            delete_memory_dump = deleted_memory.model_dump(mode="json")
-                        else:
-                            delete_memory_dump = memory_data["payload"]
+                        delete_memory_dump = (
+                            deleted_memory.model_dump(mode="json")
+                            if deleted_memory is not None
+                            else memory_data["payload"]
+                        )
                         delete_payload = {
                             "memory": delete_memory_dump,
                             "collection": coll,
                             "reason": reason,
+                            "mode": mode.value,
                         }
                         record, _ = coordinator.begin(
                             user_id=delete_owner,
@@ -2148,47 +2442,82 @@ class MemoryClient:
                             operation="delete",
                             payload=delete_payload,
                             request_digest=request_hash({"op": "delete", **delete_payload}),
+                            claim_owner=mutation_owner,
+                            lease_seconds=lease_seconds,
                             tombstone_reason=reason,
-                            tombstone_metadata={"reason": reason},
-                        )
-                        durable_operation_id = record.operation_id
-                    try:
-                        self.qdrant.delete(collection_name=coll, ids=[memory_id])
-                        self.retriever.remove_from_corpus([memory_id], coll, user_id=delete_owner)
-                    except Exception as exc:
-                        if coordinator is not None and durable_operation_id is not None:
-                            coordinator.fail(durable_operation_id, str(exc), retryable=True)
-                        raise
-                    if coordinator is not None and durable_operation_id is not None:
-                        coordinator.complete(
-                            durable_operation_id,
-                            result={"deleted": True, "memory_id": memory_id, "reason": reason},
-                            mark_version={
-                                "memory_id": memory_id,
-                                "user_id": delete_owner,
-                                "deleted": True,
-                                "create": False,
+                            tombstone_metadata={
+                                "reason": reason,
+                                "mode": mode.value,
+                                "content_scrubbed": False,
                             },
                         )
+                        durable_operation_id = record.operation_id
+                        fencing_token = record.fencing_token
+                    try:
+                        workflow_state = self._run_deletion_workflow_sync(
+                            memory=deleted_memory
+                            or Memory(id=memory_id, text="", user_id=delete_owner, type="fact"),
+                            collection=coll,
+                            mode=mode,
+                            reason=reason,
+                            purge_snapshots=purge_snapshots,
+                            verify_text=deleted_memory is not None,
+                            active_operation_id=durable_operation_id,
+                        )
+                    except Exception as exc:
+                        if coordinator is not None and durable_operation_id is not None:
+                            try:
+                                coordinator.fail(
+                                    durable_operation_id,
+                                    str(exc),
+                                    retryable=True,
+                                    fencing_token=fencing_token,
+                                    owner=mutation_owner,
+                                )
+                            except StaleOperationError:
+                                pass
+                        raise
+                    if coordinator is not None and durable_operation_id is not None:
+                        try:
+                            coordinator.complete(
+                                durable_operation_id,
+                                result={
+                                    "deleted": True,
+                                    "memory_id": memory_id,
+                                    "reason": reason,
+                                    "mode": mode.value,
+                                    "workflow_status": workflow_state.get("status"),
+                                },
+                                mark_version={
+                                    "memory_id": memory_id,
+                                    "user_id": delete_owner,
+                                    "collection": coll,
+                                    "deleted": True,
+                                    "create": False,
+                                },
+                                fencing_token=fencing_token,
+                                owner=mutation_owner,
+                            )
+                        except StaleOperationError:
+                            self._restore_latest_committed_sync(
+                                memory_id, coll, delete_owner, coordinator
+                            )
+                            return False
                     deleted = True
                     self.telemetry.add_event(trace_id, f"delete_from_{coll}", status="success")
                     break
                 self.telemetry.add_event(trace_id, f"delete_from_{coll}", status="not_found")
 
             if deleted:
-                self._forget_memory_artifacts(memory_id, deleted_memory, user_id)
+                if mode is DeletionMode.HARD_FORGET:
+                    try:
+                        self._get_deletion_workflows().scrub_metadata(memory_id)
+                    except Exception:  # noqa: BLE001
+                        logger.debug("Deletion workflow metadata scrub skipped for %s", memory_id)
                 logger.info(f"Deleted memory: {memory_id}")
                 self.telemetry.end_trace(
                     trace_id, status="success", result={"memory_id": memory_id}
                 )
-                try:
-                    self.telemetry.forget_memory(memory_id)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "Telemetry cleanup failed for deleted memory %s: %s", memory_id, exc
-                    )
-
-                # Track memory deletion event
                 try:
                     from hippocampai.monitoring.memory_tracker import (
                         MemoryEventSeverity,
@@ -2207,19 +2536,14 @@ class MemoryClient:
                     )
                 except Exception as track_err:
                     logger.warning(f"Failed to track memory deletion: {track_err}")
-
-                # Track Prometheus metrics
                 try:
                     from hippocampai.monitoring.prometheus_metrics import (
                         memory_operations_total,
                     )
 
                     memory_operations_total.labels(operation="delete", status="success").inc()
-                    # We don't have memory_type here, so we'll skip memories_deleted_total for now
                 except Exception as metrics_err:
                     logger.warning(f"Failed to track Prometheus delete metrics: {metrics_err}")
-
-                # Evaluate triggers for deletion
                 if self.config.enable_triggers:
                     try:
                         from hippocampai.triggers.trigger_manager import TriggerEvent as _TE
@@ -2231,12 +2555,10 @@ class MemoryClient:
                         )
                     except Exception as trigger_err:
                         logger.warning(f"Trigger evaluation failed on delete: {trigger_err}")
-
                 return True
             logger.warning(f"Memory {memory_id} not found")
             self.telemetry.end_trace(trace_id, status="error", result={"error": "not_found"})
             return False
-
         except Exception as e:
             logger.error(f"Failed to delete memory {memory_id}: {e}")
             self.telemetry.end_trace(trace_id, status="error", result={"error": str(e)})
@@ -2251,18 +2573,381 @@ class MemoryClient:
         raise_on_error: bool = False,
         purge_snapshots: bool = True,
     ) -> bool:
-        """Forget a memory and invalidate derived state.
+        """Hard-forget a memory and verify erasure from live engine storage layers.
 
         Qdrant snapshots are purged by default because collection snapshots are
-        not tenant-scoped and could otherwise resurrect forgotten content.
-        Set ``purge_snapshots=False`` only when snapshots are managed separately.
+        not tenant-scoped and could otherwise resurrect forgotten content. Set
+        ``purge_snapshots=False`` only when snapshots are managed separately.
+        Immutable backups and external exports are explicitly recorded as outside
+        live-engine erasure; see ``docs/FORGETTING.md``.
         """
-        deleted = self.delete_memory(memory_id, user_id=user_id, raise_on_error=raise_on_error)
-        if deleted and purge_snapshots:
-            result = self.purge_snapshots()
-            for error in result.get("errors", []):
-                logger.warning("Snapshot purge failed during forget: %s", error)
-        return deleted
+        if "delete_memory" in getattr(self, "__dict__", {}):
+            deleted = self.delete_memory(memory_id, user_id=user_id, raise_on_error=raise_on_error)
+            if deleted and purge_snapshots:
+                self.purge_snapshots()
+            return bool(deleted)
+        return self._delete_memory(
+            memory_id,
+            user_id=user_id,
+            raise_on_error=raise_on_error,
+            reason="hard_forgotten",
+            deletion_mode=DeletionMode.HARD_FORGET,
+            purge_snapshots=purge_snapshots,
+        )
+
+    def get_deletion_status(self, memory_id: str) -> Optional[dict[str, Any]]:
+        """Return persistent staged-deletion progress for *memory_id*."""
+        return self._get_deletion_workflows().status(memory_id)
+
+    def resume_deletion(
+        self,
+        memory_id: str,
+        *,
+        user_id: Optional[str] = None,
+        purge_snapshots: bool = False,
+    ) -> Optional[dict[str, Any]]:
+        """Resume an interrupted staged deletion from the last completed stage."""
+        workflows = self._get_deletion_workflows()
+        state = workflows.status(memory_id)
+        if state is None:
+            return None
+        owner = user_id or state.get("user_id") or "unknown"
+        mode = DeletionMode(state.get("mode", DeletionMode.DELETION.value))
+        reason = str(state.get("reason") or mode.value)
+        collection = str(state.get("collection") or self.config.collection_facts)
+        placeholder = Memory(
+            id=memory_id,
+            text="",
+            user_id=owner,
+            session_id=state.get("session_id"),
+            type=state.get("memory_type") or "fact",
+            metadata={},
+        )
+        return self._run_deletion_workflow_sync(
+            memory=placeholder,
+            collection=collection,
+            mode=mode,
+            reason=reason,
+            purge_snapshots=purge_snapshots,
+            verify_text=False,
+        )
+
+    def _run_deletion_workflow_sync(
+        self,
+        *,
+        memory: Memory,
+        collection: str,
+        mode: DeletionMode,
+        reason: str,
+        purge_snapshots: bool = False,
+        verify_text: bool = True,
+        active_operation_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        coordinator = getattr(self, "mutation_coordinator", None)
+        workflows = self._get_deletion_workflows()
+        owner = memory.user_id
+        memory_id = memory.id
+        needle = memory.text if verify_text and memory.text else None
+
+        def stage_visibility() -> dict[str, Any]:
+            tombstoned = bool(coordinator is not None and coordinator.is_tombstoned(memory_id))
+            try:
+                self.kv_store.delete_memory(memory_id)
+            except Exception:  # noqa: BLE001
+                pass
+            return {"tombstoned": tombstoned, "visibility_revoked": True}
+
+        def stage_vector() -> dict[str, Any]:
+            self.qdrant.delete(collection_name=collection, ids=[memory_id])
+            return {"vector_deleted": True}
+
+        def stage_lexical() -> dict[str, Any]:
+            self.retriever.remove_from_corpus([memory_id], collection, user_id=owner)
+            return {"lexical_removed": True}
+
+        def stage_lifecycle() -> dict[str, Any]:
+            self.forget_memory_artifacts(
+                memory_id,
+                memory,
+                owner,
+                delete_when_invalid=(mode is DeletionMode.HARD_FORGET),
+            )
+            try:
+                self.telemetry.forget_memory(
+                    memory_id, forgotten_texts=[memory.text] if memory.text else None
+                )
+                if mode is DeletionMode.HARD_FORGET and owner:
+                    self.telemetry.forget_user(owner)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Telemetry cleanup failed for deleted memory %s: %s", memory_id, exc)
+            lifecycle_store = getattr(self, "lifecycle_store", None)
+            try:
+                export_result = scrub_registered_exports(lifecycle_store, self, owner, memory_id)
+            except Exception as exc:  # noqa: BLE001
+                export_result = {"exports_scanned": 0, "records_removed": 0, "export_errors": 1}
+                logger.warning("Export scrub failed for %s: %s", memory_id, exc)
+            jobs_scrubbed = 0
+            jobs_path = getattr(getattr(self, "config", None), "jobs_sqlite_path", None)
+            if jobs_path:
+                try:
+                    from hippocampai.jobs.queue import scrub_jobs_database
+
+                    jobs_scrubbed = scrub_jobs_database(jobs_path, memory_id, needle=needle or None)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Job payload scrub failed for %s: %s", memory_id, exc)
+            return {
+                "artifacts_cleaned": True,
+                "exports_scanned": int(export_result.get("exports_scanned", 0)),
+                "export_records_removed": int(export_result.get("records_removed", 0)),
+                "jobs_scrubbed": int(jobs_scrubbed),
+            }
+
+        def stage_mutations() -> dict[str, Any]:
+            if coordinator is None:
+                return {"scrubbed": True}
+            counts = coordinator.store.scrub_memory(
+                memory_id, owner, exclude_operation_id=active_operation_id
+            )
+            return {key: int(value) for key, value in counts.items()}
+
+        def stage_cache() -> dict[str, Any]:
+            try:
+                self.kv_store.delete_memory(memory_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Cache cleanup failed for deleted memory %s: %s", memory_id, exc)
+            return {"cache_invalidated": True}
+
+        def stage_backups() -> dict[str, Any]:
+            result: dict[str, Any] = {
+                "immutable_backup_limitation": True,
+                "external_export_limitation": True,
+            }
+            if purge_snapshots and mode is DeletionMode.HARD_FORGET:
+                snapshot_result = self.purge_snapshots()
+                for error in snapshot_result.get("errors", []):
+                    logger.warning("Snapshot purge failed during forget: %s", error)
+                result["snapshots_purged"] = len(snapshot_result.get("deleted", []))
+                result["snapshot_errors"] = len(snapshot_result.get("errors", []))
+            return result
+
+        def stage_verify() -> dict[str, Any]:
+            if coordinator is not None and not coordinator.is_tombstoned(memory_id):
+                raise RuntimeError("Deletion tombstone is missing")
+            getter = getattr(self.qdrant, "get", None)
+            if callable(getter) and getter(collection, memory_id) is not None:
+                raise RuntimeError("Vector record still visible after deletion")
+            if getattr(self, "kv_store", None) is not None:
+                if self.kv_store.get_memory(memory_id) is not None:
+                    raise RuntimeError("In-process cache still contains forgotten memory")
+            graph = getattr(self, "graph", None)
+            if graph is not None and memory_id in getattr(graph, "graph", {}):
+                raise RuntimeError("Knowledge graph still contains forgotten memory node")
+            tms = getattr(self, "truth_maintenance", None)
+            if tms is not None and tms.get_belief_by_memory(memory_id) is not None:
+                raise RuntimeError("Truth maintenance still contains forgotten belief")
+            feedback = getattr(self, "feedback_manager", None)
+            if feedback is not None and feedback.get_feedback_events(memory_id, user_id=owner):
+                raise RuntimeError("Feedback store still contains forgotten memory events")
+            version_control = getattr(self, "version_control", None)
+            if version_control is not None and version_control.get_version_history(memory_id):
+                raise RuntimeError("Version history still contains forgotten memory content")
+            if mode is DeletionMode.HARD_FORGET and needle:
+                if coordinator is not None:
+                    refs = coordinator.store.find_content_references(needle, memory_id=memory_id)
+                    if any(refs.values()):
+                        raise RuntimeError(
+                            "Durable mutation snapshots still contain forgotten text"
+                        )
+                lifecycle_store = getattr(self, "lifecycle_store", None)
+                if lifecycle_store is not None and hasattr(
+                    lifecycle_store, "find_content_references"
+                ):
+                    if lifecycle_store.find_content_references(needle, user_id=owner) > 0:
+                        raise RuntimeError("Lifecycle state still contains forgotten text")
+                telemetry = getattr(self, "telemetry", None)
+                if telemetry is not None and telemetry.enabled:
+                    import json as _json
+
+                    traces_blob = _json.dumps(
+                        {
+                            "traces": telemetry.traces,
+                            "invocations": telemetry.llm_invocations,
+                        },
+                        default=str,
+                    )
+                    if needle in traces_blob:
+                        raise RuntimeError("Telemetry still contains forgotten content")
+                if graph is not None and hasattr(graph, "graph"):
+                    import json as _json
+
+                    graph_blob = _json.dumps(
+                        {
+                            "nodes": list(graph.graph.nodes(data=True)),
+                            "edges": list(graph.graph.edges(data=True)),
+                        },
+                        default=str,
+                    )
+                    if needle in graph_blob:
+                        raise RuntimeError("Knowledge graph still contains forgotten content")
+            return {"verified": True}
+
+        handlers = {
+            "visibility_revoked": stage_visibility,
+            "vector_deleted": stage_vector,
+            "lexical_index_deleted": stage_lexical,
+            "lifecycle_artifacts_cleaned": stage_lifecycle,
+            "mutation_snapshots_scrubbed": stage_mutations,
+            "cache_invalidated": stage_cache,
+            "backup_implications_recorded": stage_backups,
+            "verified": stage_verify,
+        }
+        backup_implications = {
+            "immutable_backup_limitation": True,
+            "external_export_limitation": True,
+            "snapshots_purge_requested": bool(purge_snapshots and mode is DeletionMode.HARD_FORGET),
+            "note": "Immutable backups and external exports are outside live-engine erasure",
+        }
+        return workflows.run(
+            memory_id,
+            user_id=owner,
+            mode=mode,
+            handlers=handlers,
+            metadata={
+                "collection": collection,
+                "session_id": memory.session_id,
+                "reason": reason,
+                "memory_type": memory.type.value
+                if hasattr(memory.type, "value")
+                else str(memory.type),
+            },
+            backup_implications=backup_implications,
+        )
+
+    def soft_delete_memory(self, memory_id: str, user_id: str) -> bool:
+        """Logically hide a memory while keeping it restorable."""
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None and coordinator.is_tombstoned(memory_id):
+            return False
+        for collection in [self.config.collection_facts, self.config.collection_prefs]:
+            point = self.qdrant.get(collection, memory_id)
+            if not point:
+                continue
+            payload = point.get("payload") or {}
+            if payload.get("user_id") != user_id:
+                return False
+            if not self.qdrant.update(
+                collection_name=collection, id=memory_id, payload={"is_deleted": True}
+            ):
+                return False
+            self.kv_store.delete_memory(memory_id)
+            self.retriever.remove_from_corpus([memory_id], collection, user_id=user_id)
+            record = {
+                "memory_id": memory_id,
+                "user_id": user_id,
+                "mode": DeletionMode.LOGICAL.value,
+                "reason": "logical_delete",
+                "collection": collection,
+                "deleted_at": datetime.now(timezone.utc).isoformat(),
+            }
+            lifecycle_store = getattr(self, "lifecycle_store", None)
+            if lifecycle_store is not None:
+                lifecycle_store.put("deletion_visibility", memory_id, record, user_id=user_id)
+            else:
+                fallback = getattr(self, "_logical_deletions_fallback", None)
+                if fallback is None:
+                    fallback = {}
+                    self._logical_deletions_fallback = fallback
+                fallback[memory_id] = record
+            return True
+        return False
+
+    def restore_soft_deleted_memory(self, memory_id: str, user_id: str) -> bool:
+        """Restore a logically deleted memory; durably forgotten IDs stay blocked."""
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None and coordinator.is_tombstoned(memory_id):
+            return False
+        record = None
+        lifecycle_store = getattr(self, "lifecycle_store", None)
+        if lifecycle_store is not None:
+            record = lifecycle_store.get("deletion_visibility", memory_id)
+        if record is None:
+            record = getattr(self, "_logical_deletions_fallback", {}).get(memory_id)
+        if not record or record.get("user_id") != user_id:
+            return False
+        if record.get("mode") != DeletionMode.LOGICAL.value:
+            return False
+        collection = record.get("collection")
+        point = self.qdrant.get(collection, memory_id) if collection else None
+        if point is None:
+            for candidate in [self.config.collection_facts, self.config.collection_prefs]:
+                point = self.qdrant.get(candidate, memory_id)
+                if point is not None:
+                    collection = candidate
+                    break
+        if point is None or (point.get("payload") or {}).get("user_id") != user_id:
+            return False
+        if not self.qdrant.update(
+            collection_name=collection, id=memory_id, payload={"is_deleted": False}
+        ):
+            return False
+        payload = dict(point.get("payload") or {})
+        payload["is_deleted"] = False
+        self.kv_store.set_memory(memory_id, payload)
+        self.retriever.add_to_corpus(
+            memory_id, str(payload.get("text", "")), collection, user_id=user_id
+        )
+        if lifecycle_store is not None:
+            lifecycle_store.delete("deletion_visibility", memory_id)
+        else:
+            getattr(self, "_logical_deletions_fallback", {}).pop(memory_id, None)
+        return True
+
+    def retract_memory(self, memory_id: str, user_id: str, reason: str = "retraction") -> bool:
+        """Retract a memory/belief without creating a deletion tombstone."""
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None and coordinator.is_tombstoned(memory_id):
+            return False
+        for collection in [self.config.collection_facts, self.config.collection_prefs]:
+            point = self.qdrant.get(collection, memory_id)
+            if not point:
+                continue
+            payload = dict(point.get("payload") or {})
+            if payload.get("user_id") != user_id:
+                return False
+            metadata = dict(payload.get("metadata") or {})
+            metadata["retracted"] = True
+            metadata["retraction_reason"] = reason
+            if not self.qdrant.update(
+                collection_name=collection,
+                id=memory_id,
+                payload={"metadata": metadata},
+            ):
+                return False
+            self.kv_store.delete_memory(memory_id)
+            self.retriever.remove_from_corpus([memory_id], collection, user_id=user_id)
+            truth_maintenance = getattr(self, "truth_maintenance", None)
+            if truth_maintenance is not None:
+                try:
+                    belief = truth_maintenance.get_belief_by_memory(memory_id)
+                    if belief is not None:
+                        truth_maintenance.revise_belief(
+                            belief.belief_id, "retracted", reason=reason
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("TMS retraction failed for %s: %s", memory_id, exc)
+            record = {
+                "memory_id": memory_id,
+                "user_id": user_id,
+                "mode": DeletionMode.RETRACTION.value,
+                "reason": reason,
+                "collection": collection,
+                "retracted_at": datetime.now(timezone.utc).isoformat(),
+            }
+            lifecycle_store = getattr(self, "lifecycle_store", None)
+            if lifecycle_store is not None:
+                lifecycle_store.put("deletion_visibility", memory_id, record, user_id=user_id)
+            return True
+        return False
 
     def consistency_status(self) -> dict[str, Any]:
         """Return durable mutation outbox/tombstone/version statistics."""
@@ -2464,6 +3149,14 @@ class MemoryClient:
         """List retention policies configured on this client."""
         return self.retention_manager.get_policies(user_id=user_id, enabled_only=enabled_only)
 
+    def get_retention_policy(self, policy_id: str) -> Optional[Any]:
+        """Get a retention policy by ID."""
+        return self.retention_manager.get_policy(policy_id)
+
+    def update_retention_policy(self, policy_id: str, **updates: Any) -> Optional[Any]:
+        """Update a retention policy by ID."""
+        return self.retention_manager.update_policy(policy_id, **updates)
+
     def delete_retention_policy(self, policy_id: str) -> bool:
         """Delete a retention policy by ID."""
         return self.retention_manager.delete_policy(policy_id)
@@ -2565,7 +3258,10 @@ class MemoryClient:
                 raise_on_error=raise_on_error,
             )
             if result:
-                return Memory(**result["payload"])
+                payload = result["payload"]
+                if payload.get("is_deleted") or (payload.get("metadata") or {}).get("retracted"):
+                    return None
+                return Memory(**payload)
 
             # Try prefs collection
             result = self.qdrant.get(
@@ -2574,7 +3270,10 @@ class MemoryClient:
                 raise_on_error=raise_on_error,
             )
             if result:
-                return Memory(**result["payload"])
+                payload = result["payload"]
+                if payload.get("is_deleted") or (payload.get("metadata") or {}).get("retracted"):
+                    return None
+                return Memory(**payload)
 
             return None
         except Exception as e:
@@ -2677,18 +3376,21 @@ class MemoryClient:
             if "tags" in filters:
                 qdrant_filters["tags"] = filters["tags"]
 
-            coordinator = getattr(self, "mutation_coordinator", None)
-            tombstoned_ids = (
-                coordinator.store.get_tombstone_ids(user_id) if coordinator is not None else set()
-            )
-
             def matches(memory: Memory) -> bool:
                 """Apply the filters that are not part of the Qdrant query."""
-                if memory.id in tombstoned_ids:
-                    return False
                 if not include_expired and memory.is_expired():
                     return False
+                if (
+                    memory.metadata.get("lineage_invalid")
+                    or memory.metadata.get("lineage_status") == "invalid"
+                ):
+                    return False
                 if not include_quarantined and memory.is_quarantined:
+                    return False
+                if (
+                    memory.metadata.get("lineage_invalid")
+                    or memory.metadata.get("lineage_status") == "invalid"
+                ):
                     return False
                 if min_importance is not None and memory.importance < min_importance:
                     return False
@@ -2736,6 +3438,8 @@ class MemoryClient:
                     trace_id, f"fetch_from_{coll}", status="success", count=len(results)
                 )
 
+            excluded = self._visibility_excluded_ids(user_id, [memory.id for memory in memories])
+            memories = [memory for memory in memories if memory.id not in excluded]
             # Sort by creation date (most recent first)
             memories.sort(key=lambda m: m.created_at, reverse=True)
             memories = memories[offset : offset + limit]
@@ -2812,43 +3516,317 @@ class MemoryClient:
         user_id: str,
         session_id: Optional[str] = None,
     ) -> list[Memory]:
-        """Batch add multiple memories at once.
+        """Batch add multiple memories using batched embedding and bulk upsert.
 
-        Args:
-            memories: List of memory dictionaries with keys: text, type, importance, tags, ttl_days
-            user_id: User ID
-            session_id: Optional session ID
-
-        Returns:
-            List of created Memory objects
+        Preserves the single-record semantics (categorization, validation,
+        exact-duplicate skipping, durable mutation reservations/versions,
+        graph/TMS hooks and telemetry) while embedding the whole request once,
+        performing one batched ANN duplicate lookup per collection, and writing
+        all points in bounded bulk upserts. Use this path instead of repeated
+        ``remember`` calls for ingestion workloads.
         """
+        if not memories:
+            return []
         trace_id = self.telemetry.start_trace(
             operation=OperationType.REMEMBER,
             user_id=user_id,
             session_id=session_id,
             batch_size=len(memories),
         )
-
-        created_memories = []
-
         try:
-            for mem_data in memories:
-                memory = self.remember(
+            prepared: list[tuple[int, Memory, dict[str, Any]]] = []
+            for idx, mem_data in enumerate(memories):
+                item_user = str(mem_data.get("user_id") or user_id)
+                memory = self._create_initial_memory(
                     text=mem_data.get("text", ""),
-                    user_id=user_id,
-                    session_id=session_id,
+                    user_id=item_user,
+                    session_id=mem_data.get("session_id", session_id),
                     type=mem_data.get("type", "fact"),
                     importance=mem_data.get("importance"),
-                    tags=mem_data.get("tags", []),
+                    tags=mem_data.get("tags"),
                     ttl_days=mem_data.get("ttl_days"),
+                    agent_id=mem_data.get("agent_id"),
+                    run_id=mem_data.get("run_id"),
+                    visibility=mem_data.get("visibility"),
+                    metadata=mem_data.get("metadata"),
+                    confidence=mem_data.get("confidence"),
                 )
-                created_memories.append(memory)
+                prepared.append((idx, memory, mem_data))
+
+            memory_objects = [memory for _idx, memory, _data in prepared]
+            vectors = self.embedder.encode([memory.text for memory in memory_objects])
+            vector_list = [np.asarray(vector) for vector in vectors]
+            if len(vector_list) != len(memory_objects):
+                raise RuntimeError("Batch embedder returned unexpected vector count")
+
+            dup_map: dict[str, tuple[str, list[str]]] = {}
+            if hasattr(self.deduplicator, "check_duplicates_batch"):
+                try:
+                    dup_map = self.deduplicator.check_duplicates_batch(
+                        memory_objects, vector_list
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Batch duplicate detection fell back to per-item: %s", exc)
+                    dup_map = {}
+
+            results: list[Optional[Memory]] = [None] * len(memories)
+            seen_identity: dict[str, Memory] = {}
+            pending: list[dict[str, Any]] = []
+            coordinator = getattr(self, "mutation_coordinator", None)
+            lease_seconds = float(
+                getattr(getattr(self, "config", None), "mutation_lease_seconds", 60.0)
+            )
+            for (idx, memory, mem_data) in prepared:
+                if memory.expires_at is None:
+                    snapshot = memory.model_dump(mode="json")
+                    identity_fields = {
+                        field: snapshot.get(field)
+                        for field in (
+                            "text",
+                            "user_id",
+                            "type",
+                            "session_id",
+                            "agent_id",
+                            "run_id",
+                            "visibility",
+                            "tags",
+                            "metadata",
+                            "importance",
+                        )
+                    }
+                    identity_key = hashlib.sha256(
+                        json.dumps(identity_fields, sort_keys=True, default=str).encode()
+                    ).hexdigest()
+                    existing_in_batch = seen_identity.get(identity_key)
+                    if existing_in_batch is not None:
+                        results[idx] = existing_in_batch
+                        continue
+                    seen_identity[identity_key] = memory
+
+                matched = dup_map.get(memory.id)
+                if matched is None:
+                    try:
+                        matched = self.deduplicator.check_duplicate(
+                            memory, memory.user_id, vector_list[idx]
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("Duplicate check failed for %s: %s", memory.id, exc)
+                        matched = ("store", [])
+                action, duplicate_ids = matched
+                if action in ("skip", "update") and duplicate_ids:
+                    candidate_id = duplicate_ids[0]
+                    if coordinator is not None and coordinator.is_tombstoned(candidate_id):
+                        duplicate_of = None
+                    else:
+                        duplicate_of = self.get_memory(candidate_id, raise_on_error=True)
+                    if duplicate_of is not None and same_memory_identity(
+                        memory, duplicate_of.model_dump(mode="json")
+                    ):
+                        results[idx] = duplicate_of
+                        continue
+
+                collection = memory.collection_name(
+                    self.config.collection_facts, self.config.collection_prefs
+                )
+                durable_id: Optional[str] = None
+                fencing_token: Optional[int] = None
+                owner = self._mutation_owner("batch")
+                if coordinator is not None:
+                    try:
+                        coordinator.ensure_not_tombstoned(memory.id)
+                        payload = {
+                            "memory": memory.model_dump(mode="json"),
+                            "collection": collection,
+                        }
+                        record, _ = coordinator.begin(
+                            user_id=memory.user_id,
+                            memory_id=memory.id,
+                            operation="create",
+                            payload=payload,
+                            request_digest=request_hash({"op": "create", **payload}),
+                            claim_owner=owner,
+                            lease_seconds=lease_seconds,
+                        )
+                        durable_id = record.operation_id
+                        fencing_token = record.fencing_token
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("Batch operation reservation failed for %s: %s", memory.id, exc)
+                        raise
+                pending.append(
+                    {
+                        "slot": idx,
+                        "memory": memory,
+                        "vector": vector_list[idx],
+                        "collection": collection,
+                        "owner": owner,
+                        "durable_id": durable_id,
+                        "fencing_token": fencing_token,
+                        "importance_arg": mem_data.get("importance"),
+                    }
+                )
+
+            users = {item["memory"].user_id for item in pending}
+            succeeded: list[dict[str, Any]] = []
+            if pending:
+                with ExitStack() as stack:
+                    for lock_user in sorted(users):
+                        stack.enter_context(self.write_lock(lock_user))
+                    by_collection: dict[str, list[dict[str, Any]]] = {}
+                    for item in pending:
+                        by_collection.setdefault(item["collection"], []).append(item)
+                    failed_items: list[tuple[dict[str, Any], Exception]] = []
+                    for collection, items in by_collection.items():
+                        payloads: list[dict[str, Any]] = []
+                        for item in items:
+                            item_payload = item["memory"].model_dump(mode="json")
+                            item_payload["embed_model"] = self.config.embed_model
+                            payloads.append(item_payload)
+                        bulk_failed: Optional[Exception] = None
+                        try:
+                            self.qdrant.bulk_upsert(
+                                collection_name=collection,
+                                ids=[item["memory"].id for item in items],
+                                vectors=[item["vector"] for item in items],
+                                payloads=payloads,
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            bulk_failed = exc
+                        if bulk_failed is None:
+                            succeeded.extend(items)
+                        else:
+                            logger.warning(
+                                "Batch bulk upsert failed for %s (%s); retrying items individually",
+                                collection,
+                                type(bulk_failed).__name__,
+                            )
+                            for item in items:
+                                try:
+                                    self.qdrant.upsert(
+                                        collection_name=collection,
+                                        id=item["memory"].id,
+                                        vector=item["vector"],
+                                        payload=item["memory"].model_dump(mode="json"),
+                                    )
+                                    succeeded.append(item)
+                                except Exception as item_error:  # noqa: BLE001
+                                    failed_items.append((item, item_error))
+                    if failed_items:
+                        for item, failed_exc in failed_items:
+                            if coordinator is not None and item["durable_id"] is not None:
+                                try:
+                                    coordinator.fail(
+                                        item["durable_id"],
+                                        str(failed_exc),
+                                        retryable=True,
+                                        fencing_token=item["fencing_token"],
+                                        owner=item["owner"],
+                                    )
+                                except StaleOperationError:
+                                    pass
+                        raise failed_items[0][1]
+
+                    for item in succeeded:
+                        memory = item["memory"]
+                        collection = item["collection"]
+                        if coordinator is not None and item["durable_id"] is not None:
+                            try:
+                                coordinator.complete(
+                                    item["durable_id"],
+                                    result=memory.model_dump(mode="json"),
+                                    mark_version={
+                                        "memory_id": memory.id,
+                                        "user_id": memory.user_id,
+                                        "collection": collection,
+                                        "create": True,
+                                        "deleted": False,
+                                    },
+                                    fencing_token=item["fencing_token"],
+                                    owner=item["owner"],
+                                )
+                            except StaleOperationError:
+                                self._restore_latest_committed_sync(
+                                    memory.id, collection, memory.user_id, coordinator
+                                )
+                                raise
+                        results[item["slot"]] = memory
+
+            created_memories: list[Memory] = [
+                memory for memory in results if memory is not None
+            ]
+            if succeeded:
+                self.retriever.add_many_to_corpus(
+                    [
+                        (
+                            item["memory"].id,
+                            item["memory"].text,
+                            item["collection"],
+                            item["memory"].user_id,
+                        )
+                        for item in succeeded
+                    ]
+                )
+                for item in succeeded:
+                    memory = item["memory"]
+                    # New UUID memories without lineage references need no
+                    # provenance record/read; only link-bearing writes update
+                    # the reverse-reference index.
+                    metadata = getattr(memory, "metadata", None)
+                    if isinstance(metadata, dict):
+                        try:
+                            refs = self._get_provenance_index().referenced_ids(
+                                memory.id, metadata
+                            )
+                        except Exception:  # noqa: BLE001
+                            refs = set()
+                        if refs:
+                            self._index_provenance_references(memory)
+                    if self.config.enable_realtime_graph:
+                        self._update_knowledge_graph(memory, item["vector"])
+                    if self.truth_maintenance:
+                        try:
+                            importance_arg = item["importance_arg"]
+                            self.truth_maintenance.evaluate_belief(
+                                memory_id=memory.id,
+                                text=memory.text,
+                                user_id=memory.user_id,
+                                confidence=(
+                                    importance_arg / 10.0 if importance_arg is not None else 0.5
+                                ),
+                                justification_type="direct_observation",
+                            )
+                        except Exception as tms_err:  # noqa: BLE001
+                            logger.warning(f"TMS belief evaluation failed: {tms_err}")
+                    self._track_memory_creation(
+                        memory, memory.user_id, session_id, memory.tags, False
+                    )
+                    self._track_prometheus_metrics(memory)
+                    if self.config.enable_triggers:
+                        try:
+                            from hippocampai.triggers.trigger_manager import TriggerEvent
+
+                            self.trigger_manager.evaluate_triggers(
+                                event=TriggerEvent.ON_REMEMBER,
+                                memory_data=memory.model_dump(mode="json"),
+                                user_id=memory.user_id,
+                            )
+                        except Exception as trigger_err:  # noqa: BLE001
+                            logger.warning(f"Trigger evaluation failed: {trigger_err}")
+            else:
+                # Persisted duplicates are still returned to the caller.
+                for _idx, memory, _data in prepared:
+                    if results[_idx] is None:
+                        results[_idx] = memory
+                created_memories = [memory for memory in results if memory is not None]
 
             self.telemetry.end_trace(
-                trace_id, status="success", result={"created": len(created_memories)}
+                trace_id,
+                status="success",
+                result={
+                    "created": len(succeeded),
+                    "returned": len(created_memories),
+                },
             )
             return created_memories
-
         except Exception as e:
             self.telemetry.end_trace(trace_id, status="error", result={"error": str(e)})
             raise
@@ -3281,12 +4259,15 @@ class MemoryClient:
                 if len(cluster) < 2:
                     continue
                 cluster_ids = [memory.id for memory in cluster]
-                if any(is_protected_memory(memory) for memory in cluster):
+                from hippocampai.pipeline.safeguards import AutonomousActionGuard
+
+                guard_decision = AutonomousActionGuard().check_consolidation(cluster)
+                if not guard_decision.allowed:
                     skipped.append(
                         {
                             "user_id": owner,
                             "memory_ids": cluster_ids,
-                            "reason": "protected_memory",
+                            "reason": guard_decision.reason,
                         }
                     )
                     continue
@@ -3425,11 +4406,24 @@ class MemoryClient:
                 to_delete = [memory_id for memory_id in old_ids if memory_id != stored.id]
                 deleted = 0
                 if to_delete:
+                    exempt = getattr(self, "_lineage_invalidation_exempt_ids", None)
+                    created_exempt = exempt is None
+                    if exempt is None:
+                        exempt = set()
+                        self._lineage_invalidation_exempt_ids = exempt
+                    exempt.add(stored.id)
                     try:
                         deleted = self.delete_memories(to_delete, owner)
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("Consolidation cleanup failed for user %s: %s", owner, exc)
                         deleted = 0
+                    finally:
+                        exempt.discard(stored.id)
+                        if created_exempt and not exempt:
+                            try:
+                                delattr(self, "_lineage_invalidation_exempt_ids")
+                            except AttributeError:
+                                pass
                 if to_delete and deleted != len(to_delete):
                     logger.warning(
                         "Consolidation partially cleaned user %s: %d/%d originals deleted",

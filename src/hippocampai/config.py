@@ -15,6 +15,9 @@ class Config(BaseSettings):
     qdrant_api_key: Optional[str] = Field(default=None, validation_alias="QDRANT_API_KEY")
     collection_facts: str = Field(default="hippocampai_facts", validation_alias="COLLECTION_FACTS")
     collection_prefs: str = Field(default="hippocampai_prefs", validation_alias="COLLECTION_PREFS")
+    collection_sessions: str = Field(
+        default="hippocampai_sessions", validation_alias="COLLECTION_SESSIONS"
+    )
 
     # Redis / local cache
     redis_url: str = Field(default="redis://localhost:6379", validation_alias="REDIS_URL")
@@ -55,7 +58,7 @@ class Config(BaseSettings):
     )
 
     # Durable background jobs: SQLite default, in-memory legacy mode optional.
-    jobs_backend: Literal["sqlite", "memory"] = Field(
+    jobs_backend: Literal["sqlite", "memory", "postgres"] = Field(
         default="sqlite", validation_alias="JOBS_BACKEND"
     )
     jobs_sqlite_path: str = Field(
@@ -84,6 +87,12 @@ class Config(BaseSettings):
     # Security: request body limits and login/session-validation throttling.
     max_request_body_bytes: int = Field(
         default=10 * 1024 * 1024, gt=0, validation_alias="MAX_REQUEST_BODY_BYTES"
+    )
+    api_max_batch_items: int = Field(
+        default=1000, ge=1, le=10000, validation_alias="API_MAX_BATCH_ITEMS"
+    )
+    api_max_search_k: int = Field(
+        default=100, ge=1, le=1000, validation_alias="API_MAX_SEARCH_K"
     )
     auth_login_max_attempts: int = Field(
         default=5, gt=0, validation_alias="AUTH_LOGIN_MAX_ATTEMPTS"
@@ -124,13 +133,65 @@ class Config(BaseSettings):
         validation_alias="CORS_ORIGINS",
     )
 
-    # BM25
-    bm25_backend: str = Field(default="rank-bm25", validation_alias="BM25_BACKEND")
+    # Lexical retrieval / adaptive retrieval / reranker execution controls
+    bm25_backend: str = Field(default="auto", validation_alias="BM25_BACKEND")
+    lexical_db_path: Optional[str] = Field(default=None, validation_alias="LEXICAL_DB_PATH")
+    lexical_cache_kib: int = Field(
+        default=32768, ge=64, le=262144, validation_alias="LEXICAL_CACHE_KIB"
+    )
+    bm25_max_bytes: int = Field(
+        default=64 * 1024 * 1024, ge=1024, validation_alias="BM25_MAX_BYTES"
+    )
+    bm25_max_documents: int = Field(default=200000, ge=1, validation_alias="BM25_MAX_DOCUMENTS")
+    retrieval_profile: Literal["fast", "balanced", "deep"] = Field(
+        default="balanced", validation_alias="RETRIEVAL_PROFILE"
+    )
+    enable_reranking: bool = Field(default=True, validation_alias="ENABLE_RERANKING")
+    max_concurrent_ingestions: int = Field(
+        default=64, ge=1, validation_alias="MAX_CONCURRENT_INGESTIONS"
+    )
+    rerank_batch_size: int = Field(default=32, ge=1, validation_alias="RERANK_BATCH_SIZE")
+    rerank_concurrency: int = Field(default=1, ge=1, le=32, validation_alias="RERANK_CONCURRENCY")
+    rerank_device: Optional[str] = Field(default=None, validation_alias="RERANK_DEVICE")
+    rerank_preload: bool = Field(default=False, validation_alias="RERANK_PRELOAD")
+    rerank_gating: bool = Field(default=True, validation_alias="RERANK_GATING")
+    rerank_exact_bypass: bool = Field(default=True, validation_alias="RERANK_EXACT_BYPASS")
+    rerank_deadline_ms: float = Field(
+        default=150.0, ge=1.0, validation_alias="RERANK_DEADLINE_MS"
+    )
+    rerank_queue_timeout_ms: float = Field(
+        default=50.0, ge=0.0, validation_alias="RERANK_QUEUE_TIMEOUT_MS"
+    )
+    rerank_max_pair_tokens: int = Field(
+        default=128, ge=16, le=2048, validation_alias="RERANK_MAX_PAIR_TOKENS"
+    )
+    rerank_pre_confidence_threshold: Optional[float] = Field(
+        default=None, ge=0.0, le=1.0, validation_alias="RERANK_PRE_CONFIDENCE_THRESHOLD"
+    )
+    rerank_backend: Literal["torch", "onnx", "openvino"] = Field(
+        default="torch", validation_alias="RERANK_BACKEND"
+    )
+    rerank_int8: bool = Field(default=False, validation_alias="RERANK_INT8")
 
     # LLM
     llm_provider: str = Field(default="ollama", validation_alias="LLM_PROVIDER")
     llm_model: str = Field(default="qwen2.5:7b-instruct", validation_alias="LLM_MODEL")
     llm_base_url: str = Field(default="http://localhost:11434", validation_alias="LLM_BASE_URL")
+    llm_request_timeout_seconds: float = Field(
+        default=60.0, gt=0, validation_alias="LLM_REQUEST_TIMEOUT_SECONDS"
+    )
+    llm_stream_timeout_seconds: float = Field(
+        default=120.0, gt=0, validation_alias="LLM_STREAM_TIMEOUT_SECONDS"
+    )
+    # Independent embedding provider configuration (never tied to LLM provider).
+    embedding_provider: Literal["local", "openai-compatible", "openai"] = Field(
+        default="local", validation_alias="EMBEDDING_PROVIDER"
+    )
+    embedding_base_url: Optional[str] = Field(default=None, validation_alias="EMBEDDING_BASE_URL")
+    embedding_api_key: Optional[str] = Field(default=None, validation_alias="EMBEDDING_API_KEY")
+    embedding_timeout_seconds: float = Field(
+        default=30.0, gt=0, validation_alias="EMBEDDING_TIMEOUT_SECONDS"
+    )
     allow_cloud: bool = Field(default=False, validation_alias="ALLOW_CLOUD")
     llm_fallback_provider: Optional[str] = Field(
         default=None, validation_alias="LLM_FALLBACK_PROVIDER"

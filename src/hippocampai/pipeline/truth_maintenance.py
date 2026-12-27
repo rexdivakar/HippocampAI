@@ -7,7 +7,7 @@ and automated belief revision. Integrates with the existing MemoryConflictResolv
 import logging
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Optional
+from typing import Any, Optional
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -25,6 +25,7 @@ class BeliefState(str, Enum):
     RETRACTED = "retracted"
     SUSPENDED = "suspended"
     CONTRADICTED = "contradicted"
+    SUPERSEDED = "superseded"
 
 
 class JustificationType(str, Enum):
@@ -88,6 +89,9 @@ class ContradictionLink(BaseModel):
     detected_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     resolved: bool = False
     resolution_strategy: Optional[str] = None
+    evidence_memory_ids: list[str] = Field(default_factory=list)
+    resolution_evidence: Optional[str] = None
+    resolved_at: Optional[datetime] = None
 
 
 class TruthMaintenanceSystem:
@@ -133,31 +137,117 @@ class TruthMaintenanceSystem:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Could not load persisted TMS state: %s", type(exc).__name__)
 
+        self._state_generation = 0
+        if state_store is not None:
+            try:
+                meta = state_store.get("tms_meta", "generation")
+                if isinstance(meta, dict):
+                    self._state_generation = int(meta.get("generation", 0))
+            except Exception:  # noqa: BLE001
+                self._state_generation = 0
+
         # Config values with defaults
         self._retraction_threshold: float = getattr(
             config, "tms_retraction_confidence_threshold", 0.3
         )
         self._contradiction_penalty: float = getattr(config, "tms_contradiction_penalty", 0.5)
 
-    def _persist_all(self) -> None:
+    def _bump_generation(self) -> None:
         if self._state_store is None:
             return
         try:
-            for belief in self._beliefs.values():
-                self._state_store.put(
-                    "tms_belief",
-                    belief.belief_id,
-                    belief.model_dump(mode="json"),
-                    user_id=belief.user_id,
-                )
-            for link in self._contradictions.values():
-                self._state_store.put(
-                    "tms_contradiction",
-                    link.link_id,
-                    link.model_dump(mode="json"),
-                )
+
+            def _inc(existing: Optional[dict[str, Any]]) -> dict[str, Any]:
+                current = int(existing.get("generation", 0)) if isinstance(existing, dict) else 0
+                return {"generation": current + 1}
+
+            updated = self._state_store.update("tms_meta", "generation", _inc)
+            self._state_generation = int(updated.get("generation", self._state_generation + 1))
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Could not persist TMS state: %s", type(exc).__name__)
+            logger.warning("Could not update TMS generation: %s", type(exc).__name__)
+
+    def _reload_from_store(self) -> None:
+        if self._state_store is None:
+            return
+        beliefs: dict[str, BeliefRecord] = {}
+        by_memory: dict[str, str] = {}
+        user_beliefs: dict[str, list[str]] = {}
+        contradictions: dict[str, ContradictionLink] = {}
+        try:
+            for belief_id, data in self._state_store.list("tms_belief").items():
+                try:
+                    belief = BeliefRecord(**data)
+                except Exception:  # noqa: BLE001
+                    continue
+                beliefs[belief.belief_id] = belief
+                by_memory[belief.memory_id] = belief.belief_id
+                user_beliefs.setdefault(belief.user_id, []).append(belief.belief_id)
+            for link_id, data in self._state_store.list("tms_contradiction").items():
+                try:
+                    link = ContradictionLink(**data)
+                except Exception:  # noqa: BLE001
+                    continue
+                contradictions[link.link_id] = link
+            meta = self._state_store.get("tms_meta", "generation")
+            generation = int(meta.get("generation", 0)) if isinstance(meta, dict) else 0
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not refresh TMS state: %s", type(exc).__name__)
+            return
+        self._beliefs = beliefs
+        self._beliefs_by_memory = by_memory
+        self._user_beliefs = user_beliefs
+        self._contradictions = contradictions
+        self._state_generation = generation
+
+    def _sync_from_store(self) -> None:
+        """Refresh process-local cache when another process committed TMS changes."""
+        if self._state_store is None:
+            return
+        try:
+            meta = self._state_store.get("tms_meta", "generation")
+            generation = int(meta.get("generation", 0)) if isinstance(meta, dict) else 0
+        except Exception:  # noqa: BLE001
+            return
+        if generation != self._state_generation:
+            self._reload_from_store()
+
+    def _persist_belief(self, belief: BeliefRecord) -> None:
+        """Persist only the changed belief document in one durable write."""
+        if self._state_store is None:
+            return
+        try:
+            self._state_store.put(
+                "tms_belief",
+                belief.belief_id,
+                belief.model_dump(mode="json"),
+                user_id=belief.user_id,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Could not persist TMS belief %s: %s", belief.belief_id, type(exc).__name__
+            )
+
+    def _persist_link(self, link: ContradictionLink) -> None:
+        """Persist only the changed contradiction relationship."""
+        if self._state_store is None:
+            return
+        try:
+            self._state_store.put(
+                "tms_contradiction",
+                link.link_id,
+                link.model_dump(mode="json"),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Could not persist TMS contradiction %s: %s", link.link_id, type(exc).__name__
+            )
+
+    def _persist_all(self) -> None:
+        """Explicit full flush/rebuild helper (not used by incremental mutations)."""
+        for belief in list(self._beliefs.values()):
+            self._persist_belief(belief)
+        for link in list(self._contradictions.values()):
+            self._persist_link(link)
 
     def evaluate_belief(
         self,
@@ -174,14 +264,16 @@ class TruthMaintenanceSystem:
         and returns the record.
         """
         # Parse justification type
+        self._sync_from_store()
         try:
             j_type = JustificationType(justification_type)
         except ValueError:
             j_type = JustificationType.DIRECT_OBSERVATION
 
+        evidence_ids = list(dict.fromkeys([*(source_memory_ids or []), memory_id]))
         justification = Justification(
             type=j_type,
-            source_memory_ids=source_memory_ids or [],
+            source_memory_ids=evidence_ids,
             confidence=confidence,
             reasoning=f"Belief from memory {memory_id}",
         )
@@ -210,25 +302,68 @@ class TruthMaintenanceSystem:
         ]
 
         contradictions = self.detect_contradictions(belief, existing_beliefs)
+        dirty_others: dict[str, BeliefRecord] = {}
         for link in contradictions:
             belief.contradicts.append(link.belief_a_id)
             other_belief = self._beliefs.get(link.belief_a_id)
             if other_belief:
                 other_belief.contradicts.append(belief.belief_id)
+                dirty_others[other_belief.belief_id] = other_belief
+                link.evidence_memory_ids = list(
+                    dict.fromkeys([other_belief.memory_id, belief.memory_id])
+                )
+                # Temporal knowledge updates supersede the older belief while
+                # retaining the evidence link/revision audit trail.
+                if link.conflict_type in {
+                    "value_change",
+                    "temporal_inconsistency",
+                    "knowledge_update",
+                }:
+                    other_belief.state = BeliefState.SUPERSEDED
+                    other_belief.updated_at = datetime.now(timezone.utc)
+                    other_belief.revisions.append(
+                        BeliefRevision(
+                            belief_id=other_belief.belief_id,
+                            old_state=BeliefState.ACTIVE,
+                            new_state=BeliefState.SUPERSEDED,
+                            old_confidence=other_belief.confidence,
+                            new_confidence=other_belief.confidence,
+                            reason=(
+                                f"Superseded by newer belief from memory {memory_id} "
+                                f"({link.conflict_type})"
+                            ),
+                            triggered_by=belief.belief_id,
+                        )
+                    )
+                    link.resolved = True
+                    link.resolution_strategy = "temporal_knowledge_update"
+                    link.resolution_evidence = memory_id
+                    link.resolved_at = datetime.now(timezone.utc)
+                    # The winning (new) belief retains its stated confidence.
+                    belief.confidence = min(max(confidence, 0.0), 1.0)
+                    self._persist_link(link)
+                dirty_others[other_belief.belief_id] = other_belief
 
         logger.info(
-            f"Evaluated belief {belief.belief_id} for memory {memory_id}, "
-            f"contradictions={len(contradictions)}"
+            "Evaluated belief %s for memory %s, contradictions=%d",
+            belief.belief_id,
+            memory_id,
+            len(contradictions),
         )
-        self._persist_all()
+        self._persist_belief(belief)
+        for other in dirty_others.values():
+            self._persist_belief(other)
+        self._bump_generation()
         return belief
 
     def get_belief(self, belief_id: str) -> Optional[BeliefRecord]:
         """Get a belief by its ID."""
+        self._sync_from_store()
         return self._beliefs.get(belief_id)
 
     def get_belief_by_memory(self, memory_id: str) -> Optional[BeliefRecord]:
         """Get a belief by its associated memory ID."""
+        self._sync_from_store()
         belief_id = self._beliefs_by_memory.get(memory_id)
         if belief_id:
             return self._beliefs.get(belief_id)
@@ -246,6 +381,7 @@ class TruthMaintenanceSystem:
         """
         if not existing_beliefs:
             return []
+        self._sync_from_store()
 
         links: list[ContradictionLink] = []
 
@@ -276,6 +412,7 @@ class TruthMaintenanceSystem:
             logger.warning(f"Contradiction detection failed: {e}")
             return links
 
+        dirty: dict[str, BeliefRecord] = {}
         for conflict in conflicts:
             # Map conflict back to belief IDs
             # conflict.memory_1 is the existing memory that matched
@@ -289,15 +426,22 @@ class TruthMaintenanceSystem:
                     belief_a_id=other_belief.belief_id,
                     belief_b_id=belief.belief_id,
                     conflict_type=conflict.conflict_type.value,
+                    evidence_memory_ids=[other_belief.memory_id, belief.memory_id],
                 )
                 self._contradictions[link.link_id] = link
                 links.append(link)
+                self._persist_link(link)
 
                 # Apply contradiction penalty to both beliefs
                 self._apply_contradiction_penalty(belief)
                 self._apply_contradiction_penalty(other_belief)
+                dirty[belief.belief_id] = belief
+                dirty[other_belief.belief_id] = other_belief
 
-        self._persist_all()
+        for changed in dirty.values():
+            self._persist_belief(changed)
+        if links:
+            self._bump_generation()
         return links
 
     def _apply_contradiction_penalty(self, belief: BeliefRecord) -> None:
@@ -325,11 +469,13 @@ class TruthMaintenanceSystem:
 
         Reduces confidence of beliefs that depend on this one.
         """
+        self._sync_from_store()
         belief = self._beliefs.get(belief_id)
         if belief is None:
             return
 
         # Find beliefs that list this belief as a support
+        changed_any = False
         for other_id, other_belief in self._beliefs.items():
             if other_id == belief_id:
                 continue
@@ -355,12 +501,17 @@ class TruthMaintenanceSystem:
                 if other_belief.confidence < self._retraction_threshold:
                     other_belief.state = BeliefState.SUSPENDED
                     revision.new_state = BeliefState.SUSPENDED
+                self._persist_belief(other_belief)
+                changed_any = True
 
                 logger.info(
-                    f"Propagated confidence reduction to belief {other_id}: "
-                    f"{old_confidence:.2f} -> {other_belief.confidence:.2f}"
+                    "Propagated confidence reduction to belief %s: %.2f -> %.2f",
+                    other_id,
+                    old_confidence,
+                    other_belief.confidence,
                 )
-        self._persist_all()
+        if changed_any:
+            self._bump_generation()
 
     def revise_belief(
         self,
@@ -383,6 +534,7 @@ class TruthMaintenanceSystem:
         Raises:
             ValueError: If belief_id is not found or new_state is invalid.
         """
+        self._sync_from_store()
         belief = self._beliefs.get(belief_id)
         if belief is None:
             raise ValueError(f"Belief {belief_id} not found")
@@ -419,8 +571,9 @@ class TruthMaintenanceSystem:
         if parsed_state in (BeliefState.RETRACTED, BeliefState.SUSPENDED):
             self.propagate_confidence(belief_id)
 
-        logger.info(f"Revised belief {belief_id}: {old_state.value} -> {parsed_state.value}")
-        self._persist_all()
+        logger.info("Revised belief %s: %s -> %s", belief_id, old_state.value, parsed_state.value)
+        self._persist_belief(belief)
+        self._bump_generation()
         return revision
 
     def resolve_contradiction(
@@ -444,6 +597,7 @@ class TruthMaintenanceSystem:
         Raises:
             ValueError: If link_id or winning_belief_id is not found.
         """
+        self._sync_from_store()
         link = self._contradictions.get(link_id)
         if link is None:
             raise ValueError(f"Contradiction link {link_id} not found")
@@ -473,13 +627,17 @@ class TruthMaintenanceSystem:
 
         link.resolved = True
         link.resolution_strategy = strategy
-        self._persist_all()
+        self._persist_link(link)
+        if winner is not None:
+            self._persist_belief(winner)
+        self._bump_generation()
         return link
 
     def get_user_beliefs(
         self, user_id: str, state: Optional[BeliefState] = None
     ) -> list[BeliefRecord]:
         """Return a user's belief records, optionally filtered by state."""
+        self._sync_from_store()
         beliefs = [
             self._beliefs[belief_id]
             for belief_id in self._user_beliefs.get(user_id, [])
@@ -488,6 +646,20 @@ class TruthMaintenanceSystem:
         if state is not None:
             beliefs = [belief for belief in beliefs if belief.state == state]
         return beliefs
+
+    def get_inactive_ids_among(self, memory_ids: list[str]) -> set[str]:
+        """Return the subset of candidate memories whose belief is not active."""
+        self._sync_from_store()
+        wanted = {str(mid) for mid in memory_ids}
+        inactive: set[str] = set()
+        for memory_id in wanted:
+            belief_id = self._beliefs_by_memory.get(memory_id)
+            if belief_id is None:
+                continue
+            belief = self._beliefs.get(belief_id)
+            if belief is not None and belief.state != BeliefState.ACTIVE:
+                inactive.add(memory_id)
+        return inactive
 
     def get_inactive_memory_ids(self, user_id: str) -> set[str]:
         """Return memory IDs whose beliefs are retracted/suspended/contradicted."""
@@ -507,6 +679,7 @@ class TruthMaintenanceSystem:
         reason: str = "memory_updated",
     ) -> Optional[BeliefRecord]:
         """Update the belief attached to a memory after an in-place edit."""
+        self._sync_from_store()
         belief = self.get_belief_by_memory(memory_id)
         if belief is None:
             return None
@@ -530,7 +703,8 @@ class TruthMaintenanceSystem:
                     reason=reason,
                 )
             )
-        self._persist_all()
+        self._persist_belief(belief)
+        self._bump_generation()
         return belief
 
     def forget_memory(self, memory_id: str, reason: str = "memory_deleted") -> bool:
@@ -540,6 +714,7 @@ class TruthMaintenanceSystem:
         resurface a forgotten memory. Dependent beliefs lose the removed
         support and have confidence reduced exactly as for retraction.
         """
+        self._sync_from_store()
         belief_id = self._beliefs_by_memory.pop(memory_id, None)
         if belief_id is None:
             return False
@@ -555,11 +730,17 @@ class TruthMaintenanceSystem:
             if belief_id in (link.belief_a_id, link.belief_b_id):
                 self._contradictions.pop(link_id, None)
                 removed_link_ids.append(link_id)
+        dirty_others: dict[str, BeliefRecord] = {}
         for other in self._beliefs.values():
+            changed = False
             if belief_id in other.supported_by:
                 other.supported_by.remove(belief_id)
+                changed = True
             if belief_id in other.contradicts:
                 other.contradicts.remove(belief_id)
+                changed = True
+            if changed:
+                dirty_others[other.belief_id] = other
         self._beliefs.pop(belief_id, None)
         if self._state_store is not None:
             try:
@@ -568,6 +749,8 @@ class TruthMaintenanceSystem:
                     self._state_store.delete("tms_contradiction", link_id)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Could not delete persisted TMS state: %s", type(exc).__name__)
+        for other in dirty_others.values():
+            self._persist_belief(other)
         # Drop references from the removed object as well so it cannot retain text.
         belief.text = ""
         belief.justifications = []
@@ -578,8 +761,8 @@ class TruthMaintenanceSystem:
         self._user_beliefs[user_id] = [bid for bid in user_list if bid != belief_id]
         if not self._user_beliefs[user_id]:
             self._user_beliefs.pop(user_id, None)
+        self._bump_generation()
 
-        self._persist_all()
         logger.info("Forgot belief %s for memory %s (reason=%s)", belief_id, memory_id, reason)
         return True
 
@@ -597,6 +780,7 @@ class TruthMaintenanceSystem:
         Returns:
             List of ContradictionLink objects.
         """
+        self._sync_from_store()
         user_belief_ids = set(self._user_beliefs.get(user_id, []))
         result: list[ContradictionLink] = []
 

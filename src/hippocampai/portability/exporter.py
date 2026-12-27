@@ -134,6 +134,22 @@ class MemoryExporter:
                 self._write_csv(file_path, records, options, stats)
 
             stats.duration_seconds = time.time() - start_time
+            lifecycle_store = getattr(self.client, "lifecycle_store", None)
+            if lifecycle_store is not None:
+                try:
+                    resolved = str(Path(stats.file_path or file_path).expanduser().resolve())
+                    lifecycle_store.put(
+                        "export_paths",
+                        resolved,
+                        {
+                            "path": resolved,
+                            "user_id": user_id,
+                            "exported_at": datetime.now(timezone.utc).isoformat(),
+                        },
+                        user_id=user_id,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Could not register export path for forgetting: %s", exc)
             logger.info(
                 f"Exported {stats.exported_memories} memories to {file_path} "
                 f"in {stats.duration_seconds:.2f}s"

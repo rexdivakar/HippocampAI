@@ -1,16 +1,26 @@
-"""Feedback manager for memory relevance scoring."""
+"""Feedback manager for memory relevance scoring.
+
+Feedback is stored as append-only durable events (per memory document updated
+transactionally) so concurrent processes cannot lose each other's updates. Scores
+are aggregated transactionally from the event list; legacy ``feedback`` documents
+remain readable and are removed on forget.
+"""
 
 import logging
 import math
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Optional
+from typing import Any, Optional
+from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
 from hippocampai.consistency.lifecycle_store import LifecycleStateStore
 
 logger = logging.getLogger(__name__)
+
+FEEDBACK_EVENTS_NAMESPACE = "feedback_events"
+LEGACY_FEEDBACK_NAMESPACE = "feedback"
 
 
 class FeedbackType(str, Enum):
@@ -22,7 +32,6 @@ class FeedbackType(str, Enum):
     OUTDATED = "outdated"
 
 
-# Map feedback types to numeric scores
 _FEEDBACK_SCORES: dict[FeedbackType, float] = {
     FeedbackType.RELEVANT: 1.0,
     FeedbackType.PARTIALLY_RELEVANT: 0.6,
@@ -32,8 +41,9 @@ _FEEDBACK_SCORES: dict[FeedbackType, float] = {
 
 
 class FeedbackEvent(BaseModel):
-    """A single feedback event on a memory."""
+    """A single append-only feedback event on a memory."""
 
+    event_id: str = Field(default_factory=lambda: str(uuid4()))
     memory_id: str
     user_id: str
     query: str = ""
@@ -42,13 +52,54 @@ class FeedbackEvent(BaseModel):
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
-class FeedbackManager:
-    """Manages feedback events and computes rolling feedback scores.
+def _parse_events(rows: Any) -> list[FeedbackEvent]:
+    events: list[FeedbackEvent] = []
+    if not isinstance(rows, list):
+        return events
+    for row in rows:
+        try:
+            events.append(FeedbackEvent(**row))
+        except Exception:  # noqa: BLE001
+            continue
+    return events
 
-    Feedback scores use an exponentially-weighted rolling average with a
-    configurable half-life (default 30 days). Memories with no feedback
-    return a neutral score of 0.5.
-    """
+
+def aggregate_feedback_events(
+    events: list[FeedbackEvent],
+    *,
+    user_id: Optional[str] = None,
+    window_days: int = 90,
+    half_life_days: int = 30,
+    now: Optional[datetime] = None,
+) -> float:
+    """Compute exponentially-weighted rolling average from append-only events."""
+    scoped = [event for event in events if user_id is None or event.user_id == user_id]
+    if not scoped:
+        return 0.5
+    now = now or datetime.now(timezone.utc)
+    cutoff_seconds = window_days * 86400
+    decay_lambda = 0.693 / half_life_days
+    weighted_sum = 0.0
+    weight_total = 0.0
+    for event in scoped:
+        timestamp = event.timestamp
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        age_days = (now - timestamp).total_seconds() / 86400
+        if age_days < 0:
+            age_days = 0.0
+        if age_days * 86400 > cutoff_seconds:
+            continue
+        weight = math.exp(-decay_lambda * age_days)
+        weighted_sum += event.score * weight
+        weight_total += weight
+    if weight_total <= 0:
+        return 0.5
+    return weighted_sum / weight_total
+
+
+class FeedbackManager:
+    """Manages append-only feedback events and computes rolling feedback scores."""
 
     def __init__(
         self,
@@ -62,23 +113,51 @@ class FeedbackManager:
         self._state_store = state_store
         if state_store is not None:
             try:
-                for memory_id, data in state_store.list("feedback").items():
-                    event_rows = data.get("events", []) if isinstance(data, dict) else data
-                    events = [FeedbackEvent(**row) for row in event_rows]
+                legacy = state_store.list(LEGACY_FEEDBACK_NAMESPACE)
+                modern = state_store.list(FEEDBACK_EVENTS_NAMESPACE)
+                for memory_id, data in legacy.items():
+                    rows = data.get("events", []) if isinstance(data, dict) else data
+                    events = _parse_events(rows)
                     if events:
                         self._feedback[memory_id] = events
+                # Append-only events are authoritative when present for a memory.
+                for memory_id, data in modern.items():
+                    rows = data.get("events", []) if isinstance(data, dict) else data
+                    events = _parse_events(rows)
+                    self._feedback[memory_id] = events
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Could not load persisted feedback: %s", type(exc).__name__)
 
+    def _read_events(self, memory_id: str) -> list[FeedbackEvent]:
+        """Read current events from durable append-only storage (transactional snapshot)."""
+        if self._state_store is not None:
+            try:
+                doc = self._state_store.get(FEEDBACK_EVENTS_NAMESPACE, memory_id)
+                if isinstance(doc, dict):
+                    events = _parse_events(doc.get("events", []))
+                    self._feedback[memory_id] = events
+                    return events
+                legacy = self._state_store.get(LEGACY_FEEDBACK_NAMESPACE, memory_id)
+                if isinstance(legacy, dict):
+                    rows = legacy.get("events", []) if isinstance(legacy, dict) else legacy
+                    events = _parse_events(rows)
+                    self._feedback[memory_id] = events
+                    return events
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not read feedback for %s: %s", memory_id, type(exc).__name__)
+        return list(self._feedback.get(memory_id, []))
+
     def _persist_memory(self, memory_id: str) -> None:
+        """Backward-compatible full-document write; new writes use append_event."""
         if self._state_store is None:
             return
         events = self._feedback.get(memory_id, [])
         try:
             self._state_store.put(
-                "feedback",
+                FEEDBACK_EVENTS_NAMESPACE,
                 memory_id,
                 {"events": [event.model_dump(mode="json") for event in events]},
+                user_id=events[0].user_id if events else None,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not persist feedback for %s: %s", memory_id, type(exc).__name__)
@@ -90,17 +169,7 @@ class FeedbackManager:
         feedback_type: FeedbackType,
         query: str = "",
     ) -> FeedbackEvent:
-        """Record a feedback event for a memory.
-
-        Args:
-            memory_id: The memory being rated.
-            user_id: The user providing feedback.
-            feedback_type: Type of feedback.
-            query: The query that produced this memory in results.
-
-        Returns:
-            The recorded FeedbackEvent.
-        """
+        """Append one feedback event atomically to the durable event log."""
         score = _FEEDBACK_SCORES.get(feedback_type, 0.5)
         event = FeedbackEvent(
             memory_id=memory_id,
@@ -110,13 +179,31 @@ class FeedbackManager:
             score=score,
         )
 
-        if memory_id not in self._feedback:
-            self._feedback[memory_id] = []
-        self._feedback[memory_id].append(event)
-        self._persist_memory(memory_id)
+        if self._state_store is not None:
+            event_json = event.model_dump(mode="json")
+
+            def _append(existing: Optional[dict[str, Any]]) -> dict[str, Any]:
+                if isinstance(existing, dict):
+                    events = list(existing.get("events", []))
+                elif isinstance(existing, list):
+                    events = list(existing)
+                else:
+                    events = []
+                events.append(event_json)
+                return {"events": events}
+
+            updated = self._state_store.update(
+                FEEDBACK_EVENTS_NAMESPACE, memory_id, _append, user_id=user_id
+            )
+            self._feedback[memory_id] = _parse_events(updated.get("events", []))
+        else:
+            self._feedback.setdefault(memory_id, []).append(event)
 
         logger.debug(
-            f"Recorded feedback for memory {memory_id}: {feedback_type.value} (score={score:.2f})"
+            "Recorded feedback for memory %s: %s (score=%.2f)",
+            memory_id,
+            feedback_type.value,
+            score,
         )
         return event
 
@@ -125,45 +212,66 @@ class FeedbackManager:
         memory_id: str,
         user_id: Optional[str] = None,
     ) -> float:
-        """Compute the exponentially-weighted rolling average feedback score.
+        """Compute the exponentially-weighted rolling average feedback score."""
+        events = self._read_events(memory_id)
+        return aggregate_feedback_events(
+            events,
+            user_id=user_id,
+            window_days=self.feedback_window_days,
+            half_life_days=self.half_life_days,
+        )
 
-        Recent feedback is weighted more heavily using exponential decay
-        with the configured half-life. When ``user_id`` is supplied, only
-        feedback from that user contributes; this prevents one tenant's
-        ratings from influencing another tenant's ranking.
-
-        Args:
-            memory_id: The memory to score.
-            user_id: Optional user/tenant scope.
-
-        Returns:
-            Score in [0, 1]. Returns 0.5 (neutral) if no feedback exists.
-        """
-        events = self._feedback.get(memory_id, [])
-        if user_id is not None:
-            events = [event for event in events if event.user_id == user_id]
-        if not events:
-            return 0.5
-
-        now = datetime.now(timezone.utc)
-        cutoff_seconds = self.feedback_window_days * 86400
-        decay_lambda = 0.693 / self.half_life_days  # ln(2) / half_life
-
-        weighted_sum = 0.0
-        weight_total = 0.0
-
-        for event in events:
-            age_days = (now - event.timestamp).total_seconds() / 86400
-            if age_days * 86400 > cutoff_seconds:
-                continue
-            weight = math.exp(-decay_lambda * age_days)
-            weighted_sum += event.score * weight
-            weight_total += weight
-
-        if weight_total <= 0:
-            return 0.5
-
-        return weighted_sum / weight_total
+    def get_memory_feedback_scores(
+        self,
+        memory_ids: list[str],
+        user_id: Optional[str] = None,
+    ) -> dict[str, float]:
+        """Compute feedback scores for many memories with one durable read."""
+        unique = [str(mid) for mid in dict.fromkeys(memory_ids)]
+        if not unique:
+            return {}
+        events_by_id: dict[str, list[FeedbackEvent]] = {}
+        if self._state_store is not None:
+            try:
+                modern = self._state_store.get_many(FEEDBACK_EVENTS_NAMESPACE, unique)
+                missing = [mid for mid in unique if mid not in modern]
+                legacy = (
+                    self._state_store.get_many(LEGACY_FEEDBACK_NAMESPACE, missing)
+                    if missing
+                    else {}
+                )
+                for mid in unique:
+                    doc = modern.get(mid)
+                    if isinstance(doc, dict):
+                        events = _parse_events(doc.get("events", []))
+                    else:
+                        legacy_doc = legacy.get(mid)
+                        if isinstance(legacy_doc, dict):
+                            rows = (
+                                legacy_doc.get("events", [])
+                                if isinstance(legacy_doc, dict)
+                                else legacy_doc
+                            )
+                            events = _parse_events(rows)
+                        else:
+                            events = list(self._feedback.get(mid, []))
+                    if mid in modern or mid in legacy:
+                        self._feedback[mid] = events
+                    events_by_id[mid] = events
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not batch-read feedback: %s", type(exc).__name__)
+        for mid in unique:
+            if mid not in events_by_id:
+                events_by_id[mid] = list(self._feedback.get(mid, []))
+        return {
+            mid: aggregate_feedback_events(
+                events_by_id[mid],
+                user_id=user_id,
+                window_days=self.feedback_window_days,
+                half_life_days=self.half_life_days,
+            )
+            for mid in unique
+        }
 
     def get_feedback_events(
         self,
@@ -171,17 +279,8 @@ class FeedbackManager:
         limit: int = 100,
         user_id: Optional[str] = None,
     ) -> list[FeedbackEvent]:
-        """Get feedback events for a memory.
-
-        Args:
-            memory_id: The memory ID.
-            limit: Max events to return.
-            user_id: Optional user/tenant scope.
-
-        Returns:
-            List of FeedbackEvent objects, newest first.
-        """
-        events = self._feedback.get(memory_id, [])
+        """Get feedback events for a memory, newest first."""
+        events = self._read_events(memory_id)
         if user_id is not None:
             events = [event for event in events if event.user_id == user_id]
         sorted_events = sorted(events, key=lambda e: e.timestamp, reverse=True)
@@ -190,57 +289,68 @@ class FeedbackManager:
     def remove_memory(self, memory_id: str) -> bool:
         """Purge all feedback events for a deleted memory."""
         events = self._feedback.pop(memory_id, None)
-        if self._state_store is not None and events:
+        deleted_any = bool(events)
+        if self._state_store is not None:
             try:
-                self._state_store.delete("feedback", memory_id)
+                deleted_any = (
+                    self._state_store.delete(FEEDBACK_EVENTS_NAMESPACE, memory_id)
+                    or self._state_store.delete(LEGACY_FEEDBACK_NAMESPACE, memory_id)
+                    or deleted_any
+                )
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "Could not delete persisted feedback for %s: %s",
                     memory_id,
                     type(exc).__name__,
                 )
-        return bool(events)
+        return deleted_any
+
+    def _all_persisted_events(self) -> list[FeedbackEvent]:
+        if self._state_store is None:
+            return [event for events in self._feedback.values() for event in events]
+        all_events: list[FeedbackEvent] = []
+        try:
+            legacy = self._state_store.list(LEGACY_FEEDBACK_NAMESPACE)
+            modern = self._state_store.list(FEEDBACK_EVENTS_NAMESPACE)
+            memory_ids = set(legacy) | set(modern)
+            for memory_id in memory_ids:
+                source = modern.get(memory_id, legacy.get(memory_id))
+                rows = source.get("events", []) if isinstance(source, dict) else source
+                all_events.extend(_parse_events(rows))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not list feedback events: %s", type(exc).__name__)
+            return [event for events in self._feedback.values() for event in events]
+        return all_events
 
     def get_user_feedback_stats(self, user_id: str) -> dict[str, int]:
-        """Get feedback statistics for a user.
-
-        Args:
-            user_id: The user ID.
-
-        Returns:
-            Dict with counts per feedback type and total.
-        """
+        """Get feedback statistics for a user."""
         stats: dict[str, int] = {"total": 0}
         for ft in FeedbackType:
             stats[ft.value] = 0
-
-        for events in self._feedback.values():
-            for event in events:
-                if event.user_id == user_id:
-                    stats["total"] += 1
-                    stats[event.feedback_type.value] += 1
-
+        for event in self._all_persisted_events():
+            if event.user_id == user_id:
+                stats["total"] += 1
+                stats[event.feedback_type.value] += 1
         return stats
 
     def get_aggregated_score(
         self, memory_id: str, user_id: Optional[str] = None
     ) -> Optional[dict[str, float]]:
-        """Get aggregated feedback info for a memory.
-
-        Returns:
-            Dict with score, event_count, and breakdown, or None if no feedback.
-        """
-        events = self._feedback.get(memory_id, [])
+        """Get aggregated feedback info for a memory."""
+        events = self._read_events(memory_id)
         if user_id is not None:
             events = [event for event in events if event.user_id == user_id]
         if not events:
             return None
-
-        score = self.get_memory_feedback_score(memory_id, user_id=user_id)
+        score = aggregate_feedback_events(
+            events,
+            user_id=user_id,
+            window_days=self.feedback_window_days,
+            half_life_days=self.half_life_days,
+        )
         breakdown: dict[str, int] = {}
         for ft in FeedbackType:
             breakdown[ft.value] = sum(1 for e in events if e.feedback_type == ft)
-
         return {
             "score": score,
             "event_count": float(len(events)),

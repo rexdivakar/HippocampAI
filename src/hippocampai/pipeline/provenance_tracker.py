@@ -554,7 +554,16 @@ If no citations found, return empty array: []
         """Remove references to forgotten memory IDs from lineage metadata in place."""
         forgotten = {str(mid) for mid in forgotten_memory_ids}
         changed = False
-        for key in ("parent_memory_ids", "ancestor_memory_ids", "child_memory_ids"):
+        for key in (
+            "parent_memory_ids",
+            "ancestor_memory_ids",
+            "child_memory_ids",
+            "consolidated_from",
+            "consolidation_source_memory_ids",
+            "source_memory_ids",
+            "derived_from",
+            "source_ids",
+        ):
             values = metadata.get(key)
             if isinstance(values, list):
                 filtered = [pid for pid in values if str(pid) not in forgotten]

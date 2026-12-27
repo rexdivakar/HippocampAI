@@ -1,14 +1,17 @@
 """Embedder with batching and quantization."""
 
+import ipaddress
 import logging
+import os
 import threading
 from typing import Any, cast
+from urllib.parse import urlsplit
 from weakref import WeakValueDictionary
 
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
-from hippocampai.utils.model_loading import load_model_local_first
+from hippocampai.utils.model_loading import configure_torch_threads, load_model_local_first
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +29,7 @@ class Embedder:
         self.model_name = model_name
         self.batch_size = batch_size
         self.dimension = dimension
+        configure_torch_threads()
 
         # Load model. Prefer the local snapshot when already cached; this
         # avoids repeated Hub metadata requests on sentence-transformers 5.x.
@@ -56,6 +60,108 @@ class Embedder:
         """Encode single text."""
         result: np.ndarray = self.encode([text])[0]
         return result
+
+
+class OpenAICompatibleEmbedder:
+    """Embedding adapter for OpenAI-compatible endpoints, independent of the LLM."""
+
+    def __init__(
+        self,
+        model_name: str,
+        *,
+        api_key: str,
+        base_url: str,
+        dimension: int = 384,
+        batch_size: int = 32,
+        timeout: float = 30.0,
+    ) -> None:
+        parsed = urlsplit(base_url or "")
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("EMBEDDING_BASE_URL must be an explicit HTTP(S) API URL")
+        host = parsed.hostname or ""
+        is_loopback = host.lower() == "localhost"
+        if not is_loopback:
+            try:
+                is_loopback = ipaddress.ip_address(host).is_loopback
+            except ValueError:
+                is_loopback = False
+        if not api_key and not is_loopback:
+            raise ValueError("EMBEDDING_API_KEY must be set for remote embedding endpoints")
+        try:
+            from openai import OpenAI
+        except ImportError as exc:  # pragma: no cover
+            raise ImportError("openai package required for remote embeddings") from exc
+        self.model_name = model_name
+        self.dimension = int(dimension)
+        self.batch_size = max(1, int(batch_size))
+        self.timeout = float(timeout)
+        self.lock = threading.Lock()
+        self.client = OpenAI(
+            api_key=api_key or "local-no-key", base_url=base_url, timeout=self.timeout
+        )
+
+    def encode(self, texts: list[str]) -> np.ndarray:
+        if not texts:
+            return cast(np.ndarray[Any, Any], np.array([]))
+        batches = [
+            texts[start : start + self.batch_size]
+            for start in range(0, len(texts), self.batch_size)
+        ]
+        vectors: list[list[float]] = []
+        with self.lock:
+            for batch in batches:
+                response = self.client.embeddings.create(model=self.model_name, input=batch)
+                data = sorted(response.data, key=lambda item: getattr(item, "index", 0))
+                batch_vectors = [list(item.embedding) for item in data]
+                if len(batch_vectors) != len(batch):
+                    raise ValueError(
+                        "Embedding provider returned a different number of vectors than requested"
+                    )
+                if batch_vectors and len(batch_vectors[0]) != self.dimension:
+                    raise ValueError(
+                        f"Embedding dimension mismatch: configured {self.dimension}, "
+                        f"provider returned {len(batch_vectors[0])}"
+                    )
+                vectors.extend(batch_vectors)
+        return np.asarray(vectors, dtype=np.float32)
+
+    def encode_single(self, text: str) -> np.ndarray:
+        result: np.ndarray = self.encode([text])[0]
+        return result
+
+
+def create_embedder(config: Any) -> Any:
+    """Build the configured embedding adapter (independent from generation LLM)."""
+    provider = str(getattr(config, "embedding_provider", "local") or "local").lower()
+    if provider in {"openai-compatible", "openai"}:
+        base_url = getattr(config, "embedding_base_url", None) or os.getenv("EMBEDDING_BASE_URL")
+        if not base_url:
+            raise ValueError(
+                "EMBEDDING_PROVIDER=openai-compatible requires EMBEDDING_BASE_URL "
+                "(OpenAI default is not assumed for independent embedding endpoints)"
+            )
+        api_key = getattr(config, "embedding_api_key", None) or os.getenv("EMBEDDING_API_KEY") or ""
+        return OpenAICompatibleEmbedder(
+            model_name=config.embed_model,
+            api_key=api_key,
+            base_url=str(base_url),
+            dimension=getattr(config, "embed_dimension", 384),
+            batch_size=getattr(config, "embed_batch_size", 32),
+            timeout=getattr(config, "embedding_timeout_seconds", 30.0),
+        )
+    return get_embedder(
+        model_name=config.embed_model,
+        batch_size=getattr(config, "embed_batch_size", 32),
+        quantized=getattr(config, "embed_quantized", False),
+        dimension=getattr(config, "embed_dimension", 384),
+    )
 
 
 _embedder_instances: WeakValueDictionary[tuple[str, int, bool, int], Embedder] = (

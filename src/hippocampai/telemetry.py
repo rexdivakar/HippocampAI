@@ -239,9 +239,14 @@ class MemoryTelemetry:
             return any(cls._references_target(item, targets, substring=substring) for item in value)
         return False
 
-    def forget_memory(self, memory_id: str) -> dict[str, int]:
-        """Remove or scrub telemetry entries that reference a forgotten memory."""
+    def forget_memory(
+        self, memory_id: str, forgotten_texts: Optional[list[str]] = None
+    ) -> dict[str, int]:
+        """Remove or scrub telemetry entries that reference a forgotten memory or its text."""
         targets = {str(memory_id)}
+        for text in forgotten_texts or []:
+            if isinstance(text, str) and text.strip():
+                targets.add(text)
         removed_traces = 0
         kept_traces: dict[str, MemoryTrace] = {}
         for trace_id, trace in self.traces.items():

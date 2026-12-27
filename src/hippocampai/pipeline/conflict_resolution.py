@@ -1,6 +1,7 @@
 """Memory conflict resolution for detecting and resolving contradictory memories."""
 
 import logging
+import re
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional
@@ -150,8 +151,10 @@ class MemoryConflictResolver:
             else:
                 existing_embedding = self.embedder.encode_single(existing_mem.text)
 
-            # Calculate semantic similarity
-            similarity = self._calculate_similarity(new_embedding, existing_embedding)
+            # Calculate semantic similarity (clamped against float rounding).
+            similarity = max(
+                0.0, min(1.0, self._calculate_similarity(new_embedding, existing_embedding))
+            )
 
             # Only check for conflicts if memories are semantically similar
             if similarity < self.similarity_threshold:
@@ -210,6 +213,11 @@ class MemoryConflictResolver:
         if pattern_confidence >= 0.7:
             return ConflictType.DIRECT_CONTRADICTION, pattern_confidence
 
+        # Structured knowledge updates (same subject+attribute, newer value).
+        update_confidence = self._check_knowledge_update(memory1, memory2)
+        if update_confidence >= 0.9:
+            return ConflictType.VALUE_CHANGE, update_confidence
+
         # Temporal inconsistency check
         if self._check_temporal_inconsistency(memory1, memory2):
             return ConflictType.TEMPORAL_INCONSISTENCY, 0.9
@@ -236,6 +244,112 @@ class MemoryConflictResolver:
             if (has_positive_1 and has_negative_2) or (has_negative_1 and has_positive_2):
                 return 0.85
 
+        return 0.0
+
+    @staticmethod
+    def _normalize_claim_value(value: str) -> str:
+        value = " ".join(value.lower().strip(" .,!?;:'\"").split())
+        for prefix in ("using ", "the ", "a ", "an "):
+            if value.startswith(prefix):
+                value = value[len(prefix) :].strip()
+        return value
+
+    @classmethod
+    def _extract_fact_claims(cls, text: str, user_id: str) -> list[tuple[str, str, str]]:
+        """Extract (subject, attribute, normalized_value) triples for updates."""
+        lowered = " ".join((text or "").lower().split())
+        claims: list[tuple[str, str, str]] = []
+
+        def normalize_subject(raw: str) -> str:
+            subject = raw.strip(" .,'\"")
+            if subject in {"i", "me", "my", "we", "our", "user", "the user", "you", "your"}:
+                return f"user:{user_id}"
+            if subject.startswith("my ") or subject == "my":
+                return f"user:{user_id}"
+            return subject
+
+        value_pattern = r"(?P<value>[^.;,!?]+)"
+        patterns: list[tuple[str, str]] = [
+            (
+                "residence",
+                rf"(?P<subject>[a-z][a-z .'\-]{{0,60}}?)\s+(?:now\s+)?(?:lives?|is living|moved|relocated)\s+(?:in|to)\s+{value_pattern}",
+            ),
+            ("residence", rf"\bmy\s+(?:home|residence|address)\s+is\s+(?:now\s+)?{value_pattern}"),
+            (
+                "workplace",
+                rf"(?P<subject>[a-z][a-z .'\-]{{0,60}}?)\s+(?:now\s+)?works?\s+(?:at|for|in)\s+{value_pattern}",
+            ),
+            (
+                "preference",
+                rf"(?P<subject>[a-z][a-z .'\-]{{0,60}}?)\s+(?:now\s+)?(?:prefers?|likes?\s+best|likes?)\s+{value_pattern}",
+            ),
+            (
+                "allergy",
+                rf"(?P<subject>[a-z][a-z .'\-]{{0,60}}?)\s+(?:is\s+|has\s+)?allergic\s+to\s+{value_pattern}",
+            ),
+            (
+                "age",
+                r"(?P<subject>[a-z][a-z .'\-]{0,60}?)\s+is\s+(?P<value>\d{1,3})\s+years?\s+old",
+            ),
+            (
+                "favorite",
+                rf"(?P<subject>[a-z][a-z .'\-]{{0,60}}?)'s\s+favou?rite\s+(?P<attr>[a-z][a-z ]{{1,30}}?)\s+is\s+{value_pattern}",
+            ),
+            (
+                "favorite",
+                rf"\bmy\s+favou?rite\s+(?P<attr>[a-z][a-z ]{{1,30}}?)\s+is\s+{value_pattern}",
+            ),
+        ]
+        for attr, pattern in patterns:
+            for match in re.finditer(pattern, lowered):
+                groups = match.groupdict()
+                subject = normalize_subject(groups.get("subject") or "my")
+                if attr == "favorite":
+                    attr_name = "favorite_" + re.sub(r"\s+", "_", groups.get("attr", "").strip())
+                elif attr == "preference" and " for " in (groups.get("value") or ""):
+                    attr_name = "preference"
+                else:
+                    attr_name = attr
+                value = cls._normalize_claim_value(groups.get("value") or "")
+                if attr == "preference":
+                    value = re.split(
+                        r"\s+for\s+(?:programming|work|fun|coding|writing),?\s*$", value
+                    )[0].strip()
+                if attr == "workplace" and " in " in lowered[match.start() : match.end()]:
+                    attr_name = "workplace_location"
+                elif attr == "workplace":
+                    attr_name = "employer"
+                if subject and value:
+                    claims.append((subject, attr_name, value))
+        # De-duplicate claims while preserving order.
+        return list(dict.fromkeys(claims))
+
+    def _check_knowledge_update(self, memory1: Memory, memory2: Memory) -> float:
+        """Detect a newer statement updating the same subject/attribute slot."""
+        claims1 = self._extract_fact_claims(memory1.text, memory1.user_id)
+        claims2 = self._extract_fact_claims(memory2.text, memory2.user_id)
+        if not claims1 or not claims2:
+            return 0.0
+        time1 = memory1.updated_at or memory1.created_at
+        time2 = memory2.updated_at or memory2.created_at
+        # ``memory1`` is the incoming observation in detect_conflicts/TMS calls;
+        # use timestamps when available and prefer the incoming claim on ties.
+        later = memory1 if time1 >= time2 else memory2
+        strictly_newer = (time1 > time2) if later is memory1 else (time2 > time1)
+        update_cue = re.search(
+            r"\b(now|moved|relocated|changed|instead|no longer|anymore|updated|started|stopped|quit)\b",
+            later.text.lower(),
+        )
+        for subject1, attr1, value1 in claims1:
+            for subject2, attr2, value2 in claims2:
+                if subject1 != subject2 or attr1 != attr2:
+                    continue
+                if value1 == value2:
+                    continue
+                if update_cue:
+                    return 0.96
+                if strictly_newer:
+                    return 0.92
         return 0.0
 
     def _check_temporal_inconsistency(self, memory1: Memory, memory2: Memory) -> bool:

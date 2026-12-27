@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -48,3 +49,30 @@ def load_model_local_first(loader: Any, model_name: str, **kwargs: Any) -> Any:
                 type(exc).__name__,
             )
     return loader(model_name, **kwargs)
+
+
+def configure_torch_threads(requested: int | None = None) -> int | None:
+    """Bound PyTorch CPU threads for stable low-latency single-query inference.
+
+    Many-core defaults can create scheduling variance (high p95) for small
+    sentence-transformer batches. ``TORCH_NUM_THREADS`` overrides the default
+    (1 thread by default, capped by available CPUs). Returns the applied thread count or
+    ``None`` when torch is unavailable.
+    """
+    try:
+        import torch
+    except Exception:  # pragma: no cover - optional
+        return None
+    env_value = os.getenv("TORCH_NUM_THREADS")
+    if requested is None:
+        try:
+            requested = int(env_value) if env_value is not None else 1
+        except ValueError:
+            requested = 1
+    available = os.cpu_count() or 1
+    threads = max(1, min(int(requested), available))
+    try:
+        torch.set_num_threads(threads)
+    except Exception:  # noqa: BLE001
+        return None
+    return threads

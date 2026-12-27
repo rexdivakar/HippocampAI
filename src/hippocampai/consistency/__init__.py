@@ -2,10 +2,20 @@
 
 from hippocampai.consistency.coordinator import MemoryMutationCoordinator
 from hippocampai.consistency.errors import (
+    BatchPartialFailureError,
     ConsistencyError,
     IdempotencyConflictError,
+    OperationLeaseError,
+    StaleOperationError,
     TombstonedMemoryError,
     VersionConflictError,
+)
+from hippocampai.consistency.forgetting import (
+    DELETION_STAGES,
+    DeletionMode,
+    DeletionWorkflowError,
+    DeletionWorkflowStore,
+    ProvenanceReferenceIndex,
 )
 from hippocampai.consistency.lifecycle_store import LifecycleStateStore
 from hippocampai.consistency.postgres_store import (
@@ -23,7 +33,15 @@ from hippocampai.consistency.store import (
 )
 
 __all__ = [
+    "BatchPartialFailureError",
     "ConsistencyError",
+    "DELETION_STAGES",
+    "DeletionMode",
+    "DeletionWorkflowError",
+    "DeletionWorkflowStore",
+    "OperationLeaseError",
+    "ProvenanceReferenceIndex",
+    "StaleOperationError",
     "IdempotencyConflictError",
     "LifecycleStateStore",
     "MemoryMutationCoordinator",

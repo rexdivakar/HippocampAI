@@ -43,7 +43,7 @@ async def get_capabilities(request: Request) -> dict[str, Any]:
         },
         "jobs": {
             "backend": config.jobs_backend,
-            "durable": config.jobs_backend == "sqlite",
+            "durable": config.jobs_backend in {"sqlite", "postgres"},
             "sqlite_path": config.jobs_sqlite_path,
             "poll_seconds": config.jobs_poll_seconds,
             "lease_seconds": config.jobs_lease_seconds,
@@ -62,6 +62,10 @@ async def get_capabilities(request: Request) -> dict[str, Any]:
             "fallback_model": config.llm_fallback_model,
             "circuit_breaker_enabled": config.llm_circuit_breaker_enabled,
             "cost_estimation_enabled": config.llm_cost_estimation_enabled,
+            "request_timeout_seconds": config.llm_request_timeout_seconds,
+            "stream_timeout_seconds": config.llm_stream_timeout_seconds,
+            "embedding_provider": config.embedding_provider,
+            "embedding_model": config.embed_model,
         },
         "retrieval": {
             "top_k_qdrant": config.top_k_qdrant,

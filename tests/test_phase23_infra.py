@@ -56,6 +56,8 @@ class TestMutationRetention:
         store.fail_operation(old_failed.operation_id, "boom", retryable=False)
         store.add_tombstone("old-tomb", "alice", "deleted")
         store.add_tombstone("recent-tomb", "alice", "deleted")
+        store.set_tombstone_metadata("old-tomb", {"content_scrubbed": True})
+        store.set_tombstone_metadata("recent-tomb", {"content_scrubbed": True})
 
         conn = sqlite3.connect(str(tmp_path / "metadata.db"))
         try:

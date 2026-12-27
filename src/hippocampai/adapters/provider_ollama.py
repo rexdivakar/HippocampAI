@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import time
 from collections.abc import Iterator
 from typing import Optional, cast
@@ -27,13 +28,26 @@ logger = logging.getLogger(__name__)
 class OllamaLLM(BaseLLM):
     """Ollama local LLM adapter."""
 
+    timeout = 60.0
+
     def __init__(
         self, model: str = "qwen2.5:7b-instruct", base_url: str = "http://localhost:11434"
     ):
         self.model = model
         self.base_url = base_url.rstrip("/")
+        self.timeout = float(os.getenv("LLM_REQUEST_TIMEOUT_SECONDS", "60"))
         self.circuit_breaker = ensure_circuit_breaker(self, "ollama", model)
         logger.info(f"Initialized Ollama: {model} at {base_url}")
+
+    def configure_runtime(
+        self,
+        provider_name: str,
+        *,
+        timeout_seconds: Optional[float] = None,
+        stream_timeout_seconds: Optional[float] = None,
+    ) -> None:
+        if timeout_seconds is not None and timeout_seconds > 0:
+            self.timeout = float(timeout_seconds)
 
     def generate(
         self,
@@ -89,7 +103,7 @@ class OllamaLLM(BaseLLM):
                 "stream": False,
                 "options": {"num_predict": max_tokens, "temperature": temperature},
             }
-            with httpx.Client(timeout=60.0) as client:
+            with httpx.Client(timeout=self.timeout) as client:
                 response = client.post(url, json=payload)
                 response.raise_for_status()
                 data = response.json()
@@ -165,7 +179,7 @@ class OllamaLLM(BaseLLM):
                         "stream": True,
                         "options": {"num_predict": max_tokens, "temperature": temperature},
                     }
-                    with httpx.Client(timeout=60.0) as client:
+                    with httpx.Client(timeout=self.timeout) as client:
                         with client.stream("POST", url, json=payload) as response:
                             response.raise_for_status()
                             for line in response.iter_lines():
@@ -217,7 +231,7 @@ class OllamaLLM(BaseLLM):
                 "stream": False,
                 "options": {"num_predict": max_tokens, "temperature": temperature},
             }
-            with httpx.Client(timeout=60.0) as client:
+            with httpx.Client(timeout=self.timeout) as client:
                 response = client.post(url, json=payload)
                 response.raise_for_status()
                 data = response.json()

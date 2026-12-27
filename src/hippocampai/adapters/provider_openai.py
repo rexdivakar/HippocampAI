@@ -1,6 +1,7 @@
 """OpenAI LLM adapter."""
 
 import logging
+import os
 import time
 from collections.abc import Iterator
 from typing import Any, Optional, cast
@@ -24,16 +25,46 @@ logger = logging.getLogger(__name__)
 class OpenAILLM(BaseLLM):
     """OpenAI LLM adapter."""
 
+    provider_name = "openai"
+    timeout = 60.0
+    stream_timeout = 120.0
+
     def __init__(self, api_key: str, model: str = "gpt-4o-mini", base_url: Optional[str] = None):
         try:
             from openai import OpenAI
         except ImportError:
             raise ImportError("openai package required: pip install openai")
 
-        self.client = OpenAI(api_key=api_key, base_url=base_url)
+        self.api_key = api_key
+        self.base_url = base_url
         self.model = model
+        self.provider_name = "openai"
+        self.timeout = float(os.getenv("LLM_REQUEST_TIMEOUT_SECONDS", "60"))
+        self.stream_timeout = float(os.getenv("LLM_STREAM_TIMEOUT_SECONDS", "120"))
+        self.client = OpenAI(api_key=api_key, base_url=base_url, timeout=self.timeout)
         self.circuit_breaker = ensure_circuit_breaker(self, "openai", model)
-        logger.info(f"Initialized OpenAI: {model}")
+        logger.info("Initialized %s provider: %s", self.provider_name, model)
+
+    def configure_runtime(
+        self,
+        provider_name: str,
+        *,
+        timeout_seconds: Optional[float] = None,
+        stream_timeout_seconds: Optional[float] = None,
+    ) -> None:
+        """Attach preset provider identity and configured timeouts post-construction."""
+        if provider_name:
+            self.provider_name = str(provider_name)
+        if timeout_seconds is not None and timeout_seconds > 0:
+            self.timeout = float(timeout_seconds)
+        if stream_timeout_seconds is not None and stream_timeout_seconds > 0:
+            self.stream_timeout = float(stream_timeout_seconds)
+        with_options = getattr(self.client, "with_options", None)
+        if callable(with_options):
+            try:
+                self.client = with_options(timeout=self.timeout)
+            except Exception:  # noqa: BLE001
+                pass
 
     def generate(
         self,
@@ -61,9 +92,9 @@ class OpenAILLM(BaseLLM):
         preserve existing caller behavior.
         """
         with llm_invocation(
-            provider="openai", requested_model=self.model, operation="chat"
+            provider=self.provider_name, requested_model=self.model, operation="chat"
         ) as invocation_id:
-            breaker = ensure_circuit_breaker(self, "openai", self.model)
+            breaker = ensure_circuit_breaker(self, self.provider_name, self.model)
             try:
                 breaker.before_call()
                 result: str = self._chat_with_retry(messages, max_tokens, temperature)
@@ -90,12 +121,12 @@ class OpenAILLM(BaseLLM):
     ) -> Iterator[str]:
         """Stream chat completion chunks (OpenAI streaming API)."""
         with llm_invocation(
-            provider="openai",
+            provider=self.provider_name,
             requested_model=self.model,
             operation="chat",
             streaming=True,
         ) as invocation_id:
-            breaker = ensure_circuit_breaker(self, "openai", self.model)
+            breaker = ensure_circuit_breaker(self, self.provider_name, self.model)
             try:
                 breaker.before_call()
             except CircuitOpenError as e:
@@ -111,36 +142,44 @@ class OpenAILLM(BaseLLM):
             stream_started = time.perf_counter()
             yielded = False
             try:
-                with llm_attempt(provider="openai", requested_model=self.model) as attempt:
-                    stream = self.client.chat.completions.create(
-                        model=self.model,
-                        messages=cast("Any", messages),
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                        stream=True,
-                    )
-                    for chunk in stream:
-                        usage = getattr(chunk, "usage", None)
-                        if usage is not None and getattr(chunk, "id", None):
-                            attempt.apply_metadata(UpstreamMetadata.from_openai_response(chunk))
-                        choices = getattr(chunk, "choices", None) or []
-                        if not choices:
-                            continue
-                        choice = choices[0]
-                        finish_reason = getattr(choice, "finish_reason", None)
-                        if finish_reason:
-                            attempt.finish_reason = finish_reason
-                        delta = getattr(choice, "delta", None)
-                        content = getattr(delta, "content", None) if delta else None
-                        if content:
-                            if not yielded:
-                                yielded = True
-                                invocation = get_telemetry().get_llm_invocation(invocation_id)
-                                if invocation is not None:
-                                    invocation.time_to_first_token_ms = (
-                                        time.perf_counter() - stream_started
-                                    ) * 1000
-                            yield content
+                with llm_attempt(
+                    provider=self.provider_name, requested_model=self.model
+                ) as attempt:
+                    stream = None
+                    try:
+                        stream = self.client.chat.completions.create(
+                            model=self.model,
+                            messages=cast("Any", messages),
+                            max_tokens=max_tokens,
+                            temperature=temperature,
+                            stream=True,
+                        )
+                        for chunk in stream:
+                            usage = getattr(chunk, "usage", None)
+                            if usage is not None and getattr(chunk, "id", None):
+                                attempt.apply_metadata(UpstreamMetadata.from_openai_response(chunk))
+                            choices = getattr(chunk, "choices", None) or []
+                            if not choices:
+                                continue
+                            choice = choices[0]
+                            finish_reason = getattr(choice, "finish_reason", None)
+                            if finish_reason:
+                                attempt.finish_reason = finish_reason
+                            delta = getattr(choice, "delta", None)
+                            content = getattr(delta, "content", None) if delta else None
+                            if content:
+                                if not yielded:
+                                    yielded = True
+                                    invocation = get_telemetry().get_llm_invocation(invocation_id)
+                                    if invocation is not None:
+                                        invocation.time_to_first_token_ms = (
+                                            time.perf_counter() - stream_started
+                                        ) * 1000
+                                yield content
+                    finally:
+                        close = getattr(stream, "close", None)
+                        if callable(close):
+                            close()
                 breaker.record_success()
             except Exception as e:
                 breaker.record_failure()
@@ -160,7 +199,7 @@ class OpenAILLM(BaseLLM):
     ) -> str:
         """One upstream attempt at a chat completion. Tenacity re-invokes this
         whole function on each retry, so each call is exactly one attempt."""
-        with llm_attempt(provider="openai", requested_model=self.model) as attempt:
+        with llm_attempt(provider=self.provider_name, requested_model=self.model) as attempt:
             # Cast to proper type for OpenAI API
             response = self.client.chat.completions.create(
                 model=self.model,

@@ -75,3 +75,41 @@ class MemoryDeduplicator:
             ):
                 return "skip", [candidate["id"]]
         return "store", []
+
+    def check_duplicates_batch(
+        self, memories: list[Memory], vectors: list[np.ndarray]
+    ) -> dict[str, tuple[str, list[str]]]:
+        """Batch ANN duplicate lookup grouped by tenant/collection (one call per group)."""
+        results: dict[str, tuple[str, list[str]]] = {}
+        groups: dict[tuple[str, str], list[tuple[Memory, np.ndarray]]] = {}
+        for memory, vector in zip(memories, vectors):
+            collection = memory.collection_name(
+                self.qdrant.collection_facts, self.qdrant.collection_prefs
+            )
+            groups.setdefault((memory.user_id, collection), []).append((memory, vector))
+        for (user_id, collection), entries in groups.items():
+            try:
+                candidate_lists = self.qdrant.search_batch(
+                    collection_name=collection,
+                    vectors=[np.asarray(vec) for _, vec in entries],
+                    limit=10,
+                    filters={"user_id": user_id},
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Batch duplicate search failed, falling back: %s", exc)
+                for memory, vector in entries:
+                    results[memory.id] = self.check_duplicate(memory, user_id, vector)
+                continue
+            for (memory, _vector), candidates in zip(entries, candidate_lists):
+                matched: tuple[str, list[str]] = ("store", [])
+                for candidate in candidates:
+                    payload = candidate.get("payload")
+                    if (
+                        isinstance(payload, dict)
+                        and candidate.get("id")
+                        and same_memory_identity(memory, payload)
+                    ):
+                        matched = ("skip", [candidate["id"]])
+                        break
+                results[memory.id] = matched
+        return results

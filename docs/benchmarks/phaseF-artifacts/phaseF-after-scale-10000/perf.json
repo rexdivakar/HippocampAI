@@ -1,0 +1,408 @@
+{
+  "cold": {
+    "client_init_ms": 4704.323374957312,
+    "counters": {
+      "embedding_calls": 1,
+      "embedding_ms": 42.486,
+      "embedding_texts": 1,
+      "llm_calls": 0,
+      "qdrant_request_ms": 294.3,
+      "qdrant_requests": {
+        "scroll": 2,
+        "search": 1
+      },
+      "qdrant_total_requests": 3,
+      "reranker_calls": 0,
+      "reranker_ms": 0.0,
+      "reranker_pairs": 0
+    },
+    "first_query_ms": 690.1625000173226,
+    "first_query_score": {
+      "hit_at_5": 1.0,
+      "mrr_at_5": 1.0,
+      "ndcg_at_5": 1.0,
+      "recall_at_5": 1.0
+    }
+  },
+  "dataset": "synthetic scale tier (10000 records / 100 queries)",
+  "dataset_sha256": "ed46381d4dbb275c566a94a29ab2f7b56b7920c86e4ebacb56047d0d24c4b30f",
+  "environment": {
+    "commit": "",
+    "cpu_count": 10,
+    "embed_model": "/Users/rexdivakar/.cache/huggingface/hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+    "generated_at": "2026-12-27T05:37:35.907385+00:00",
+    "platform": "macOS-15.8.4-arm64-arm-64bit-Mach-O",
+    "processor": "arm",
+    "python": "3.13.17",
+    "qdrant_url": "http://127.0.0.1:6333",
+    "reranker_model": "/Users/rexdivakar/.cache/huggingface/hub/models--cross-encoder--ms-marco-MiniLM-L-6-v2/snapshots/233902d25c440f23af6f7d6e94d2946bac0bee0a",
+    "run_id": "",
+    "torch_num_threads": "1"
+  },
+  "ingestion": {
+    "batch_ops_per_sec": 161.82530343262482,
+    "batch_size": 512,
+    "batches": 20,
+    "counters": {
+      "embedding_calls": 20,
+      "embedding_ms": 9015.388,
+      "embedding_texts": 10000,
+      "llm_calls": 0,
+      "qdrant_request_ms": 25199.678,
+      "qdrant_requests": {
+        "bulk_upsert": 40,
+        "search_batch": 40
+      },
+      "qdrant_total_requests": 80,
+      "reranker_calls": 0,
+      "reranker_ms": 0.0,
+      "reranker_pairs": 0
+    },
+    "cpu_ms": 29818.508,
+    "failed": 0,
+    "latency": {
+      "count": 20,
+      "max_ms": 4120.121708023362,
+      "mean_ms": 3089.751660550246,
+      "min_ms": 2057.679374993313,
+      "p50_ms": 3074.9644584720954,
+      "p95_ms": 4105.854370488669,
+      "p99_ms": 4117.268240516423
+    },
+    "mode": "sdk_add_memories_batch",
+    "ops_per_sec": 161.81833264724744,
+    "records": 10000,
+    "rss_growth_mb": 182.67,
+    "rss_peak_mb": 849.09
+  },
+  "label": "",
+  "lexical_persistent": true,
+  "path": "sdk_public_recall",
+  "profile": "balanced",
+  "repeated_queries": {
+    "label": "repeated_queries",
+    "repeats": [
+      {
+        "by_category": {
+          "fact": {
+            "hit_at_5": 1.0,
+            "mrr_at_5": 1.0,
+            "ndcg_at_5": 1.0,
+            "queries": 54,
+            "recall_at_5": 1.0
+          },
+          "preference": {
+            "hit_at_5": 1.0,
+            "mrr_at_5": 1.0,
+            "ndcg_at_5": 1.0,
+            "queries": 46,
+            "recall_at_5": 1.0
+          }
+        },
+        "concurrency": 1,
+        "counters": {
+          "embedding_calls": 100,
+          "embedding_ms": 1040.934,
+          "embedding_texts": 100,
+          "llm_calls": 0,
+          "qdrant_request_ms": 3224.46,
+          "qdrant_requests": {
+            "search": 100
+          },
+          "qdrant_total_requests": 100,
+          "reranker_calls": 0,
+          "reranker_ms": 0.0,
+          "reranker_pairs": 0
+        },
+        "embedding_calls_per_query": 1.0,
+        "errors": 0,
+        "full_corpus_scrolls_per_query": 0.0,
+        "hit_at_5": 1.0,
+        "latency": {
+          "count": 100,
+          "max_ms": 69.17054095538333,
+          "mean_ms": 54.397028699168004,
+          "min_ms": 39.22958398470655,
+          "p50_ms": 61.17606250336394,
+          "p95_ms": 68.48189310694579,
+          "p99_ms": 69.05161725066137
+        },
+        "mrr_at_5": 1.0,
+        "ndcg_at_5": 1.0,
+        "qdrant_calls_per_query": 1.0,
+        "queries": 100,
+        "queries_per_sec": 18.383357030956635,
+        "recall_at_5": 1.0,
+        "repeat": 0,
+        "reranker_calls_per_query": 0.0,
+        "reranker_pairs_per_query": 0.0,
+        "stage_latency": {
+          "bm25_search": {
+            "calls": 100,
+            "mean_ms": 6.265680012875237,
+            "p50_ms": 6.644187495112419,
+            "p95_ms": 7.340535128605552
+          },
+          "embedding": {
+            "calls": 100,
+            "mean_ms": 10.410780428210273,
+            "p50_ms": 9.304145496571437,
+            "p95_ms": 15.064216696191579
+          },
+          "fusion": {
+            "calls": 100,
+            "mean_ms": 0.07932754291687161,
+            "p50_ms": 0.07808348163962364,
+            "p95_ms": 0.09025171457324177
+          },
+          "hydrate": {
+            "calls": 100,
+            "mean_ms": 0.20425461349077523,
+            "p50_ms": 0.20414651953615248,
+            "p95_ms": 0.24666631070431322
+          },
+          "lexical_sync": {
+            "calls": 100,
+            "mean_ms": 0.5065474426373839,
+            "p50_ms": 0.4969165020156652,
+            "p95_ms": 0.6164038350107148
+          },
+          "scoring": {
+            "calls": 100,
+            "mean_ms": 2.67208082950674,
+            "p50_ms": 2.566540992120281,
+            "p95_ms": 3.1920784793328494
+          },
+          "vector_search": {
+            "calls": 100,
+            "mean_ms": 32.25949296436738,
+            "p50_ms": 40.21783350617625,
+            "p95_ms": 42.280735791428015
+          }
+        }
+      }
+    ]
+  },
+  "reranker_status": {
+    "backend": "torch",
+    "batch_size": 32,
+    "cache_hits": 0,
+    "calls": 0,
+    "candidate_pairs": 0,
+    "concurrency": 1,
+    "device": "mps:0",
+    "int8": false,
+    "load_ms": 82.9535000375472,
+    "max_observed_pairs": 15,
+    "max_pair_tokens": 128,
+    "predict_ms": 0.0,
+    "predict_pairs": 0,
+    "queue_timeout_ms": 50.0,
+    "ready": true,
+    "timeouts": 0
+  },
+  "track": "scale-sdk",
+  "warm_unique": {
+    "label": "warm_unique",
+    "repeats": [
+      {
+        "by_category": {
+          "fact": {
+            "hit_at_5": 1.0,
+            "mrr_at_5": 1.0,
+            "ndcg_at_5": 1.0,
+            "queries": 54,
+            "recall_at_5": 1.0
+          },
+          "preference": {
+            "hit_at_5": 1.0,
+            "mrr_at_5": 1.0,
+            "ndcg_at_5": 1.0,
+            "queries": 46,
+            "recall_at_5": 1.0
+          }
+        },
+        "concurrency": 1,
+        "counters": {
+          "embedding_calls": 100,
+          "embedding_ms": 992.297,
+          "embedding_texts": 100,
+          "llm_calls": 0,
+          "qdrant_request_ms": 3223.661,
+          "qdrant_requests": {
+            "search": 100
+          },
+          "qdrant_total_requests": 100,
+          "reranker_calls": 0,
+          "reranker_ms": 0.0,
+          "reranker_pairs": 0
+        },
+        "embedding_calls_per_query": 1.0,
+        "errors": 0,
+        "full_corpus_scrolls_per_query": 0.0,
+        "hit_at_5": 1.0,
+        "latency": {
+          "count": 100,
+          "max_ms": 74.57374996738508,
+          "mean_ms": 54.122665373724885,
+          "min_ms": 38.323208049405366,
+          "p50_ms": 60.90485450113192,
+          "p95_ms": 69.16292743117083,
+          "p99_ms": 73.41899716469925
+        },
+        "mrr_at_5": 1.0,
+        "ndcg_at_5": 1.0,
+        "qdrant_calls_per_query": 1.0,
+        "queries": 100,
+        "queries_per_sec": 18.4765475442655,
+        "recall_at_5": 1.0,
+        "repeat": 0,
+        "reranker_calls_per_query": 0.0,
+        "reranker_pairs_per_query": 0.0,
+        "stage_latency": {
+          "bm25_search": {
+            "calls": 100,
+            "mean_ms": 6.237706180545501,
+            "p50_ms": 6.647499511018395,
+            "p95_ms": 7.309620807063766
+          },
+          "embedding": {
+            "calls": 100,
+            "mean_ms": 9.924329992500134,
+            "p50_ms": 8.885770483175293,
+            "p95_ms": 15.040133337606674
+          },
+          "fusion": {
+            "calls": 100,
+            "mean_ms": 0.07675083994399756,
+            "p50_ms": 0.0757295056246221,
+            "p95_ms": 0.0853205332532525
+          },
+          "hydrate": {
+            "calls": 100,
+            "mean_ms": 0.20031623251270503,
+            "p50_ms": 0.2028335293289274,
+            "p95_ms": 0.23672888055443764
+          },
+          "lexical_sync": {
+            "calls": 100,
+            "mean_ms": 0.5613971030106768,
+            "p50_ms": 0.49252097960561514,
+            "p95_ms": 0.6313628458883612
+          },
+          "scoring": {
+            "calls": 100,
+            "mean_ms": 2.79381585191004,
+            "p50_ms": 2.5682290142867714,
+            "p95_ms": 3.1872062158072363
+          },
+          "vector_search": {
+            "calls": 100,
+            "mean_ms": 32.25126748322509,
+            "p50_ms": 40.26239601080306,
+            "p95_ms": 42.28278164518997
+          }
+        }
+      },
+      {
+        "by_category": {
+          "fact": {
+            "hit_at_5": 1.0,
+            "mrr_at_5": 1.0,
+            "ndcg_at_5": 1.0,
+            "queries": 54,
+            "recall_at_5": 1.0
+          },
+          "preference": {
+            "hit_at_5": 1.0,
+            "mrr_at_5": 1.0,
+            "ndcg_at_5": 1.0,
+            "queries": 46,
+            "recall_at_5": 1.0
+          }
+        },
+        "concurrency": 1,
+        "counters": {
+          "embedding_calls": 100,
+          "embedding_ms": 987.422,
+          "embedding_texts": 100,
+          "llm_calls": 0,
+          "qdrant_request_ms": 3214.032,
+          "qdrant_requests": {
+            "search": 100
+          },
+          "qdrant_total_requests": 100,
+          "reranker_calls": 0,
+          "reranker_ms": 0.0,
+          "reranker_pairs": 0
+        },
+        "embedding_calls_per_query": 1.0,
+        "errors": 0,
+        "full_corpus_scrolls_per_query": 0.0,
+        "hit_at_5": 1.0,
+        "latency": {
+          "count": 100,
+          "max_ms": 70.12237497838214,
+          "mean_ms": 53.84908294014167,
+          "min_ms": 38.37404097430408,
+          "p50_ms": 60.66370848566294,
+          "p95_ms": 66.90768954867963,
+          "p99_ms": 68.21188194211574
+        },
+        "mrr_at_5": 1.0,
+        "ndcg_at_5": 1.0,
+        "qdrant_calls_per_query": 1.0,
+        "queries": 100,
+        "queries_per_sec": 18.570418387841336,
+        "recall_at_5": 1.0,
+        "repeat": 1,
+        "reranker_calls_per_query": 0.0,
+        "reranker_pairs_per_query": 0.0,
+        "stage_latency": {
+          "bm25_search": {
+            "calls": 100,
+            "mean_ms": 6.310333350556903,
+            "p50_ms": 6.617042032303289,
+            "p95_ms": 7.36329616047442
+          },
+          "embedding": {
+            "calls": 100,
+            "mean_ms": 9.875616653007455,
+            "p50_ms": 8.800813026027754,
+            "p95_ms": 14.870500031975098
+          },
+          "fusion": {
+            "calls": 100,
+            "mean_ms": 0.07907669991254807,
+            "p50_ms": 0.07810399984009564,
+            "p95_ms": 0.09304017294198275
+          },
+          "hydrate": {
+            "calls": 100,
+            "mean_ms": 0.2034096501301974,
+            "p50_ms": 0.20458348444662988,
+            "p95_ms": 0.2415649010799825
+          },
+          "lexical_sync": {
+            "calls": 100,
+            "mean_ms": 0.5102441780036315,
+            "p50_ms": 0.4895415040664375,
+            "p95_ms": 0.6477985269157216
+          },
+          "scoring": {
+            "calls": 100,
+            "mean_ms": 2.698341248324141,
+            "p50_ms": 2.6024789840448648,
+            "p95_ms": 3.2078976277261972
+          },
+          "vector_search": {
+            "calls": 100,
+            "mean_ms": 32.15550831344444,
+            "p50_ms": 39.80427052010782,
+            "p95_ms": 42.38579642842524
+          }
+        }
+      }
+    ]
+  }
+}

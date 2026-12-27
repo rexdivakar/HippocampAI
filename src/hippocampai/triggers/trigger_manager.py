@@ -62,23 +62,104 @@ def validate_webhook_url(url: str, allow_private: Optional[bool] = None) -> str:
     except ValueError as exc:
         raise ValueError("Webhook URL has an invalid port") from exc
 
+    _resolve_safe_destination(hostname, port, allow_private=False)
+    return url
+
+
+def _is_forbidden_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return bool(
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _resolve_safe_destination(hostname: str, port: int, *, allow_private: bool = False) -> str:
+    """Resolve *hostname* now and return one vetted IP for connection-time use.
+
+    The connection layer calls this again immediately before TCP connect so a
+    DNS answer that changes after registration (rebinding) is rejected instead
+    of being silently connected to. TLS still uses the original URL hostname
+    for SNI/certificate verification.
+    """
+    host = (hostname or "").rstrip(".").lower()
+    if allow_private:
+        return host
+    if host == "localhost" or host.endswith(".localhost"):
+        raise ValueError("Webhook URL must not target localhost or private networks")
     try:
-        literal = ipaddress.ip_address(hostname)
+        literal = ipaddress.ip_address(host)
     except ValueError:
         literal = None
     if literal is not None:
-        _reject_forbidden(literal)
-        return url
-
+        if _is_forbidden_ip(literal):
+            raise ValueError("Webhook URL must not target localhost or private networks")
+        return str(literal)
     try:
-        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as exc:
-        raise ValueError(f"Webhook hostname could not be resolved: {hostname}") from exc
+        raise ValueError(f"Webhook hostname could not be resolved: {host}") from exc
     if not infos:
-        raise ValueError(f"Webhook hostname could not be resolved: {hostname}")
+        raise ValueError(f"Webhook hostname could not be resolved: {host}")
+    vetted: list[str] = []
     for info in infos:
-        _reject_forbidden(ipaddress.ip_address(info[4][0]))
-    return url
+        address = ipaddress.ip_address(info[4][0])
+        if _is_forbidden_ip(address):
+            raise ValueError("Webhook URL must not target localhost or private networks")
+        vetted.append(str(address))
+    return vetted[0]
+
+
+class _ValidatingSyncBackend:
+    """httpcore sync backend validating the resolved IP at connect time.
+
+    The original hostname remains the HTTP origin and TLS SNI/server_hostname;
+    only the TCP destination is replaced with the freshly vetted IP.
+    """
+
+    def __init__(self, allow_private: bool) -> None:
+        from httpcore._backends.sync import SyncBackend
+
+        self._inner = SyncBackend()
+        self.allow_private = allow_private
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: Optional[float] = None,
+        local_address: Optional[str] = None,
+        socket_options: Any = None,
+    ) -> Any:
+        destination = _resolve_safe_destination(host, port, allow_private=self.allow_private)
+        return self._inner.connect_tcp(
+            destination,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def create_validating_webhook_transport(*, allow_private: Optional[bool] = None) -> Any:
+    """Build an httpx transport that validates DNS at TCP connection time."""
+    import httpx
+
+    if allow_private is None:
+        allow_private = os.getenv("TRIGGER_WEBHOOK_ALLOW_PRIVATE", "false").lower() == "true"
+    transport = httpx.HTTPTransport()
+    pool = getattr(transport, "_pool", None)
+    if pool is not None and hasattr(pool, "_network_backend"):
+        pool._network_backend = _ValidatingSyncBackend(bool(allow_private))
+    return transport
 
 
 class TriggerEvent(str, Enum):
@@ -338,8 +419,12 @@ class TriggerManager:
                 "memory": memory_data,
                 "fired_at": datetime.now(timezone.utc).isoformat(),
             }
+            transport = create_validating_webhook_transport()
             with httpx.Client(
-                timeout=self.webhook_timeout, follow_redirects=False, trust_env=False
+                timeout=self.webhook_timeout,
+                follow_redirects=False,
+                trust_env=False,
+                transport=transport,
             ) as http_client:
                 response = http_client.post(str(url), json=payload)
                 response.raise_for_status()

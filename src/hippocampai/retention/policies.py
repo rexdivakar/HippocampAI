@@ -52,6 +52,28 @@ class RetentionPolicyManager:
                     "Could not load persisted retention policies: %s", type(exc).__name__
                 )
 
+    def _sync_from_store(self) -> None:
+        """Refresh policies from durable state so processes share retention changes."""
+        if self._state_store is None:
+            return
+        try:
+            rows = self._state_store.list("retention_policy")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not refresh retention policies: %s", type(exc).__name__)
+            return
+        policies: dict[str, RetentionPolicy] = {}
+        user_policies: dict[str, list[str]] = {}
+        for policy_id, data in rows.items():
+            try:
+                policy = RetentionPolicy(**data)
+            except Exception:  # noqa: BLE001
+                continue
+            policies[policy.id] = policy
+            if policy.user_id:
+                user_policies.setdefault(policy.user_id, []).append(policy.id)
+        self._policies = policies
+        self._user_policies = user_policies
+
     def _persist_policy(self, policy: RetentionPolicy) -> None:
         if self._state_store is None:
             return
@@ -124,6 +146,7 @@ class RetentionPolicyManager:
 
     def get_policy(self, policy_id: str) -> Optional[RetentionPolicy]:
         """Get a policy by ID."""
+        self._sync_from_store()
         return self._policies.get(policy_id)
 
     def get_policies(
@@ -139,6 +162,7 @@ class RetentionPolicyManager:
         Returns:
             List of RetentionPolicy objects
         """
+        self._sync_from_store()
         if user_id:
             policy_ids = self._user_policies.get(user_id, [])
             policies = [self._policies[pid] for pid in policy_ids if pid in self._policies]
@@ -169,6 +193,7 @@ class RetentionPolicyManager:
         Returns:
             Updated policy or None if not found
         """
+        self._sync_from_store()
         policy = self._policies.get(policy_id)
         if not policy:
             return None
@@ -203,6 +228,7 @@ class RetentionPolicyManager:
         Returns:
             True if deleted, False if not found
         """
+        self._sync_from_store()
         policy = self._policies.get(policy_id)
         if not policy:
             return False
@@ -283,8 +309,40 @@ class RetentionPolicyManager:
                 )
 
                 to_delete_ids: list[str] = []
+                # Score utility/novelty over the already-scanned tenant corpus when
+                # a selective policy requires them; no extra Qdrant scan is issued.
+                from hippocampai.pipeline.quality import MemoryQualityScorer
+
+                scorer = MemoryQualityScorer()
+                payloads = [mem.get("payload") or {} for mem in memories]
+                texts_by_user_id: dict[str, dict[str, str]] = {}
+                for mem, payload in zip(memories, payloads):
+                    owner = str(payload.get("user_id") or "")
+                    texts_by_user_id.setdefault(owner, {})[str(mem.get("id"))] = str(
+                        payload.get("text") or ""
+                    )
+                needs_quality = (
+                    policy.min_utility_score is not None or policy.min_novelty_score is not None
+                )
                 for mem in memories:
                     payload = mem["payload"]
+                    quality: dict[str, float] = {}
+                    if needs_quality:
+                        metadata = dict(payload.get("metadata") or {})
+                        owner = str(payload.get("user_id") or "")
+                        own_id = str(mem.get("id"))
+                        corpus = [
+                            text
+                            for other_id, text in texts_by_user_id.get(owner, {}).items()
+                            if other_id != own_id and text
+                        ]
+                        quality = scorer.score_payload(
+                            payload,
+                            corpus_texts=corpus,
+                        )
+                        metadata["utility_score"] = quality["utility_score"]
+                        metadata["novelty_score"] = quality["novelty_score"]
+                        payload = {**payload, "metadata": metadata}
                     explanation = policy.explain(payload)
                     decision = {
                         "memory_id": mem["id"],
@@ -294,6 +352,8 @@ class RetentionPolicyManager:
                         "policy_name": policy.name,
                         **explanation,
                     }
+                    if quality:
+                        decision.update(quality)
                     decisions.append(decision)
                     if explanation["reason"] == "pinned_or_protected":
                         protected_count += 1
