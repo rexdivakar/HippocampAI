@@ -240,3 +240,61 @@ def test_retriever_uses_hierarchy_span_excerpt_and_returns_parent_memory_id():
     hierarchy_excerpt = result.breakdown["hierarchy_excerpt"]
     assert hierarchy_excerpt["root_node_id"] == "memory:mem-parent"
     assert result.memory.id != hierarchy_excerpt["selected_span_ids"][0]
+
+
+def test_context_assembler_uses_span_excerpt_and_labels_budget_and_conflicts():
+    from hippocampai.context.assembler import ContextAssembler
+    from hippocampai.context.models import ContextConstraints
+    from hippocampai.models.memory import RetrievalResult
+
+    lines = [
+        "alice: Ordinary morning discussion about weather and groceries.",
+        "alice: The lighthouse launch code is North-Star-42 for the harbor.",
+        "alice: Later we discussed the library schedule and family dinner.",
+        *["alice: Filler conversation about distant topics." for _ in range(30)],
+    ]
+    memory = Memory(
+        id="ctx-mem",
+        text="\n".join(lines),
+        user_id="alice",
+        type=MemoryType.FACT,
+        metadata={"has_conflict": True},
+        created_at="2025-05-01T00:00:00+00:00",
+        updated_at="2025-05-01T00:00:00+00:00",
+    )
+    attach_hierarchy_metadata(memory)
+
+    class Client:
+        llm = None
+
+        def recall(self, **kwargs):
+            return [RetrievalResult(memory=memory, score=0.9, breakdown={"final": 0.9})]
+
+    constraints = ContextConstraints(
+        token_budget=100,
+        max_items=1,
+        recency_bias=0.0,
+        min_relevance=0.0,
+        deduplicate=False,
+        include_timestamps=True,
+        include_provenance=True,
+    )
+    pack = ContextAssembler(Client()).assemble_context(  # type: ignore[arg-type]
+        query="What is the lighthouse launch code?",
+        user_id="alice",
+        constraints=constraints,
+    )
+    assert pack.total_tokens <= 100
+    assert pack.metadata["budget_enforced"] is True
+    assert pack.metadata["excerpted_items"] == 1
+    assert pack.metadata["conflict_flagged_memory_ids"] == ["ctx-mem"]
+    assert len(pack.selected_items) == 1
+    item = pack.selected_items[0]
+    assert item.excerpted is True
+    assert item.original_text_chars == len(memory.text)
+    assert "North-Star-42" in item.text
+    assert item.token_count <= 100
+    assert "[2025-05-01" in pack.final_context_text
+    assert "[conflict-flagged]" in pack.final_context_text
+    assert "(memory:ctx-mem)" in pack.final_context_text
+    assert "[excerpt" in pack.final_context_text

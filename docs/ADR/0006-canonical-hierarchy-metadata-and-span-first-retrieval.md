@@ -54,6 +54,12 @@ selected by a character window rather than by indexed evidence spans.
    no longer truncates to a 2,000-char prefix; type/tag signals over later
    document content are not permanently discarded (ingestion cost tradeoff is
    measured/documented).
+6. **Budget-aware context assembly excerpts.** `ContextAssembler` now uses
+   hierarchy span selection when a memory exceeds remaining budget (after
+   optional summarization), labels items/pack lines as excerpts with original
+   character counts and offsets, keeps hard token budgets, supports optional
+   timestamps/provenance citations and explicitly flags contradictory/conflicting
+   memories (`conflict_flagged_memory_ids`).
 
 ## Consequences
 

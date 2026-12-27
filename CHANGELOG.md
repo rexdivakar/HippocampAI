@@ -18,6 +18,10 @@ All notable changes to HippocampAI. Dates use UTC.
   excerpt budget, and record selected span/root/session provenance in
   `breakdown["hierarchy_excerpt"]`; invalid/legacy payloads fall back safely.
 - Full-text semantic categorization (removed 2,000-char prefix truncation).
+- Budget-aware context assembly now selects compact hierarchy excerpts within
+  the remaining hard token budget (labelled `excerpted` with original char
+  count/offsets), supports optional timestamps/provenance/citations and explicit
+  conflict-flagged annotations, and preserves hard budget enforcement.
 - `tests/test_phase33_hierarchy.py`, ADR 0006 and checklist updates.
 
 ## 2026-12-27 — Phase 32: real reranker deadlines and evidence-span/token-budget accounting
