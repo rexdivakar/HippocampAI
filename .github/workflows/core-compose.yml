@@ -5,7 +5,10 @@ on:
       - 'compose.core.yml'
       - 'Dockerfile'
       - 'scripts/core_readiness.py'
-      - 'src/hippocampai/**'
+      - 'src/hippocampai/api/**'
+      - 'src/hippocampai/config.py'
+      - 'src/hippocampai/client.py'
+      - 'src/hippocampai/services/**'
       - 'pyproject.toml'
       - '.github/workflows/core-compose.yml'
   push:
@@ -14,12 +17,18 @@ on:
       - 'compose.core.yml'
       - 'Dockerfile'
       - 'scripts/core_readiness.py'
-      - 'src/hippocampai/**'
+      - 'src/hippocampai/api/**'
+      - 'src/hippocampai/config.py'
+      - 'src/hippocampai/client.py'
+      - 'src/hippocampai/services/**'
       - 'pyproject.toml'
       - '.github/workflows/core-compose.yml'
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: core-compose-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   core:
     runs-on: ubuntu-latest

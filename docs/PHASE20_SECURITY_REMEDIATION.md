@@ -54,7 +54,8 @@ public SDK contracts intact.
   allowlists (`.pip-audit-ignore`/`.trivyignore`) containing only unfixed
   upstream advisories. Zizmor findings were fixed (checkout credential
   persistence, self-repository workflow reuse) with a scoped, justified inline
-  ignore for the guarded `workflow_run` SonarQube trigger.
+  ignore for the guarded `workflow_run` SonarQube trigger (workflow since removed
+  in Phase 27 CI streamlining because it was report-only and external-service dependent).
 
 ## Dependencies and Python baseline
 
@@ -112,7 +113,8 @@ public SDK contracts intact.
   cache benchmark tiers (`--tenants`, `--memories`, `--queries`), CI runner
   `bench/ci_scalable_benchmark.py`, graph renderer
   `scripts/render_phase20_scalable_report.py`, and benchmark-results publication
-  wiring in `qdrant-cloud.yml`; README embeds the pipeline-published graphs.
+  wiring in `qdrant-cloud.yml` (workflow since removed in Phase 27 CI
+  streamlining; benchmark publication now uses actual datasets only).
 
 ## Branch reconciliation note
 

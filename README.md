@@ -530,9 +530,9 @@ npm run dev  # Development server on port 5173
 ## Performance
 
 No unverified throughput, latency or availability SLA is claimed here.
-Pinned measurements and methodology are published from isolated CI runs and
-depend on hardware, embedding/reranker models, indexing, cache hit rate and
-dataset; see [Benchmarks](docs/benchmarks.md) and
+Pinned measurements and methodology are published from reproducible local/CI
+runs and depend on hardware, embedding/reranker models, indexing, cache hit rate
+and dataset; see [Benchmarks](docs/benchmarks.md) and
 [Evaluation](docs/EVALUATION.md). Measure your own representative workload and
 check [GAP_REGISTER.md](docs/GAP_REGISTER.md) for open performance targets.
 

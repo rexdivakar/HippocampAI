@@ -88,5 +88,6 @@ items complete unless the referenced command/run actually produced evidence.
 - [ ] Build wheel/sdist and inspect metadata;
       verify install in a clean environment.
 - [ ] Update CHANGELOG/release notes with verified commit/evidence.
-- [ ] Tag and publish via approved workflow (`publish-pypi.yml` /
-      `publish-test-pypi.yml`) only after explicit maintainer approval.
+- [ ] Tag and publish via approved production workflow (`publish-pypi.yml`)
+      only after explicit maintainer approval; validate the built wheel/sdist
+      artifact before publishing.

@@ -14,6 +14,9 @@ on:
         default: false
 permissions:
   contents: read
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   secrets-and-workflows:
     runs-on: ubuntu-latest

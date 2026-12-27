@@ -119,10 +119,12 @@ reranking and graph hydration remain internal engineering infrastructure;
 1. Review PR #53, #54, #55 and the staging stack independently. Resolve UI and database
    branch conflicts without overwriting current authentication, MCP, or memory
    retention features. Review Dependabot #39 package-by-package.
-2. Require passing CI across Python 3.11–3.12, frontend Docker build, security,
-   SonarQube, core stack integration and all comparison adapters. Warnings
-   retained by existing lint/type baselines must be reviewed, not ignored as
-   evidence of correctness.
+2. Require passing CI across Python 3.11–3.12, frontend Docker build, security
+   (Gitleaks/actionlint/Zizmor/pip-audit/Trivy/CodeQL), core stack integration
+   and the actual-dataset benchmark gate when benchmark files change. Optional
+   adapter comparison is manual-only (`memory-comparison.yml`) and is not a
+   published industry benchmark. Warnings retained by existing lint/type
+   baselines must be reviewed, not ignored as evidence of correctness.
 3. Require the actual-dataset benchmark gate to pass for the exact candidate
    commit and review per-category recall, coverage, latency and failure counts.
    Do not publish synthetic scores or claim superiority without comparable
@@ -133,8 +135,8 @@ reranking and graph hydration remain internal engineering infrastructure;
    backup/restore, review task races, and validate upgrades on staging.
 5. After acceptance, create a separate version/changelog PR from current main.
    Update package metadata and public version strings consistently, regenerate
-   the lock, validate distributions and run TestPyPI with an rc tag. Verify the
-   installed wheel from TestPyPI. Only publish the stable tag via the existing
-   PyPI trusted-publishing workflow after review, and verify PyPI availability.
+   the lock, validate distributions locally/CI via the wheel-smoke artifact,
+   publish the stable tag via the existing PyPI trusted-publishing workflow
+   (`publish-pypi.yml`) after review, and verify PyPI availability.
 6. Announce the released version on LinkedIn only after publication, with links
    to the changelog, PyPI, methodology, real graphs and tested limitations.

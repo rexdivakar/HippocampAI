@@ -2,6 +2,25 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-27 — CI streamlining
+
+### Changed
+- Reduced active workflows to six: `ci.yml`, `security.yml`, `core-compose.yml`,
+  `benchmark-gates.yml`, `memory-comparison.yml` (manual dispatch only) and
+  `publish-pypi.yml`.
+- Narrowed `core-compose` and `benchmark-gates` path triggers, added PR
+  concurrency cancellation to Security/Core stack validation, removed the
+  warn-only ruff-format step and replaced the extra frontend audit Docker build
+  with `npm audit` on installed dependencies.
+
+### Removed
+- Report-only `sonar_scan.yml` (external Tailscale/Sonar, non-blocking),
+  weekly external `qdrant-cloud.yml` (duplicated local tests and failed on
+  cloud server mismatch), disabled `publish-test-pypi.yml`, and the
+  memory-comparison PR trigger/profiling job (manual comparison workflow kept).
+- Added `docs/CI.md` and `tests/test_ci_streamlining.py` to document and guard
+  the streamlined pipeline.
+
 ## 2026-12-27 — Phase 26 industry benchmark certification, retrieval fixes and audit logging
 
 ### Added
