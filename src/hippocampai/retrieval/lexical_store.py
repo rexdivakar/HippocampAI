@@ -92,7 +92,7 @@ _SCHEMA_VERSION = 2
 
 
 def _tenant_token(user_id: str, collection: str) -> str:
-    digest = hashlib.sha1(f"{user_id}\x00{collection}".encode("utf-8")).hexdigest()[:24]
+    digest = hashlib.sha256(f"{user_id}\x00{collection}".encode("utf-8")).hexdigest()[:24]
     return f"t{digest}"
 
 
