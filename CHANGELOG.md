@@ -2,6 +2,36 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-27 — Phase 31 retrieval quality, token efficiency and ingestion throughput
+
+### Fixed
+- Preserved rerank tail candidates are now backfill-only and cannot outrank
+  model-reranked candidates with a synthetic neutral rerank score (fixes the
+  Phase 28 LongMemEval ordering regression).
+- Soft session diversification applies only to explicit multi-session
+  comparison queries instead of discarding distinct turns from one session;
+  exact duplicate-text collapse and strict per-session overrides remain.
+- Qdrant search filters are cached per tenant/scope; long-memory identifier
+  extraction, categorization and graph extraction scans are bounded/optimized.
+
+### Added
+- Dual exact (`unicode61`) + Porter-stemmed FTS5 postings with rank fusion and
+  self-healing migration of existing lexical databases.
+- Query-aware reranking windows and bounded retrieval excerpts
+  (`RETRIEVAL_EXCERPT_MAX_CHARS`, default 1,800) with ``excerpted`` /
+  ``original_text_chars`` breakdown provenance.
+- Hierarchical session-neighborhood score boost for adjacent turns with
+  ``neighbor_boost`` provenance.
+- Actual tokenizer context accounting in the evaluation harness (fallback to
+  documented char estimate only for adapters without a tokenizer).
+- Configurable embedding max sequence length / batch size, graph extraction
+  character bound, reranker-primary default weights and opt-in rerank gating.
+
+### Validation
+- Added `tests/test_phase31_retrieval_quality.py` regressions and updated
+  workflow/security tests; detailed actual-dataset measurements and remaining
+  gaps are recorded in `docs/PHASE31_RETRIEVAL_QUALITY_AND_INGESTION.md`.
+
 ## 2026-12-27 — Restore scheduled/manual validation workflows (PR #99)
 
 ### Added

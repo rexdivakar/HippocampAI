@@ -270,6 +270,7 @@ class MemoryClient:
                 batch_size=self.config.embed_batch_size,
                 quantized=self.config.embed_quantized,
                 dimension=self.config.embed_dimension,
+                max_seq_length=getattr(self.config, "embed_max_seq_length", 512),
             )
 
         self.reranker = Reranker(
@@ -315,6 +316,9 @@ class MemoryClient:
             rerank_max_pair_tokens=int(getattr(self.config, "rerank_max_pair_tokens", 256)),
             rerank_pre_confidence_threshold=getattr(
                 self.config, "rerank_pre_confidence_threshold", None
+            ),
+            excerpt_max_chars=int(
+                getattr(self.config, "retrieval_excerpt_max_chars", 1800)
             ),
             # graph_retriever and feedback_manager are wired after their initialization below
         )
@@ -940,8 +944,13 @@ class MemoryClient:
             }
             self.graph.add_memory(memory.id, memory.user_id, metadata, embedding=vector)
 
+            max_graph_chars = int(
+                getattr(self.config, "graph_extraction_max_chars", 2000) or 0
+            )
+            graph_text = memory.text[:max_graph_chars] if max_graph_chars > 0 else memory.text
+
             # 2. Extract and add entities
-            entities = self.entity_recognizer.extract_entities(memory.text)
+            entities = self.entity_recognizer.extract_entities(graph_text)
             for entity in entities:
                 self.graph.add_entity(entity)
                 self.graph.link_memory_to_entity(
@@ -949,12 +958,12 @@ class MemoryClient:
                 )
 
             # 3. Extract and add relationships between entities
-            relationships = self.entity_recognizer.extract_relationships(memory.text, entities)
+            relationships = self.entity_recognizer.extract_relationships(graph_text, entities)
             for rel in relationships:
                 self.graph.link_entities(rel)
 
             # 4. Extract and add facts
-            facts = self.fact_extractor.extract_facts(memory.text, memory.id)
+            facts = self.fact_extractor.extract_facts(graph_text, memory.id)
             for fact in facts:
                 fact_id = f"fact_{hash(fact.fact) % 10**10}"
                 self.graph.add_fact(fact, fact_id=fact_id)

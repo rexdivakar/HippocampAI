@@ -10,6 +10,10 @@ _QUOTED_RE = re.compile(r'"([^"\n]{2,256})"|\'([^\'\n]{2,256})\'')
 # tokens manually avoids nested quantifiers that can cause super-linear regex
 # backtracking on user-controlled strings such as repeated hyphens.
 _IDENTIFIER_TOKEN_RE = re.compile(r"[A-Za-z0-9_.:/@-]+")
+_PROPER_NAME_RE = re.compile(r"[A-Z][a-z]{1,}(?:\s+[A-Z][a-z]{1,}){1,4}")
+_HAS_DIGIT_RE = re.compile(r"[0-9]")
+_HAS_ALPHA_RE = re.compile(r"[A-Za-z]")
+_HAS_SEPARATOR_RE = re.compile(r"[_.:/@-]")
 _TOKEN_SEPARATORS = frozenset("_.:/@-")
 _STOP_IDENTIFIERS = {"http", "https", "www"}
 _MAX_IDENTIFIERS = 32
@@ -26,12 +30,9 @@ def _symbol_fragments(token: str) -> list[str]:
     if len(token) < 4 or len(token) > 512:
         token = token[:512]
     lower = token.lower()
-    if not any(ch.isalpha() for ch in lower):
+    if _HAS_ALPHA_RE.search(lower) is None:
         return []
-    if not any(ch in _TOKEN_SEPARATORS for ch in token):
-        return []
-    # Reject tokens made only of punctuation/separator repetitions.
-    if not any(ch.isalnum() for ch in token):
+    if _HAS_SEPARATOR_RE.search(token) is None:
         return []
     return [_bounded(lower)]
 
@@ -39,29 +40,11 @@ def _symbol_fragments(token: str) -> list[str]:
 def _proper_name_phrases(query: str) -> list[str]:
     """Extract bounded capitalized multi-word names without nested quantifiers."""
     found: list[str] = []
-    current: list[str] = []
-    for raw in query.split():
-        cleaned = raw.strip(".,;:()[]{}<>\"'!?")
-        is_cap = (
-            len(cleaned) >= 2
-            and cleaned[0].isupper()
-            and cleaned[1:].islower()
-            and cleaned.isalpha()
-        )
-        if is_cap:
-            current.append(cleaned)
-            if len(current) >= 5:
-                phrase = " ".join(current).lower()
-                found.append(_bounded(phrase))
-                current = current[-1:]
-        else:
-            if len(current) >= 2:
-                found.append(_bounded(" ".join(current).lower()))
-            current = []
-    if len(current) >= 2:
-        found.append(_bounded(" ".join(current).lower()))
+    for match in _PROPER_NAME_RE.finditer(query[:10000]):
+        phrase = " ".join(match.group(0).split()).lower()
+        if phrase:
+            found.append(_bounded(phrase))
     return found
-
 
 def _extract_linear_tokens(query: str) -> list[str]:
     """Return identifier/number candidates using a linear scan."""
@@ -70,20 +53,20 @@ def _extract_linear_tokens(query: str) -> list[str]:
         token = match.group(0).strip(".,;:()[]{}<>\"'")
         if not token or len(token) < 3:
             continue
+        # Pure alphabetic words are handled by proper-name phrase extraction;
+        # C-level isalpha avoids per-character Python loops on long inputs.
+        if token.isalpha():
+            continue
         lower = token.lower()
         if lower in _STOP_IDENTIFIERS:
             continue
-        has_alpha = any(ch.isalpha() for ch in token)
-        has_digit = any(ch.isdigit() for ch in token)
-        has_separator = any(ch in _TOKEN_SEPARATORS for ch in token)
-        if has_separator and has_alpha:
-            found.extend(_symbol_fragments(token))
-        elif has_digit and has_alpha:
-            found.append(_bounded(lower))
-        elif has_digit and len(token) >= 3:
+        if _HAS_SEPARATOR_RE.search(token) is not None:
+            if _HAS_ALPHA_RE.search(token) is not None:
+                found.extend(_symbol_fragments(token))
+            continue
+        if _HAS_DIGIT_RE.search(token) is not None:
             found.append(_bounded(lower))
     return found
-
 
 def extract_identifiers(query: str) -> list[str]:
     """Extract quoted phrases, numeric/symbolic ids and proper-name phrases."""

@@ -6,6 +6,7 @@ import hashlib
 import inspect
 import logging
 import os
+import re
 import threading
 import time
 from typing import Any, Optional
@@ -194,6 +195,57 @@ class Reranker:
             return text
         return text[:max_chars]
 
+    @staticmethod
+    def _truncate_for_query(query: str, text: str, max_chars: int) -> str:
+        """Select the query-relevant window from long memory text.
+
+        Leading-truncation loses answer evidence stored late in a long session.
+        Pick the overlapping window with the highest query-term coverage while
+        preserving a deterministic leading window when no term matches.
+        """
+        if max_chars <= 0 or len(text) <= max_chars:
+            return text
+        query_terms = {
+            token
+            for token in re.findall(r"[a-z0-9_]+", (query or "").casefold())
+            if len(token) >= 3
+        }
+        if not query_terms:
+            return text[:max_chars]
+        # Split on turns/lines first so the window follows conversational units
+        # instead of cutting mid-turn where possible.
+        units = [line for line in text.splitlines() if line.strip()] or [text]
+        best_window = text[:max_chars]
+        best_score = -1.0
+        current = ""
+        for unit in units:
+            candidate = f"{current}\n{unit}".strip() if current else unit
+            if len(candidate) > max_chars and current:
+                score = len(query_terms & set(re.findall(r"[a-z0-9_]+", current.casefold())))
+                if score > best_score:
+                    best_score = score
+                    best_window = current[:max_chars]
+                current = unit
+                candidate = unit
+            if len(candidate) > max_chars:
+                # Hard-split an overlong single turn and score each slice.
+                for start in range(0, len(candidate), max(1, max_chars // 2)):
+                    piece = candidate[start : start + max_chars]
+                    if len(piece) < max(64, max_chars // 4) and best_score >= 0:
+                        break
+                    score = len(query_terms & set(re.findall(r"[a-z0-9_]+", piece.casefold())))
+                    if score > best_score:
+                        best_score = score
+                        best_window = piece
+                current = ""
+            else:
+                current = candidate
+        if current:
+            score = len(query_terms & set(re.findall(r"[a-z0-9_]+", current.casefold())))
+            if score > best_score:
+                best_window = current[:max_chars]
+        return best_window
+
     def _predict(
         self,
         pairs: list[list[str]],
@@ -281,7 +333,10 @@ class Reranker:
             self.max_pair_tokens if max_pair_tokens is None else max(16, int(max_pair_tokens))
         )
         max_chars = max(64, pair_tokens * 4)
-        visible_texts = [self._truncate_text(text, max_chars) for _, text, _ in bounded_candidates]
+        visible_texts = [
+            self._truncate_for_query(query, text, max_chars)
+            for _, text, _ in bounded_candidates
+        ]
         with self._stats_lock:
             self._stats["calls"] += 1
             self._stats["candidate_pairs"] += len(bounded_candidates)

@@ -166,3 +166,22 @@ Benchmark runs are isolated and disposable:
   state does not affect production memory data. Existing application data and
   migration `0005` lexical state require no rollback.
 
+### Phase 31 lexical index and retrieval behavior (runtime self-healing)
+
+- **Dual FTS5 postings:** existing persistent lexical SQLite databases gain a
+  `lexical_fts_stem` (`porter unicode61`) virtual table on first open, populated
+  from `lexical_docs` without changing `lexical_sync_state` or requiring an
+  external migration file. Exact `lexical_fts` (`unicode61`) remains in place;
+  searches rank-fuse both postings. Rollback can drop `lexical_fts_stem` (it is
+  rebuilt automatically on next open).
+- **Configuration defaults:** `EMBED_BATCH_SIZE=128`, `EMBED_MAX_SEQ_LENGTH=128`
+  (pre-truncated before tokenization), `GRAPH_EXTRACTION_MAX_CHARS=1000`,
+  `RETRIEVAL_SEARCH_WORKERS=1`, `RETRIEVAL_EXCERPT_MAX_CHARS=1800`,
+  reranker-primary weight defaults, and `RERANK_GATING=false` by default. All
+  remain environment-configurable; set old values explicitly if a deployment
+  needs the prior behavior. No SQL schema migration is required.
+- **Recall excerpts:** memories longer than 1,800 chars return a query-relevant
+  excerpt in `recall` results by default, with full payload retained in storage
+  and provenance in `breakdown["excerpted"]`/`original_text_chars`. Set
+  `RETRIEVAL_EXCERPT_MAX_CHARS=0` to return full raw texts.
+

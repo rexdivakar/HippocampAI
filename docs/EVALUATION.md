@@ -132,6 +132,12 @@ Explicit QA runs fail with exit code 2 if no model/judge is available; pass
 ingest mode, dataset SHA-256, minimum sample/question counts and full-scope
 validation (`bench/eval/check_gates.py`).
 
+Context token accounting uses the engine tokenizer (`embedder.model.tokenizer`)
+when available and falls back to the documented `chars // 4` estimate only for
+adapters that do not expose one. Long-memory retrieval excerpts are bounded by
+`RETRIEVAL_EXCERPT_MAX_CHARS` (default 1,800) with full text preserved in
+storage.
+
 ### BEIR SciFact
 
 ```bash

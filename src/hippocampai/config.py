@@ -116,8 +116,11 @@ class Config(BaseSettings):
     # Embeddings
     embed_model: str = Field(default="BAAI/bge-small-en-v1.5", validation_alias="EMBED_MODEL")
     embed_quantized: bool = Field(default=False, validation_alias="EMBED_QUANTIZED")
-    embed_batch_size: int = Field(default=32, validation_alias="EMBED_BATCH_SIZE")
+    embed_batch_size: int = Field(default=128, validation_alias="EMBED_BATCH_SIZE")
     embed_dimension: int = Field(default=384, validation_alias="EMBED_DIMENSION")
+    embed_max_seq_length: int = Field(
+        default=128, ge=16, validation_alias="EMBED_MAX_SEQ_LENGTH"
+    )
 
     # Reranker
     reranker_model: str = Field(
@@ -154,7 +157,7 @@ class Config(BaseSettings):
     rerank_concurrency: int = Field(default=1, ge=1, le=32, validation_alias="RERANK_CONCURRENCY")
     rerank_device: Optional[str] = Field(default=None, validation_alias="RERANK_DEVICE")
     rerank_preload: bool = Field(default=False, validation_alias="RERANK_PRELOAD")
-    rerank_gating: bool = Field(default=True, validation_alias="RERANK_GATING")
+    rerank_gating: bool = Field(default=False, validation_alias="RERANK_GATING")
     rerank_exact_bypass: bool = Field(default=True, validation_alias="RERANK_EXACT_BYPASS")
     rerank_deadline_ms: float = Field(
         default=150.0, ge=1.0, validation_alias="RERANK_DEADLINE_MS"
@@ -166,7 +169,7 @@ class Config(BaseSettings):
         default=128, ge=16, le=2048, validation_alias="RERANK_MAX_PAIR_TOKENS"
     )
     rerank_pre_confidence_threshold: Optional[float] = Field(
-        default=None, ge=0.0, le=1.0, validation_alias="RERANK_PRE_CONFIDENCE_THRESHOLD"
+        default=0.995, ge=0.0, le=1.0, validation_alias="RERANK_PRE_CONFIDENCE_THRESHOLD"
     )
     rerank_backend: Literal["torch", "onnx", "openvino"] = Field(
         default="torch", validation_alias="RERANK_BACKEND"
@@ -209,6 +212,9 @@ class Config(BaseSettings):
         default=0, ge=0, validation_alias="RETRIEVAL_MAX_PER_SESSION"
     )
     retrieval_max_per_type: int = Field(default=0, ge=0, validation_alias="RETRIEVAL_MAX_PER_TYPE")
+    retrieval_excerpt_max_chars: int = Field(
+        default=1800, ge=0, validation_alias="RETRIEVAL_EXCERPT_MAX_CHARS"
+    )
     rerank_max_candidates: int = Field(default=100, ge=0, validation_alias="RERANK_MAX_CANDIDATES")
     bm25_max_tenants: int = Field(default=32, ge=1, validation_alias="BM25_MAX_TENANTS")
     bm25_rebuild_page_size: int = Field(
@@ -219,10 +225,10 @@ class Config(BaseSettings):
     )
 
     # Scoring weights (must sum to ~1.0)
-    weight_sim: float = Field(default=0.55, validation_alias="WEIGHT_SIM")
-    weight_rerank: float = Field(default=0.20, validation_alias="WEIGHT_RERANK")
-    weight_recency: float = Field(default=0.15, validation_alias="WEIGHT_RECENCY")
-    weight_importance: float = Field(default=0.10, validation_alias="WEIGHT_IMPORTANCE")
+    weight_sim: float = Field(default=0.09, validation_alias="WEIGHT_SIM")
+    weight_rerank: float = Field(default=0.86, validation_alias="WEIGHT_RERANK")
+    weight_recency: float = Field(default=0.025, validation_alias="WEIGHT_RECENCY")
+    weight_importance: float = Field(default=0.025, validation_alias="WEIGHT_IMPORTANCE")
 
     # Half-lives (days)
     half_life_prefs: int = Field(default=90, validation_alias="HALF_LIFE_PREFS")
@@ -336,6 +342,9 @@ class Config(BaseSettings):
     graph_extraction_mode: str = Field(
         default="pattern", validation_alias="GRAPH_EXTRACTION_MODE"
     )  # "pattern" or "llm"
+    graph_extraction_max_chars: int = Field(
+        default=1000, ge=0, validation_alias="GRAPH_EXTRACTION_MAX_CHARS"
+    )
     graph_persistence_path: str = Field(
         default="data/knowledge_graph.json", validation_alias="GRAPH_PERSISTENCE_PATH"
     )

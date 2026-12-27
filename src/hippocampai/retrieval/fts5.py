@@ -54,7 +54,7 @@ class SQLiteFTS5Retriever:
         self._conn = sqlite3.connect(":memory:", check_same_thread=False)
         self._conn.execute(
             "CREATE VIRTUAL TABLE documents USING fts5("
-            "doc_id UNINDEXED, doc_idx UNINDEXED, text, tokenize='unicode61')"
+            "doc_id UNINDEXED, doc_idx UNINDEXED, text, tokenize='porter unicode61')"
         )
         for doc_id, text in docs:
             self.add_document(doc_id, text)

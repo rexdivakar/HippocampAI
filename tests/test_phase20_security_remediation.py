@@ -464,8 +464,10 @@ class TestDockerAndRepoHygiene:
         assert "continue-on-error: true" not in ci.split("Mypy", 1)[1]
         assert Path(".trivyignore").exists()
         assert Path(".pip-audit-ignore").exists()
-        # Report-only Sonar workflow was removed in the CI streamlining pass (requires external Tailscale/Sonar).
-        assert not Path(".github/workflows/sonar_scan.yml").exists()
+        # Optional report-only Sonar workflow is retained after workflow restoration.
+        sonar = Path(".github/workflows/sonar_scan.yml")
+        assert sonar.exists()
+        assert "qualitygate.wait=false" in sonar.read_text()
         assert (
             "persist-credentials: false"
             in Path(".github/workflows/memory-comparison.yml").read_text()
