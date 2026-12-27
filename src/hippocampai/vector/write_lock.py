@@ -27,6 +27,7 @@ from qdrant_client.models import (
     Filter,
     HasIdCondition,
     MatchValue,
+    PayloadSchemaType,
     PointStruct,
     ReadConsistencyType,
     WriteOrdering,
@@ -43,6 +44,89 @@ POLL_SECONDS = 0.05
 INSERT_ONLY_VERSION = (1, 16)
 
 FREE = ""
+LOCK_HOLDER_FIELD = "holder"
+LOCK_BEAT_FIELD = "beat"
+
+
+def ensure_lock_collection(client: QdrantClient, collection_name: str) -> None:
+    """Create the lock collection and required payload indexes idempotently.
+
+    Strict-mode Qdrant servers reject filtered ``set_payload`` updates unless
+    the filtered fields are indexed. Concurrent initializers are safe: creating
+    an existing collection is ignored and payload-index creation is verified
+    against the collection schema when another writer wins the race.
+    """
+    try:
+        client.create_collection(collection_name, vectors_config={})
+    except Exception as exc:  # noqa: BLE001 - already exists / concurrent create
+        exists = False
+        try:
+            exists = bool(client.collection_exists(collection_name))
+        except Exception:  # noqa: BLE001
+            exists = False
+        if not exists:
+            raise RuntimeError(
+                f"Could not create write-lock collection '{collection_name}': {exc}"
+            ) from exc
+    for field_name, field_schema in (
+        (LOCK_HOLDER_FIELD, PayloadSchemaType.KEYWORD),
+        (LOCK_BEAT_FIELD, PayloadSchemaType.INTEGER),
+    ):
+        last_error: Optional[Exception] = None
+        for attempt in range(3):
+            try:
+                try:
+                    client.create_payload_index(
+                        collection_name=collection_name,
+                        field_name=field_name,
+                        field_schema=field_schema,
+                        wait=True,
+                    )
+                except TypeError:
+                    client.create_payload_index(
+                        collection_name=collection_name,
+                        field_name=field_name,
+                        field_schema=field_schema,
+                    )
+                last_error = None
+                break
+            except Exception as exc:  # noqa: BLE001 - concurrent init / already exists
+                last_error = exc
+                try:
+                    info = client.get_collection(collection_name)
+                    existing = getattr(info, "payload_schema", None) or {}
+                    if field_name in existing:
+                        last_error = None
+                        break
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(0.05 * (attempt + 1))
+        if last_error is not None:
+            raise RuntimeError(
+                f"Could not ensure write-lock payload index '{field_name}' on "
+                f"'{collection_name}': {last_error}"
+            ) from last_error
+
+
+def validate_server_compatibility(client: QdrantClient) -> tuple[int, int]:
+    """Validate that the Qdrant server supports atomic conditional updates."""
+    try:
+        raw_version = str(client.info().version)
+    except Exception as exc:  # noqa: BLE001
+        raise WriteLockError(
+            "Could not determine Qdrant server version for distributed write-lock compatibility"
+        ) from exc
+    try:
+        parts = raw_version.split(".")
+        version = (int(parts[0]), int(parts[1]))
+    except (IndexError, ValueError) as exc:
+        raise WriteLockError(f"Unrecognized Qdrant server version '{raw_version}'") from exc
+    if version < INSERT_ONLY_VERSION:
+        raise WriteLockError(
+            "Distributed write locks require Qdrant server 1.16 or newer "
+            f"(found {raw_version})"
+        )
+    return version
 
 
 class WriteLockError(RuntimeError):
@@ -62,8 +146,15 @@ class WriteLock:
         self._token = uuid4().hex
         self._released = threading.Event()
         self._heartbeat: Optional[threading.Thread] = None
+        self._compat_validated = False
+
+    def _validate_once(self) -> None:
+        if not self._compat_validated:
+            validate_server_compatibility(self._client)
+            self._compat_validated = True
 
     def __enter__(self) -> "WriteLock":
+        self._validate_once()
         self._start_waiting()
         while (delay := self._try_acquire()) is not None:
             time.sleep(delay)
@@ -74,6 +165,7 @@ class WriteLock:
 
     async def __aenter__(self) -> "WriteLock":
         # Sleeping is the only await, so a cancelled task cannot leave the lock held
+        self._validate_once()
         self._start_waiting()
         while (delay := self._try_acquire()) is not None:
             await asyncio.sleep(delay)
@@ -181,8 +273,7 @@ class WriteLock:
         Returns:
             How many seconds to wait before trying to take the lock
         """
-        if not self._server_supports_insert_only():
-            raise WriteLockError("Distributed write locks require Qdrant server 1.16 or newer")
+        validate_server_compatibility(self._client)
         self._client.upsert(
             collection_name=self._collection,
             points=[PointStruct(id=self._point_id, vector={}, payload={"holder": FREE, "beat": 0})],
@@ -194,8 +285,8 @@ class WriteLock:
         return 0.0
 
     def _server_supports_insert_only(self) -> bool:
-        version = str(self._client.info().version).split(".")
         try:
-            return (int(version[0]), int(version[1])) >= INSERT_ONLY_VERSION
-        except (IndexError, ValueError):
+            validate_server_compatibility(self._client)
+            return True
+        except WriteLockError:
             return False

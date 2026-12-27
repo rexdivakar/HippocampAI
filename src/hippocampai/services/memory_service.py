@@ -3483,23 +3483,47 @@ JSON:"""
         Returns:
             Number of expired memories
         """
-        if user_id:
-            memories = await self.get_memories(user_id, limit=10000)
-        else:
-            # Get all memories (expensive operation)
-            all_memories = []
-            for collection in [self.qdrant.collection_facts, self.qdrant.collection_prefs]:
-                results = self.qdrant.scroll(collection_name=collection, limit=100000)
-                all_memories.extend([Memory(**r["payload"]) for r in results])
-            memories = all_memories
-
         expired_count = 0
         now = datetime.now(timezone.utc)
-
-        for memory in memories:
-            if memory.expires_at and now > memory.expires_at:
-                await self.delete_memory(memory.id, reason="expired")
-                expired_count += 1
+        filters = {"user_id": user_id} if user_id else {}
+        seen: set[str] = set()
+        for collection in [self.qdrant.collection_facts, self.qdrant.collection_prefs]:
+            if hasattr(self.qdrant, "scroll_all"):
+                results = self.qdrant.scroll_all(
+                    collection_name=collection, filters=filters, page_size=1000
+                )
+            else:
+                results = self.qdrant.scroll(
+                    collection_name=collection, filters=filters, limit=100000
+                )
+            for result in results:
+                memory_id = str(result.get("id") or "")
+                payload = result.get("payload") or {}
+                if not memory_id or memory_id in seen:
+                    continue
+                seen.add(memory_id)
+                metadata = payload.get("metadata") or {}
+                if (
+                    metadata.get("pinned")
+                    or metadata.get("protected")
+                    or metadata.get("legal_hold")
+                    or metadata.get("retention_protected")
+                    or payload.get("is_archived")
+                    or payload.get("is_deleted")
+                ):
+                    continue
+                try:
+                    memory = Memory(**payload)
+                except Exception:  # noqa: BLE001
+                    continue
+                if memory.user_id and user_id and memory.user_id != user_id:
+                    continue
+                if memory.expires_at and now > memory.expires_at:
+                    try:
+                        if await self.delete_memory(memory_id, reason="expired"):
+                            expired_count += 1
+                    except Exception as exc:  # noqa: BLE001
+                        logger.error("Failed to expire memory %s: %s", memory_id, exc)
 
         logger.info(f"Expired {expired_count} memories")
         return expired_count

@@ -71,12 +71,16 @@ def load_beir_directory(
         title = str(row.get("title") or "").strip()
         if not doc_id or not text.strip():
             continue
+        if doc_id in corpus:
+            raise ValueError(f"Duplicate BEIR corpus document id: {doc_id}")
         corpus[doc_id] = f"{title}\n{text}".strip() if title else text
     queries: dict[str, str] = {}
     for row in _read_jsonl(queries_path):
         query_id = str(row.get("_id") or row.get("id") or "")
         text = str(row.get("text") or "").strip()
         if query_id and text:
+            if query_id in queries:
+                raise ValueError(f"Duplicate BEIR query id: {query_id}")
             queries[query_id] = text
     qrels: dict[str, list[str]] = {}
     with qrels_path.open("r", encoding="utf-8") as handle:

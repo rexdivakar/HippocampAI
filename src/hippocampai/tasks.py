@@ -1,5 +1,6 @@
 """Celery tasks for distributed background processing."""
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 from typing import Any, Optional, cast
@@ -7,6 +8,7 @@ from typing import Any, Optional, cast
 from hippocampai.celery_app import celery_app
 from hippocampai.config import Config
 from hippocampai.embed.embedder import Embedder
+from hippocampai.models.memory import Memory
 from hippocampai.retrieval.rerank import Reranker
 from hippocampai.services.memory_service import MemoryManagementService
 from hippocampai.storage.redis_store import AsyncMemoryKVStore
@@ -317,23 +319,69 @@ def delete_memory_task(
 # ============================================================================
 
 
+def _list_user_ids(service: MemoryManagementService) -> list[str]:
+    """Enumerate users with complete paginated collection scans."""
+    user_ids: set[str] = set()
+    for collection in [service.qdrant.collection_facts, service.qdrant.collection_prefs]:
+        try:
+            if hasattr(service.qdrant, "scroll_all"):
+                points = service.qdrant.scroll_all(
+                    collection_name=collection, page_size=1000
+                )
+            else:
+                points = service.qdrant.scroll(collection_name=collection, limit=100000)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not enumerate users from %s: %s", collection, exc)
+            continue
+        for point in points:
+            payload = point.get("payload") or {}
+            user_id = payload.get("user_id")
+            if user_id:
+                user_ids.add(str(user_id))
+    return sorted(user_ids)
+
+
+def _protected_from_lifecycle(memory: Any) -> bool:
+    metadata = getattr(memory, "metadata", None) or {}
+    return bool(
+        getattr(memory, "is_archived", False)
+        or getattr(memory, "is_expired", lambda: False)()
+        or getattr(memory, "is_quarantined", lambda: False)()
+        or metadata.get("pinned")
+        or metadata.get("protected")
+        or metadata.get("legal_hold")
+        or metadata.get("retention_protected")
+    )
+
+
 @celery_app.task(name="hippocampai.tasks.deduplicate_all_memories", bind=True)
 def deduplicate_all_memories(self: Any) -> dict[str, int]:
-    """
-    Run deduplication across all users' memories.
-
-    Returns:
-        Statistics about deduplicated memories
-    """
+    """Run canonical per-user deduplication for all paginated users."""
     try:
-        # Placeholder implementation for bulk deduplication
-        # Future: Implement user listing and per-user deduplication
+        service = get_service()
         logger.info("Starting global deduplication task")
-        stats = {"deduplicated": 0, "kept": 0}
+        stats = {"deduplicated": 0, "kept": 0, "users": 0, "errors": 0}
 
+        async def _run() -> None:
+            for user_id in _list_user_ids(service):
+                try:
+                    result = await service.deduplicate_user_memories(
+                        user_id=user_id, dry_run=False
+                    )
+                    stats["users"] += 1
+                    stats["deduplicated"] += int(result.get("memories_removed", 0))
+                    stats["kept"] += max(
+                        0,
+                        int(result.get("total_memories", 0))
+                        - int(result.get("memories_removed", 0)),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    stats["errors"] += 1
+                    logger.warning("Deduplication failed for %s: %s", user_id, exc)
+
+        asyncio.run(_run())
         logger.info(f"Task {self.request.id}: Deduplication completed - {stats}")
         return stats
-
     except Exception as exc:
         logger.error(f"Task {self.request.id} failed: {exc}")
         raise
@@ -341,21 +389,28 @@ def deduplicate_all_memories(self: Any) -> dict[str, int]:
 
 @celery_app.task(name="hippocampai.tasks.consolidate_all_memories", bind=True)
 def consolidate_all_memories(self: Any) -> dict[str, int]:
-    """
-    Run memory consolidation across all users.
-
-    Returns:
-        Statistics about consolidated memories
-    """
+    """Run canonical per-user consolidation for all paginated users."""
     try:
-        # Placeholder implementation for bulk consolidation
-        # Future: Implement user listing and per-user consolidation
+        service = get_service()
         logger.info("Starting global consolidation task")
-        stats = {"consolidated": 0, "original": 0}
+        stats = {"consolidated": 0, "original": 0, "users": 0, "errors": 0}
 
+        async def _run() -> None:
+            for user_id in _list_user_ids(service):
+                try:
+                    result = await service.consolidate_memories(
+                        user_id=user_id, dry_run=False
+                    )
+                    stats["users"] += 1
+                    stats["consolidated"] += int(result.get("memories_consolidated", 0))
+                    stats["original"] += int(result.get("deleted_originals", 0))
+                except Exception as exc:  # noqa: BLE001
+                    stats["errors"] += 1
+                    logger.warning("Consolidation failed for %s: %s", user_id, exc)
+
+        asyncio.run(_run())
         logger.info(f"Task {self.request.id}: Consolidation completed - {stats}")
         return stats
-
     except Exception as exc:
         logger.error(f"Task {self.request.id} failed: {exc}")
         raise
@@ -363,49 +418,16 @@ def consolidate_all_memories(self: Any) -> dict[str, int]:
 
 @celery_app.task(name="hippocampai.tasks.cleanup_expired_memories", bind=True)
 def cleanup_expired_memories(self: Any) -> dict[str, int]:
-    """
-    Clean up expired memories across all collections.
-
-    Returns:
-        Number of expired memories cleaned up
-    """
+    """Expire TTL memories through coordinated service lifecycle deletion."""
     try:
         service = get_service()
-
         logger.info("Starting expired memories cleanup task")
-        # Get all memories and check expiration
-        count = 0
-        for collection in [service.qdrant.collection_facts, service.qdrant.collection_prefs]:
-            try:
-                # Scroll through all memories
-                results = service.qdrant.scroll(
-                    collection_name=collection,
-                    limit=1000,
-                )
-
-                expired_ids = []
-                for result in results:
-                    expires_at = result.get("payload", {}).get("expires_at")
-                    if expires_at and datetime.fromisoformat(expires_at) < datetime.now(
-                        timezone.utc
-                    ):
-                        expired_ids.append(result["id"])
-
-                if expired_ids:
-                    service.qdrant.delete(collection, expired_ids)
-                    count += len(expired_ids)
-                    logger.info(f"Deleted {len(expired_ids)} expired memories from {collection}")
-
-            except Exception as e:
-                logger.error(f"Error cleaning up {collection}: {e}")
-
-        stats = {"deleted": count}
-
+        expired = asyncio.run(service.expire_memories())
+        stats = {"deleted": int(expired or 0)}
         logger.info(
             f"Task {self.request.id}: Cleanup completed - {stats['deleted']} memories deleted"
         )
         return stats
-
     except Exception as exc:
         logger.error(f"Task {self.request.id} failed: {exc}")
         raise
@@ -413,21 +435,61 @@ def cleanup_expired_memories(self: Any) -> dict[str, int]:
 
 @celery_app.task(name="hippocampai.tasks.decay_memory_importance", bind=True)
 def decay_memory_importance(self: Any) -> dict[str, int]:
-    """
-    Apply importance decay to all memories based on their age.
-
-    Returns:
-        Statistics about decayed memories
-    """
+    """Apply batched importance decay through the canonical service, preserving protected records."""
     try:
-        # Placeholder implementation for importance decay
-        # Future: Iterate through all memories and apply decay formula based on age
+        service = get_service()
         logger.info("Starting importance decay task")
-        stats = {"decayed": 0}
+        now = datetime.now(timezone.utc)
+        half_lives = getattr(getattr(service, "retriever", None), "half_lives", {}) or {}
+        stats = {"decayed": 0, "protected": 0, "scanned": 0, "errors": 0}
 
+        async def _run() -> None:
+            seen: set[str] = set()
+            for collection in [
+                service.qdrant.collection_facts,
+                service.qdrant.collection_prefs,
+            ]:
+                points = service.qdrant.scroll_all(
+                    collection_name=collection, page_size=1000
+                )
+                for point in points:
+                    payload = point.get("payload") or {}
+                    memory_id = str(point.get("id") or payload.get("id") or "")
+                    if not memory_id or memory_id in seen:
+                        continue
+                    seen.add(memory_id)
+                    stats["scanned"] += 1
+                    try:
+                        memory = Memory(**payload)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if _protected_from_lifecycle(memory):
+                        stats["protected"] += 1
+                        continue
+                    age_days = max(0.0, (now - memory.created_at).total_seconds() / 86400)
+                    mem_type = (
+                        memory.type.value
+                        if hasattr(memory.type, "value")
+                        else str(memory.type)
+                    )
+                    half_life = max(1, int(half_lives.get(mem_type, 30)))
+                    decay_factor = 0.5 ** (age_days / half_life)
+                    new_importance = max(0.0, memory.importance * decay_factor)
+                    if abs(memory.importance - new_importance) <= 0.1:
+                        continue
+                    try:
+                        updated = await service.update_memory(
+                            memory_id=memory.id, importance=new_importance
+                        )
+                        if updated is not None:
+                            stats["decayed"] += 1
+                    except Exception as exc:  # noqa: BLE001
+                        stats["errors"] += 1
+                        logger.warning("Decay update failed for %s: %s", memory.id, exc)
+
+        asyncio.run(_run())
         logger.info(f"Task {self.request.id}: Decay completed - {stats}")
         return stats
-
     except Exception as exc:
         logger.error(f"Task {self.request.id} failed: {exc}")
         raise

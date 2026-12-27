@@ -139,6 +139,7 @@ dmypy.json
 !src/hippocampai/retrieval/calibration.json
 !bench/calibration/pre_rerank_calibration.json
 *.jsonl
+!bench/eval/fixtures/beir_scifact_slice/*.jsonl
 *.parquet
 *.pkl
 *.pickle

@@ -231,6 +231,8 @@ class HybridRetriever:
             "bootstrap_scrolls": 0,
             "event_batches": 0,
             "changed_ids": 0,
+            "fetch_failures": 0,
+            "version_gap_fallbacks": 0,
         }
         # Optional bounded concurrency across independent collection searches.
         self.search_workers = max(1, int(search_workers))
@@ -426,8 +428,13 @@ class HybridRetriever:
 
     def _fetch_points_for_lexical(
         self, collections: list[str], ids: list[str]
-    ) -> dict[str, tuple[str, dict[str, Any]]]:
-        """Fetch changed points in bounded batches; returns doc_id -> (collection,payload)."""
+    ) -> tuple[dict[str, tuple[str, dict[str, Any]]], bool]:
+        """Fetch changed points in bounded batches.
+
+        Returns ``(found, all_fetches_succeeded)``. A failed collection fetch
+        must never be interpreted as confirmed point deletion: callers abort
+        synchronization without advancing the durable lexical checkpoint.
+        """
         found: dict[str, tuple[str, dict[str, Any]]] = {}
         unique_ids = list(dict.fromkeys(str(item) for item in ids if item))
         for start in range(0, len(unique_ids), 256):
@@ -436,14 +443,19 @@ class HybridRetriever:
                 try:
                     results = self.qdrant.get_many(collection, chunk)
                 except Exception as exc:  # noqa: BLE001
-                    logger.debug("Lexical recovery fetch failed for %s: %s", collection, exc)
-                    continue
+                    logger.warning(
+                        "Lexical recovery fetch failed for %s; keeping checkpoint: %s",
+                        collection,
+                        exc,
+                    )
+                    self.last_lexical_sync["fetch_failures"] += 1
+                    return found, False
                 for result in results:
                     doc_id = str(result.get("id") or "")
                     payload = result.get("payload")
                     if doc_id and isinstance(payload, dict):
                         found[doc_id] = (collection, payload)
-        return found
+        return found, True
 
     def _bootstrap_persistent_lexical(self, user_id: str, current_version: int) -> bool:
         collections = [self.qdrant.collection_facts, self.qdrant.collection_prefs]
@@ -513,18 +525,29 @@ class HybridRetriever:
                 if first_version != applied + 1:
                     # A gap means earlier events were pruned/legacy data exists;
                     # fall back to one explicit bootstrap snapshot.
+                    self.last_lexical_sync["version_gap_fallbacks"] += 1
                     self._bootstrap_persistent_lexical(user_id, current)
                     return
                 deleted: list[tuple[str, Optional[str]]] = []
                 # Group changed memory IDs by their recorded collection so recovery
                 # fetches one bounded batch per collection instead of both blindly.
                 changed_by_collection: dict[Optional[str], list[str]] = {}
-                last_version = applied
+                expected_version = applied + 1
                 for event in events:
                     event_version = int(event["version"])
-                    if event_version <= last_version:
-                        continue
-                    last_version = event_version
+                    if event_version != expected_version:
+                        # Duplicate/out-of-order/gapped mutation versions cannot
+                        # be safely checkpointed incrementally.
+                        logger.warning(
+                            "Non-contiguous lexical mutation versions for %s: expected %d, got %d",
+                            user_id,
+                            expected_version,
+                            event_version,
+                        )
+                        self.last_lexical_sync["version_gap_fallbacks"] += 1
+                        self._bootstrap_persistent_lexical(user_id, current)
+                        return
+                    expected_version += 1
                     memory_id = str(event["memory_id"])
                     collection = event.get("collection")
                     if event.get("deleted"):
@@ -533,13 +556,21 @@ class HybridRetriever:
                         bucket = changed_by_collection.setdefault(collection, [])
                         if memory_id not in bucket:
                             bucket.append(memory_id)
+                last_version = expected_version - 1
                 upserts: dict[str, list[tuple[str, str, dict[str, Any]]]] = {}
                 changed_count = 0
                 for event_collection, changed_ids in changed_by_collection.items():
                     fetch_collections = (
                         [event_collection] if event_collection else collections
                     )
-                    found = self._fetch_points_for_lexical(fetch_collections, changed_ids)
+                    found, fetch_ok = self._fetch_points_for_lexical(
+                        fetch_collections, changed_ids
+                    )
+                    if not fetch_ok:
+                        # Do not convert uncertain fetches into deletes or advance
+                        # the checkpoint. The next recall retries from the same
+                        # durable applied_version.
+                        return
                     changed_count += len(changed_ids)
                     for memory_id in changed_ids:
                         point = found.get(memory_id)
@@ -1643,6 +1674,7 @@ class HybridRetriever:
         # highest-fused representative and record the merged ids for audit.
         rerank_input: list[tuple[str, str, float]] = []
         duplicate_ids_by_doc: dict[str, list[str]] = {}
+        duplicate_sources_by_doc: dict[str, list[dict[str, Any]]] = {}
         seen_text: dict[str, int] = {}
         for cand in all_candidates:
             text = cand[1]["payload"]["text"]
@@ -1651,17 +1683,48 @@ class HybridRetriever:
             if existing_index is not None:
                 keep_id, _keep_text, keep_score = rerank_input[existing_index]
                 duplicate_ids_by_doc.setdefault(keep_id, []).append(cand[0])
+                duplicate_sources_by_doc.setdefault(keep_id, []).append(
+                    {
+                        "id": cand[0],
+                        "session_id": cand[1]["payload"].get("session_id"),
+                        "provenance": cand[1]["payload"].get("metadata", {}).get(
+                            "provenance"
+                        )
+                        if isinstance(cand[1]["payload"].get("metadata"), dict)
+                        else None,
+                    }
+                )
                 if cand[1]["score"] > keep_score:
                     rerank_input[existing_index] = (cand[0], text, cand[1]["score"])
-                    duplicate_ids_by_doc.setdefault(cand[0], []).extend(
-                        [keep_id, *duplicate_ids_by_doc.pop(keep_id, [])]
+                    moved = [keep_id, *duplicate_ids_by_doc.pop(keep_id, [])]
+                    duplicate_ids_by_doc.setdefault(cand[0], []).extend(moved)
+                    keep_payload: dict[str, Any] = next(
+                        (
+                            candidate[1]["payload"]
+                            for candidate in all_candidates
+                            if candidate[0] == keep_id
+                        ),
+                        {},
                     )
+                    keep_metadata = keep_payload.get("metadata")
+                    moved_sources = [
+                        {
+                            "id": keep_id,
+                            "session_id": keep_payload.get("session_id"),
+                            "provenance": keep_metadata.get("provenance")
+                            if isinstance(keep_metadata, dict)
+                            else None,
+                        },
+                        *duplicate_sources_by_doc.pop(keep_id, []),
+                    ]
+                    duplicate_sources_by_doc.setdefault(cand[0], []).extend(moved_sources)
                     seen_text[norm] = existing_index
                 continue
             seen_text[norm] = len(rerank_input)
             rerank_input.append((cand[0], text, cand[1]["score"]))
 
         requested_reranking = rerank_was_requested
+        reranked_by_model: set[str] = set()
         rerank_applied = False
         rerank_calls = 0
         rerank_pairs = 0
@@ -1733,6 +1796,16 @@ class HybridRetriever:
                             query, selected_input, top_k=len(selected_input)
                         )
                     reranked = [tuple(item) for item in raw_reranked]
+                    reranked_by_model = {str(item[0]) for item in reranked}
+                    # Preserve candidates that were not included in the bounded
+                    # cross-encoder batch (or omitted by a partial reranker)
+                    # instead of silently dropping the candidate tail. They keep
+                    # their fused score and receive zero rerank contribution.
+                    reranked_ids = {item[0] for item in reranked}
+                    for doc_id, text, score in ordered:
+                        if doc_id not in reranked_ids:
+                            reranked.append((doc_id, text, score, 0.0))
+                            reranked_ids.add(doc_id)
                     rerank_applied = True
                 except RerankTimeoutError:
                     reranked = [(doc_id, text, score, 0.0) for doc_id, text, score in ordered]
@@ -1802,6 +1875,7 @@ class HybridRetriever:
                     "final": final_score,
                     "search_mode": search_mode.value,
                     "reranking_enabled": rerank_applied,
+                    "reranked": doc_id in reranked_by_model,
                     "reranking_requested": requested_reranking or rerank_skipped != "disabled",
                     "rerank_skipped": rerank_skipped,
                     "rerank_calls": rerank_calls,
@@ -1814,6 +1888,9 @@ class HybridRetriever:
                 }
                 if duplicate_ids_by_doc.get(doc_id):
                     breakdown["duplicate_ids"] = sorted(set(duplicate_ids_by_doc[doc_id]))
+                    breakdown["duplicate_sources"] = duplicate_sources_by_doc.get(
+                        doc_id, []
+                    )
 
             if session_id is None or memory.session_id == session_id:
                 results.append(

@@ -390,3 +390,138 @@ def test_tenant_versions_events_are_monotonic_and_duplicate_complete_is_idempote
     events = store.get_change_events_since("alice", 1)
     assert [event["version"] for event in events] == [2, 3]
     assert events[-1]["deleted"] is True
+
+
+def test_failed_point_fetch_does_not_advance_checkpoint_or_delete_memory(tmp_path):
+    qdrant = _FakeQdrant()
+    qdrant.add("m1", "alice", "Alice stores a violet telescope.")
+    mutation_store = MutationStore(str(tmp_path / "mutations.db"))
+    record, _ = mutation_store.begin_operation(
+        user_id="alice", memory_id="m1", operation="create", payload={"collection": "facts"}
+    )
+    mutation_store.complete_operation(
+        record.operation_id,
+        result={"id": "m1"},
+        mark_version={
+            "memory_id": "m1",
+            "user_id": "alice",
+            "collection": "facts",
+            "create": True,
+            "deleted": False,
+        },
+    )
+    retriever = HybridRetriever(
+        qdrant_store=qdrant,
+        embedder=_StubEmbedder(),
+        reranker=_StubReranker(),
+        lexical_db_path=str(tmp_path / "lexical.db"),
+        bm25_backend="fts5",
+    )
+    retriever.configure_lexical_sync(mutation_store)
+    assert retriever.retrieve(
+        "violet telescope", "alice", k=5, search_mode=SearchMode.KEYWORD_ONLY, enable_reranking=False
+    )
+    assert retriever.search_lexical_stats("alice")["applied_version"] == 1
+
+    qdrant.add("m2", "alice", "Bob stores a cobalt compass.")
+    record, _ = mutation_store.begin_operation(
+        user_id="alice", memory_id="m2", operation="create", payload={"collection": "facts"}
+    )
+    mutation_store.complete_operation(
+        record.operation_id,
+        result={"id": "m2"},
+        mark_version={
+            "memory_id": "m2",
+            "user_id": "alice",
+            "collection": "facts",
+            "create": True,
+            "deleted": False,
+        },
+    )
+    original_get_many = qdrant.get_many
+
+    def failing_get_many(collection_name, ids):
+        raise RuntimeError("transient Qdrant outage")
+
+    qdrant.get_many = failing_get_many
+    failed = retriever.retrieve(
+        "cobalt compass", "alice", k=5, search_mode=SearchMode.KEYWORD_ONLY, enable_reranking=False
+    )
+    # Existing lexical evidence survives and the failed event is not checkpointed.
+    assert retriever.search_lexical_stats("alice")["applied_version"] == 1
+    assert failed == [] or failed[0].memory.id == "m1"
+    assert retriever.retrieve(
+        "violet telescope", "alice", k=5, search_mode=SearchMode.KEYWORD_ONLY, enable_reranking=False
+    )[0].memory.id == "m1"
+    assert retriever.last_lexical_sync["fetch_failures"] >= 1
+
+    qdrant.get_many = original_get_many
+    recovered = retriever.retrieve(
+        "cobalt compass", "alice", k=5, search_mode=SearchMode.KEYWORD_ONLY, enable_reranking=False
+    )
+    assert [hit.memory.id for hit in recovered] == ["m2"]
+    assert retriever.search_lexical_stats("alice")["applied_version"] == 2
+    retriever.close_lexical_store()
+
+
+def test_non_contiguous_duplicate_mutation_versions_fall_back_without_partial_checkpoint(tmp_path):
+    qdrant = _FakeQdrant()
+    qdrant.add("m1", "alice", "Alice stores a violet telescope.")
+    mutation_store = MutationStore(str(tmp_path / "mutations.db"))
+    record, _ = mutation_store.begin_operation(
+        user_id="alice", memory_id="m1", operation="create", payload={"collection": "facts"}
+    )
+    mutation_store.complete_operation(
+        record.operation_id,
+        result={"id": "m1"},
+        mark_version={
+            "memory_id": "m1",
+            "user_id": "alice",
+            "collection": "facts",
+            "create": True,
+            "deleted": False,
+        },
+    )
+    retriever = HybridRetriever(
+        qdrant_store=qdrant,
+        embedder=_StubEmbedder(),
+        reranker=_StubReranker(),
+        lexical_db_path=str(tmp_path / "lexical.db"),
+        bm25_backend="fts5",
+    )
+    retriever.configure_lexical_sync(mutation_store)
+    assert retriever.retrieve(
+        "violet telescope", "alice", k=5, search_mode=SearchMode.KEYWORD_ONLY, enable_reranking=False
+    )
+    # Corrupt the change log with a duplicate version / missing intermediate version.
+    with mutation_store._connect() as conn:
+        row = conn.execute(
+            "SELECT user_id, memory_id, collection, operation, deleted, version, created_at "
+            "FROM memory_change_log WHERE user_id = 'alice' ORDER BY version LIMIT 1"
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO memory_change_log "
+            "(user_id, memory_id, collection, operation, deleted, version, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                row["user_id"],
+                row["memory_id"],
+                row["collection"],
+                row["operation"],
+                row["deleted"],
+                row["version"],
+                row["created_at"],
+            ),
+        )
+        conn.execute(
+            "UPDATE memory_tenant_versions SET version = 3 WHERE user_id = 'alice'"
+        )
+    qdrant.scroll_calls = 0
+    results = retriever.retrieve(
+        "violet telescope", "alice", k=5, search_mode=SearchMode.KEYWORD_ONLY, enable_reranking=False
+    )
+    assert [hit.memory.id for hit in results] == ["m1"]
+    # Duplicate/gap triggered explicit bootstrap; checkpoint reaches current version only after snapshot.
+    assert qdrant.scroll_calls == 2
+    assert retriever.search_lexical_stats("alice")["applied_version"] == 3
+    retriever.close_lexical_store()

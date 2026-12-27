@@ -8,7 +8,7 @@ LongMemEval supply evidence.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from statistics import mean
 
 
@@ -108,3 +108,24 @@ def complete_evidence_coverage(retrieved: Sequence[str], relevant: Iterable[str]
         return 0.0
     return 1.0 if rel.issubset(set(retrieved[:k])) else 0.0
 
+
+def ndcg_at_k_graded(
+    retrieved: Sequence[str],
+    relevance: Mapping[str, float],
+    k: int,
+) -> float:
+    """nDCG@k with graded relevance gains ``2**rel - 1`` (duplicates counted once)."""
+    if not relevance or k <= 0:
+        return 0.0
+    dcg = 0.0
+    seen: set[str] = set()
+    for idx, item in enumerate(retrieved[:k], start=1):
+        if item in relevance and item not in seen:
+            seen.add(item)
+            gain = (2.0 ** float(relevance[item])) - 1.0
+            dcg += gain / math.log2(idx + 1)
+    ideal_gains = sorted(
+        ((2.0 ** float(value)) - 1.0 for value in relevance.values()), reverse=True
+    )[:k]
+    idcg = sum(gain / math.log2(index + 1) for index, gain in enumerate(ideal_gains, 1))
+    return dcg / idcg if idcg > 0 else 0.0

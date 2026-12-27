@@ -242,9 +242,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     judge = None if args.no_qa else _build_judge()
     if not args.no_qa and judge is None:
         print(
-            "[warn] no LLM configured; falling back to retrieval-only metrics.",
+            "[error] explicit QA requested but no answer/judge LLM is configured. "
+            "Configure a provider or pass --no-qa for retrieval-only evaluation.",
             file=sys.stderr,
         )
+        return 2
 
     result_label = args.result_label
     if result_label is None:

@@ -149,3 +149,28 @@ def test_gate_cli_writes_artifacts_and_exit_codes(tmp_path, capsys):
         ]
     )
     assert code == 1
+
+
+def test_gate_enforces_exact_identity_counts_and_dataset_checksum(tmp_path):
+    _path, report = _report(tmp_path)
+    gate = {
+        "name": "exact",
+        "dataset": "synthetic",
+        "result_labels": ["synthetic"],
+        "engine": "other-engine",
+        "ingest_mode": "session",
+        "dataset_sha256": "0" * 64,
+        "min_samples": 2,
+        "min_questions": 2,
+        "required": True,
+        "max_failed_queries": 0,
+        "metrics": {"recall_at_5": {"min": 0.5}},
+    }
+    result = evaluate_gate(report, gate)
+    assert result["status"] == "FAIL"
+    failures = " ".join(result["failures"])
+    assert "engine" in failures
+    assert "ingest_mode" in failures
+    assert "dataset sha256" in failures
+    assert "num_samples" in failures
+    assert "num_questions" in failures

@@ -669,3 +669,10 @@ def test_context_tokens_and_qa_context_use_configured_k_not_max_cutoff():
         "\n".join(f"- alice: record-{index:02d}" for index in range(20))
     ) // 4
 
+
+
+def test_explicit_qa_request_fails_when_no_judge_llm_is_configured(monkeypatch):
+    monkeypatch.setattr(run_eval, "_build_engine", lambda name: _FakeClient())
+    monkeypatch.setattr(run_eval, "_build_judge", lambda: None)
+    # Explicit QA must fail rather than silently downgrading to retrieval-only.
+    assert run_eval.main(["--dataset", "synthetic", "--k", "5"]) == 2

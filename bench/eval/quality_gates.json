@@ -61,7 +61,12 @@
         "complete_evidence_coverage_at_20": {
           "min": 0.9
         }
-      }
+      },
+      "engine": "hippocampai",
+      "ingest_mode": "session",
+      "dataset_sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "min_samples": 500,
+      "min_questions": 500
     },
     {
       "name": "beir-scifact-bm25",
@@ -87,6 +92,43 @@
         },
         "ndcg_at_k": {
           "min": 0.6
+        }
+      },
+      "engine": "bm25_sparse",
+      "ingest_mode": "document",
+      "dataset_sha256": "dec31c8182f3d744c7d2c09423756fd1d17cbef75808db13ba01cc0aab4d1ac6",
+      "min_samples": 5183,
+      "min_questions": 300
+    },
+    {
+      "name": "beir-scifact-slice-hippocampai",
+      "description": "Required small actual-dataset BEIR SciFact slice gate evaluated through the native HippocampAI engine.",
+      "dataset": "beir",
+      "result_labels": [
+        "preliminary"
+      ],
+      "fairness_track": "B_native_memory_engine",
+      "engine": "hippocampai",
+      "ingest_mode": "document",
+      "dataset_sha256": "9662aee3d516c050ed1a89d0136158c106e1532ce6d2c6179b0eeb5fd75fc44a",
+      "min_samples": 16,
+      "min_questions": 4,
+      "required": true,
+      "require_provenance": [
+        "commit",
+        "dataset",
+        "hardware",
+        "config",
+        "timestamp"
+      ],
+      "max_failed_samples": 0,
+      "max_failed_queries": 0,
+      "metrics": {
+        "recall_at_5": {
+          "min": 0.5
+        },
+        "ndcg_at_k": {
+          "min": 0.5
         }
       }
     }

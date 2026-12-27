@@ -2,6 +2,36 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-27 — Phase 28 production correctness, lexical safety and native benchmark gate
+
+### Fixed
+- Strict-mode Qdrant distributed write locks: lock collection initialization is
+  idempotent and concurrency-safe, creates `holder` keyword and `beat` integer
+  payload indexes, verifies existing schemas and validates server >= 1.16
+  before acquisition.
+- Persistent lexical synchronization no longer treats failed point fetches as
+  deletions or advances checkpoints after partial/gapped mutation versions;
+  non-contiguous versions fall back to bounded bootstrap.
+- Scheduler/Celery lifecycle placeholders now delegate to canonical client/
+  service dedup, consolidation, decay and coordinated expiration paths; global
+  scans are paginated and skip pinned/protected/legal-hold/quarantined records.
+- Bounded cross-encoder reranking preserves non-reranked candidate tails and
+  duplicate-session provenance, preventing candidate loss when filling top-k.
+- Explicit QA evaluation now fails when no answer/judge LLM is configured;
+  quality gates enforce exact engine, ingest mode, dataset SHA-256, minimum
+  counts, full-scope rejection and failure limits; added graded nDCG metric and
+  BEIR duplicate-ID validation.
+- CI benchmark gate now runs both the full actual BEIR SciFact BM25 sanity gate
+  and a committed actual SciFact slice through the native HippocampAI engine,
+  with separate provenance-checked gates.
+
+### Added
+- `docs/PHASE28_CORRECTNESS_AND_BENCHMARK_PLAN.md` explicit checklist/root-cause
+  report and `docs/ADR/0003-lock-indexes-lexical-checkpoints-and-lifecycle-canonicalization.md`.
+- Regression tests in `tests/test_phase28_correctness.py`,
+  `tests/test_phaseC_lexical_persistence.py`, `tests/test_eval_*` and actual
+  fixture `bench/eval/fixtures/beir_scifact_slice/`.
+
 ## 2026-12-27 — CI streamlining
 
 ### Changed

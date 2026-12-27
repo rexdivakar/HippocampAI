@@ -49,7 +49,11 @@ def test_benchmark_gate_only_runs_for_benchmark_harness_changes():
     assert "src/hippocampai/**" not in triggers
     assert "bench/loadtest/**" not in triggers
     assert "pyproject.toml" not in triggers
+    assert "src/hippocampai/retrieval/**" in triggers
+    assert "src/hippocampai/vector/**" in triggers
     assert "beir_scifact_bm25" in text
+    assert "beir_scifact_slice_hippocampai" in text
+    assert "--engine hippocampai" in text
     assert "workflow_dispatch:" in text
     assert "cancel-in-progress: true" in text
 

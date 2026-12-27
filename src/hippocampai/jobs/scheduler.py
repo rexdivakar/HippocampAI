@@ -52,15 +52,27 @@ class JobScheduler:
         self.scheduler.shutdown()
         logger.info("Scheduler stopped")
 
-    def decay_importance(self) -> None:
-        """Apply importance decay (daily)."""
+    def decay_importance(self) -> int:
+        """Apply importance decay (daily) through the canonical client service."""
         logger.info("Running importance decay job")
-        # Placeholder: implement decay logic
+        try:
+            updated = self.client.apply_importance_decay()
+            logger.info("Importance decay completed: %d memories updated", updated)
+            return int(updated)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Importance decay job failed: %s", exc, exc_info=True)
+            return 0
 
-    def consolidate_memories(self) -> None:
-        """Consolidate similar memories (weekly)."""
+    def consolidate_memories(self) -> int:
+        """Consolidate similar memories (weekly) through the canonical client service."""
         logger.info("Running consolidation job")
-        # Placeholder: implement consolidation logic
+        try:
+            consolidated = self.client.consolidate_all_memories(dry_run=False)
+            logger.info("Consolidation job completed: %d clusters", consolidated)
+            return int(consolidated)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Consolidation job failed: %s", exc, exc_info=True)
+            return 0
 
     def create_snapshots(self) -> None:
         """Create Qdrant snapshots (hourly)."""

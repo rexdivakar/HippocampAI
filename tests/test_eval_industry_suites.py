@@ -179,3 +179,12 @@ def test_ycsb_operation_mix_is_deterministic_and_known_workloads():
     assert all(choose_operation(rng_c, "C") == "read" for _ in range(20))
     with pytest.raises(KeyError):
         choose_operation(random.Random(0), "Z")
+
+
+def test_beir_duplicate_ids_are_rejected(tmp_path):
+    root = _beir_fixture(tmp_path / "beir_dupe")
+    lines = (root / "corpus.jsonl").read_text().splitlines()
+    lines.append(lines[0])
+    (root / "corpus.jsonl").write_text("\n".join(lines) + "\n")
+    with pytest.raises(ValueError, match="Duplicate BEIR corpus document id"):
+        load_beir_directory(root)

@@ -87,6 +87,36 @@ def evaluate_gate(
             failures.append(
                 f"fairness_track '{track}' != required '{gate['fairness_track']}'"
             )
+    if gate.get("engine") is not None:
+        engine_name = (provenance.get("engine") or {}).get("name")
+        if engine_name != gate["engine"]:
+            failures.append(
+                f"engine '{engine_name}' != required '{gate['engine']}'"
+            )
+    if gate.get("ingest_mode") is not None:
+        actual_mode = config.get("ingest_mode", "turn")
+        if actual_mode != gate["ingest_mode"]:
+            failures.append(
+                f"ingest_mode '{actual_mode}' != required '{gate['ingest_mode']}'"
+            )
+    if gate.get("dataset_sha256") is not None:
+        actual_sha = (provenance.get("dataset") or {}).get("sha256")
+        if actual_sha != gate["dataset_sha256"]:
+            failures.append(
+                f"dataset sha256 '{actual_sha}' != required '{gate['dataset_sha256']}'"
+            )
+    if gate.get("min_samples") is not None:
+        actual_samples = report.get("num_samples")
+        if actual_samples is None or int(actual_samples) < int(gate["min_samples"]):
+            failures.append(
+                f"num_samples {actual_samples} < required {gate['min_samples']}"
+            )
+    if gate.get("min_questions") is not None:
+        actual_questions = report.get("num_questions")
+        if actual_questions is None or int(actual_questions) < int(gate["min_questions"]):
+            failures.append(
+                f"num_questions {actual_questions} < required {gate['min_questions']}"
+            )
     if gate.get("scope") == "full" and not _is_full(report):
         failures.append("gate requires full dataset run (subset report is not accepted)")
 
