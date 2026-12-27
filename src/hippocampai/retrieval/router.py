@@ -82,6 +82,30 @@ class QueryRouter:
             return "facts"
         if has_pref and has_fact:
             return "both"
-        # Default to the broad factual collection; callers fall back to the
-        # preference collection when the routed primary is empty or sparse.
-        return "facts"
+        # Factual interrogatives without preference cues belong to the broad
+        # factual collection; terse/ambiguous queries still fan out to both so
+        # callers can fall back safely when the routed primary is sparse.
+        normalized = " ".join((query or "").casefold().split())
+        if normalized.startswith(
+            (
+                "what ",
+                "what's ",
+                "when ",
+                "where ",
+                "who ",
+                "whom ",
+                "whose ",
+                "which ",
+                "how ",
+                "did ",
+                "do ",
+                "does ",
+                "is ",
+                "are ",
+                "was ",
+                "were ",
+                "can you remind ",
+            )
+        ):
+            return "facts"
+        return "both"

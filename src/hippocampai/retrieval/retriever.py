@@ -1598,6 +1598,7 @@ class HybridRetriever:
         if requested_reranking and effective_profile == "fast":
             rerank_skipped = "fast_profile"
         elif requested_reranking and ordered:
+            stage_start = time.perf_counter()
             pre_rerank_features = self._pre_rerank_features(query, identifiers, ordered)
             pre_rerank_confidence = self._calibrator.predict(pre_rerank_features)
             gate_threshold = (
@@ -1620,7 +1621,6 @@ class HybridRetriever:
                 elif pre_rerank_confidence is not None and pre_rerank_confidence >= gate_threshold:
                     rerank_skipped = "calibrated_confidence"
             if rerank_skipped is None:
-                stage_start = time.perf_counter()
                 selected_count = initial_rerank if initial_rerank > 0 else len(ordered)
                 if self.rerank_max_candidates > 0:
                     selected_count = min(selected_count, self.rerank_max_candidates)
@@ -1655,8 +1655,8 @@ class HybridRetriever:
                 except RerankTimeoutError:
                     reranked = [(doc_id, text, score, 0.0) for doc_id, text, score in ordered]
                     rerank_skipped = "deadline_timeout"
-                _observe_retrieval_stage("rerank", stage_start)
                 requested_reranking = rerank_applied
+            _observe_retrieval_stage("rerank", stage_start)
         if not rerank_applied:
             reranked = [(doc_id, text, score, 0.0) for doc_id, text, score in ordered]
             if requested_reranking and rerank_skipped is None:

@@ -20,6 +20,7 @@ def test_router_defaults_to_facts_and_handles_preference_cues_and_possessive():
         "Can you suggest some accessories that would complement my current photography setup?"
     ) == "prefs"
     assert router.route("What is my ethnicity?") == "facts"
+    assert router.route("orchid") == "both"
     assert router.route("My preferred editor is VS Code.") == "prefs"
 
 

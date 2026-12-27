@@ -2119,6 +2119,8 @@ class MemoryClient:
         memory_id: str,
         memory: Optional[Memory] = None,
         user_id: Optional[str] = None,
+        *,
+        delete_when_invalid: bool = False,
     ) -> None:
         """Best-effort cleanup of derived state owned by this client instance.
 
@@ -2126,7 +2128,9 @@ class MemoryClient:
         lazily constructed MemoryClient used by graph/session/prospective routes)
         after a memory delete or tombstone.
         """
-        self._forget_memory_artifacts(memory_id, memory, user_id)
+        self._forget_memory_artifacts(
+            memory_id, memory, user_id, delete_when_invalid=delete_when_invalid
+        )
         try:
             self.telemetry.forget_memory(
                 memory_id, forgotten_texts=[memory.text] if memory is not None else None
@@ -2139,6 +2143,8 @@ class MemoryClient:
         memory_id: str,
         memory: Optional[Memory],
         user_id: Optional[str],
+        *,
+        delete_when_invalid: bool = False,
     ) -> None:
         """Invalidate every derived store/cache that can retain a deleted memory."""
         owner = memory.user_id if memory is not None else user_id
@@ -2213,7 +2219,9 @@ class MemoryClient:
             logger.warning("Bi-temporal cleanup failed for deleted memory %s: %s", memory_id, exc)
 
         try:
-            self.invalidate_derived_memories(owner, memory_id, delete_when_invalid=True)
+            self.invalidate_derived_memories(
+                owner, memory_id, delete_when_invalid=delete_when_invalid
+            )
             self._scrub_provenance_references(owner, memory_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Provenance cleanup failed for deleted memory %s: %s", memory_id, exc)
@@ -2267,6 +2275,7 @@ class MemoryClient:
             ),
             cache_payload=lambda point_id, payload: self.kv_store.set_memory(point_id, payload),
             delete_when_invalid=delete_when_invalid,
+            exempt_derived_ids=set(getattr(self, "_lineage_invalidation_exempt_ids", set())),
         )
 
     def _scrub_provenance_references(self, owner: Optional[str], memory_id: str) -> int:
@@ -2657,7 +2666,12 @@ class MemoryClient:
             return {"lexical_removed": True}
 
         def stage_lifecycle() -> dict[str, Any]:
-            self.forget_memory_artifacts(memory_id, memory, owner)
+            self.forget_memory_artifacts(
+                memory_id,
+                memory,
+                owner,
+                delete_when_invalid=(mode is DeletionMode.HARD_FORGET),
+            )
             try:
                 self.telemetry.forget_memory(
                     memory_id, forgotten_texts=[memory.text] if memory.text else None
@@ -4392,11 +4406,24 @@ class MemoryClient:
                 to_delete = [memory_id for memory_id in old_ids if memory_id != stored.id]
                 deleted = 0
                 if to_delete:
+                    exempt = getattr(self, "_lineage_invalidation_exempt_ids", None)
+                    created_exempt = exempt is None
+                    if exempt is None:
+                        exempt = set()
+                        self._lineage_invalidation_exempt_ids = exempt
+                    exempt.add(stored.id)
                     try:
                         deleted = self.delete_memories(to_delete, owner)
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("Consolidation cleanup failed for user %s: %s", owner, exc)
                         deleted = 0
+                    finally:
+                        exempt.discard(stored.id)
+                        if created_exempt and not exempt:
+                            try:
+                                delattr(self, "_lineage_invalidation_exempt_ids")
+                            except AttributeError:
+                                pass
                 if to_delete and deleted != len(to_delete):
                     logger.warning(
                         "Consolidation partially cleaned user %s: %d/%d originals deleted",

@@ -42,6 +42,7 @@ def invalidate_derived_memories(
     delete_point: Optional[Callable[[str, str], Any]] = None,
     cache_payload: Optional[Callable[[str, dict[str, Any]], Any]] = None,
     delete_when_invalid: bool = False,
+    exempt_derived_ids: Optional[set[str]] = None,
 ) -> dict[str, Any]:
     """Mark derived memories stale/invalid when a source is updated or deleted.
 
@@ -63,8 +64,9 @@ def invalidate_derived_memories(
     if not children or not user_id or not source_memory_id:
         return result
 
+    exempt = {str(item) for item in (exempt_derived_ids or set())}
     for child_id in children:
-        if str(child_id) == str(source_memory_id):
+        if str(child_id) == str(source_memory_id) or str(child_id) in exempt:
             continue
         collection_name = ""
         point: Optional[dict[str, Any]] = None

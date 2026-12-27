@@ -49,9 +49,10 @@ safeguards, or cache-hit-only latency claims.
 
 ### 2. Routing, profile budgets and reranking
 
-- Query routing defaults to the factual collection; explicit preference/advice
-  cues route to preferences; mixed cues search both. Stem matching ignores
-  single-character fragments to avoid possessive false positives.
+- Query routing sends explicit preference/advice cues to preferences, factual
+  keywords or factual interrogatives to facts, and truly ambiguous/terse queries
+  to both collections for safe fanout; mixed cues search both. Stem matching
+  ignores single-character fragments to avoid possessive false positives.
 - Balanced profile keeps configured `TOP_K_QDRANT` candidate depth (recall
   safety) and reranks the top `max(10, 3*k)` candidates (bounded by
   `RERANK_MAX_CANDIDATES`, balanced cap 25) in one confidence-gated pass with the
