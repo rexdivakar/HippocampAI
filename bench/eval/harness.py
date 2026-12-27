@@ -503,6 +503,23 @@ class EvalHarness:
         except Exception as exc:  # noqa: BLE001 - recorded as failure, not zero score
             return None, None, None, f"{type(exc).__name__}: {exc}"
 
+    def _count_context_tokens(self, context: str) -> int:
+        """Count actual tokenizer tokens when the engine exposes its tokenizer.
+
+        Falls back to the documented char-based estimate for lightweight/fake
+        adapters and unit tests without loading a model.
+        """
+        embedder = getattr(self.client, "embedder", None)
+        model = getattr(embedder, "model", None)
+        tokenizer = getattr(model, "tokenizer", None)
+        if tokenizer is not None:
+            try:
+                encoded = tokenizer.encode(context, add_special_tokens=False)
+                return len(encoded)
+            except Exception:
+                pass
+        return len(context) // 4
+
     def run(self, dataset: EvalDataset, config: EvalConfig) -> EvalReport:
         start = time.perf_counter()
         results: list[QuestionResult] = []
@@ -622,7 +639,7 @@ class EvalHarness:
                 # scoring, not for answer/context budgeting.
                 context_texts = retrieved_texts[: config.k]
                 context = "\n".join(f"- {text}" for text in context_texts)
-                qr.context_tokens = len(context) // 4 if context else 0
+                qr.context_tokens = self._count_context_tokens(context) if context else 0
 
                 if config.do_qa and self.judge is not None:
                     predicted, correct, score, error = self._grade_question(
@@ -658,6 +675,11 @@ class EvalHarness:
             sample_size=num_samples,
             failed_query_count=len([f for f in failures if f.get("stage") != "ingest"]),
             failed_sample_count=ingest_failures,
+        )
+        embedder = getattr(self.client, "embedder", None)
+        tokenizer = getattr(getattr(embedder, "model", None), "tokenizer", None)
+        provenance["context_token_counting"] = (
+            "engine_tokenizer" if tokenizer is not None else "chars_div_4_estimate"
         )
         batch_size = max(1, int(getattr(config, "ingest_batch_size", 1)))
         uses_batch = batch_size > 1 and callable(getattr(self.client, "add_memories", None))

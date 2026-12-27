@@ -3,6 +3,7 @@
 import logging
 import threading
 import time
+from collections import OrderedDict
 from typing import Any, Optional, cast
 
 import numpy as np
@@ -61,6 +62,8 @@ class QdrantStore:
         self.hnsw_m = hnsw_m
         self.ef_construction = ef_construction
         self.ef_search = ef_search
+        self._search_filter_cache: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
+        self._search_filter_lock = threading.RLock()
         self.indexing_threshold = max(0, int(indexing_threshold))
         self.collection_locks = f"{collection_facts}_locks"
         self._locks_ready = False
@@ -264,38 +267,38 @@ class QdrantStore:
         self.client.upsert(collection_name=collection_name, points=points)
         logger.debug(f"Bulk upserted {len(points)} points to {collection_name}")
 
-    @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
-    def search(
-        self,
-        collection_name: str,
-        vector: np.ndarray,
-        limit: int = 100,
-        filters: Optional[dict[str, Any]] = None,
-        ef: Optional[int] = None,
-        include_deleted: bool = False,
-        with_payload: bool = True,
-    ) -> list[dict[str, Any]]:
-        """Vector similarity search (with automatic retry on transient failures)."""
+    def _cached_search_filter(self, filters: Optional[dict[str, Any]]) -> Any:
+        """Return a bounded cached Qdrant filter for repeated tenant queries."""
+        cache = getattr(self, "_search_filter_cache", None)
+        lock = getattr(self, "_search_filter_lock", None)
+        if filters is not None:
+            items = []
+            for key, value in filters.items():
+                if isinstance(value, (list, tuple, set)):
+                    value = tuple(str(v) for v in value)
+                elif isinstance(value, dict):
+                    value = tuple(sorted((str(k), str(v)) for k, v in value.items()))
+                items.append((str(key), value))
+            cache_key: tuple[Any, ...] = tuple(sorted(items))
+        else:
+            cache_key = ()
+        if cache is not None and lock is not None:
+            with lock:
+                cached = cache.get(cache_key)
+                if cached is not None:
+                    cache.move_to_end(cache_key)
+                    return cached
+
         must_conditions = []
-        must_not_conditions = []
-
-        # Exclude soft-deleted memories using must_not (handles missing field case)
-        if not include_deleted:
-            must_not_conditions.append(
-                FieldCondition(key="is_deleted", match=MatchValue(value=True))
-            )
-
-        must_not_conditions.extend(
-            [
-                FieldCondition(key="is_archived", match=MatchValue(value=True)),
-                FieldCondition(key="metadata.retracted", match=MatchValue(value=True)),
-                FieldCondition(key="metadata.quarantined", match=MatchValue(value=True)),
-                FieldCondition(key="metadata.trust.quarantined", match=MatchValue(value=True)),
-                FieldCondition(key="metadata.lineage_invalid", match=MatchValue(value=True)),
-                FieldCondition(key="metadata.lineage_status", match=MatchValue(value="invalid")),
-            ]
-        )
-
+        must_not_conditions = [
+            FieldCondition(key="is_deleted", match=MatchValue(value=True)),
+            FieldCondition(key="is_archived", match=MatchValue(value=True)),
+            FieldCondition(key="metadata.retracted", match=MatchValue(value=True)),
+            FieldCondition(key="metadata.quarantined", match=MatchValue(value=True)),
+            FieldCondition(key="metadata.trust.quarantined", match=MatchValue(value=True)),
+            FieldCondition(key="metadata.lineage_invalid", match=MatchValue(value=True)),
+            FieldCondition(key="metadata.lineage_status", match=MatchValue(value="invalid")),
+        ]
         if filters:
             if "user_id" in filters:
                 must_conditions.append(
@@ -310,19 +313,74 @@ class QdrantStore:
                     FieldCondition(key="type", match=MatchValue(value=filters["type"]))
                 )
             if "tags" in filters:
-                # Support both single tag and list of tags
                 tags = filters["tags"]
                 if isinstance(tags, str):
                     tags = [tags]
                 must_conditions.append(FieldCondition(key="tags", match=MatchAny(any=tags)))
+        query_filter = Filter(
+            must=cast(Any, must_conditions or None),
+            must_not=cast(Any, must_not_conditions or None),
+        )
+        if cache is not None and lock is not None:
+            with lock:
+                cache[cache_key] = query_filter
+                cache.move_to_end(cache_key)
+                while len(cache) > 64:
+                    cache.popitem(last=False)
+        return query_filter
 
-        # Build filter with must and must_not
-        query_filter = None
-        if must_conditions or must_not_conditions:
-            query_filter = Filter(
-                must=cast(Any, must_conditions or None),
-                must_not=cast(Any, must_not_conditions or None),
+    @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
+    def search(
+        self,
+        collection_name: str,
+        vector: np.ndarray,
+        limit: int = 100,
+        filters: Optional[dict[str, Any]] = None,
+        ef: Optional[int] = None,
+        include_deleted: bool = False,
+        with_payload: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Vector similarity search (with automatic retry on transient failures)."""
+        if include_deleted:
+            must_conditions = []
+            must_not_conditions = [
+                FieldCondition(key="is_archived", match=MatchValue(value=True)),
+                FieldCondition(key="metadata.retracted", match=MatchValue(value=True)),
+                FieldCondition(key="metadata.quarantined", match=MatchValue(value=True)),
+                FieldCondition(key="metadata.trust.quarantined", match=MatchValue(value=True)),
+                FieldCondition(key="metadata.lineage_invalid", match=MatchValue(value=True)),
+                FieldCondition(key="metadata.lineage_status", match=MatchValue(value="invalid")),
+            ]
+            if filters:
+                if "user_id" in filters:
+                    must_conditions.append(
+                        FieldCondition(key="user_id", match=MatchValue(value=filters["user_id"]))
+                    )
+                if "session_id" in filters:
+                    must_conditions.append(
+                        FieldCondition(
+                            key="session_id", match=MatchValue(value=filters["session_id"])
+                        )
+                    )
+                if "type" in filters:
+                    must_conditions.append(
+                        FieldCondition(key="type", match=MatchValue(value=filters["type"]))
+                    )
+                if "tags" in filters:
+                    tags = filters["tags"]
+                    if isinstance(tags, str):
+                        tags = [tags]
+                    must_conditions.append(FieldCondition(key="tags", match=MatchAny(any=tags)))
+            query_filter = (
+                Filter(
+                    must=cast(Any, must_conditions or None),
+                    must_not=cast(Any, must_not_conditions or None),
+                )
+                if must_conditions or must_not_conditions
+                else None
             )
+        else:
+            query_filter = self._cached_search_filter(filters)
 
         # Build search params
         hnsw_ef = ef if ef else self.ef_search

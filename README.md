@@ -129,6 +129,15 @@ We publish only results measured on **actual benchmark datasets** with recorded
 provenance; synthetic fixtures are internal test/profiling utilities and are not
 published benchmark claims.
 
+**Latest branch retrieval/ingestion measurements (Phase 31):** full actual
+LongMemEval-S and LoCoMo reruns measured LongMemEval Recall@5 0.9374 /
+Recall@20 0.9941, LoCoMo Recall@5 0.6848 (multi-hop 0.4021), mean context
+4,043 actual tokens (LongMemEval) / 522 (LoCoMo), LongMemEval session ingestion
+80.98 rec/s, LoCoMo 177.0 rec/s, with 0 failed queries/samples. Latency,
+LongMemEval recall/completeness and LongMemEval ingestion targets remain unmet
+and are documented honestly in
+[`docs/PHASE31_RETRIEVAL_QUALITY_AND_INGESTION.md`](docs/PHASE31_RETRIEVAL_QUALITY_AND_INGESTION.md).
+
 **Latest certification:** [benchmark certification report](docs/PHASE26_BENCHMARK_CERTIFICATION.md) ·
 [dashboard](docs/benchmarks/phase26-certification/dashboard.md) ·
 [raw JSON/CSV/Markdown artifacts](docs/benchmarks/phase26-certification/artifacts/)

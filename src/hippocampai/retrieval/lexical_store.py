@@ -74,8 +74,17 @@ class PersistentLexicalStore:
         except OSError:
             logger.debug("Could not restrict lexical DB permissions")
 
+    _FTS_TABLES = ("lexical_fts", "lexical_fts_stem")
+
     def _ensure_schema(self) -> None:
         with self._lock:
+            existing = {
+                str(row["name"]): str(row["sql"] or "")
+                for row in self._conn.execute(
+                    "SELECT name, sql FROM sqlite_master WHERE type = 'table' "
+                    "AND name IN ('lexical_fts', 'lexical_fts_stem')"
+                ).fetchall()
+            }
             self._conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS lexical_docs (
@@ -90,12 +99,6 @@ class PersistentLexicalStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_lexical_docs_scope
                     ON lexical_docs(user_id, collection);
-                CREATE VIRTUAL TABLE IF NOT EXISTS lexical_fts USING fts5(
-                    text,
-                    content='lexical_docs',
-                    content_rowid='rowid',
-                    tokenize='unicode61'
-                );
                 CREATE TABLE IF NOT EXISTS lexical_identifiers (
                     identifier TEXT NOT NULL,
                     user_id TEXT NOT NULL,
@@ -113,7 +116,61 @@ class PersistentLexicalStore:
                 );
                 """
             )
+            desired = {
+                "lexical_fts": (
+                    "unicode61",
+                    "CREATE VIRTUAL TABLE lexical_fts USING fts5("
+                    "text, content='lexical_docs', content_rowid='rowid', "
+                    "tokenize='unicode61')",
+                ),
+                "lexical_fts_stem": (
+                    "porter unicode61",
+                    "CREATE VIRTUAL TABLE lexical_fts_stem USING fts5("
+                    "text, content='lexical_docs', content_rowid='rowid', "
+                    "tokenize='porter unicode61')",
+                ),
+            }
+            rebuild_all = False
+            for table, (needle, ddl) in desired.items():
+                sql = existing.get(table)
+                if sql is None:
+                    self._conn.execute(ddl)
+                    rebuild_all = True
+                elif needle not in sql.lower():
+                    # Self-healing tokenizer migration: rebuild postings from
+                    # durable lexical_docs without touching sync state.
+                    self._conn.execute(f"DROP TABLE {table}")
+                    self._conn.execute(ddl)
+                    rebuild_all = True
+            if rebuild_all:
+                doc_count = int(
+                    self._conn.execute("SELECT COUNT(*) AS c FROM lexical_docs").fetchone()["c"]
+                    or 0
+                )
+                if doc_count:
+                    rows = self._conn.execute("SELECT rowid, text FROM lexical_docs").fetchall()
+                    self._conn.executemany(
+                        "INSERT INTO lexical_fts(rowid, text) VALUES (?, ?)",
+                        [(int(r["rowid"]), str(r["text"])) for r in rows],
+                    )
+                    self._conn.executemany(
+                        "INSERT INTO lexical_fts_stem(rowid, text) VALUES (?, ?)",
+                        [(int(r["rowid"]), str(r["text"])) for r in rows],
+                    )
             self._conn.commit()
+
+    def _fts_delete_locked(self, rowid: int, text: str) -> None:
+        for table in self._FTS_TABLES:
+            self._conn.execute(
+                f"INSERT INTO {table}({table}, rowid, text) VALUES ('delete', ?, ?)",
+                (rowid, text),
+            )
+
+    def _fts_insert_locked(self, rowid: int, text: str) -> None:
+        for table in self._FTS_TABLES:
+            self._conn.execute(
+                f"INSERT INTO {table}(rowid, text) VALUES (?, ?)", (rowid, text)
+            )
 
     @staticmethod
     def _now() -> str:
@@ -160,15 +217,12 @@ class PersistentLexicalStore:
         if existing is not None:
             rowid = int(existing["rowid"])
             old_text = str(existing["text"])
-            self._conn.execute(
-                "INSERT INTO lexical_fts(lexical_fts, rowid, text) VALUES ('delete', ?, ?)",
-                (rowid, old_text),
-            )
+            self._fts_delete_locked(rowid, old_text)
             self._conn.execute(
                 "UPDATE lexical_docs SET text = ?, payload = ?, updated_at = ? WHERE rowid = ?",
                 (text, payload_json, now, rowid),
             )
-            self._conn.execute("INSERT INTO lexical_fts(rowid, text) VALUES (?, ?)", (rowid, text))
+            self._fts_insert_locked(rowid, text)
             self._conn.execute(
                 "DELETE FROM lexical_identifiers "
                 "WHERE user_id = ? AND collection = ? AND doc_id = ?",
@@ -184,10 +238,7 @@ class PersistentLexicalStore:
                 "ORDER BY updated_at ASC, rowid ASC LIMIT 1"
             ).fetchone()
             if victim is not None:
-                self._conn.execute(
-                    "INSERT INTO lexical_fts(lexical_fts, rowid, text) VALUES ('delete', ?, ?)",
-                    (int(victim["rowid"]), str(victim["text"])),
-                )
+                self._fts_delete_locked(int(victim["rowid"]), str(victim["text"]))
                 self._conn.execute(
                     "DELETE FROM lexical_identifiers WHERE user_id = ? AND collection = ? AND doc_id = ?",
                     (victim["user_id"], victim["collection"], victim["doc_id"]),
@@ -204,7 +255,7 @@ class PersistentLexicalStore:
             (user_id, collection, doc_id, text, payload_json, now),
         )
         rowid = int(cur.lastrowid or 0)
-        self._conn.execute("INSERT INTO lexical_fts(rowid, text) VALUES (?, ?)", (rowid, text))
+        self._fts_insert_locked(rowid, text)
         self._insert_identifiers_locked(user_id, collection, doc_id, text)
 
     def upsert(
@@ -259,10 +310,7 @@ class PersistentLexicalStore:
                     ).fetchall()
                 for row in rows:
                     rowid = int(row["rowid"])
-                    self._conn.execute(
-                        "INSERT INTO lexical_fts(lexical_fts, rowid, text) VALUES ('delete', ?, ?)",
-                        (rowid, str(row["text"])),
-                    )
+                    self._fts_delete_locked(rowid, str(row["text"]))
                     self._conn.execute("DELETE FROM lexical_docs WHERE rowid = ?", (rowid,))
                 if rows:
                     if collection is None:
@@ -290,10 +338,7 @@ class PersistentLexicalStore:
                     "SELECT rowid, text FROM lexical_docs WHERE user_id = ?", (user_id,)
                 ).fetchall()
                 for row in rows:
-                    self._conn.execute(
-                        "INSERT INTO lexical_fts(lexical_fts, rowid, text) VALUES ('delete', ?, ?)",
-                        (int(row["rowid"]), str(row["text"])),
-                    )
+                    self._fts_delete_locked(int(row["rowid"]), str(row["text"]))
                 self._conn.execute("DELETE FROM lexical_docs WHERE user_id = ?", (user_id,))
                 self._conn.execute("DELETE FROM lexical_identifiers WHERE user_id = ?", (user_id,))
                 self._conn.execute("DELETE FROM lexical_sync_state WHERE user_id = ?", (user_id,))
@@ -320,10 +365,7 @@ class PersistentLexicalStore:
                     (user_id, collection),
                 ).fetchall()
                 for row in existing:
-                    self._conn.execute(
-                        "INSERT INTO lexical_fts(lexical_fts, rowid, text) VALUES ('delete', ?, ?)",
-                        (int(row["rowid"]), str(row["text"])),
-                    )
+                    self._fts_delete_locked(int(row["rowid"]), str(row["text"]))
                 self._conn.execute(
                     "DELETE FROM lexical_docs WHERE user_id = ? AND collection = ?",
                     (user_id, collection),
@@ -366,6 +408,7 @@ class PersistentLexicalStore:
             try:
                 self._conn.execute("SELECT COUNT(*) FROM lexical_docs").fetchone()
                 self._conn.execute("SELECT COUNT(*) FROM lexical_fts_data").fetchone()
+                self._conn.execute("SELECT COUNT(*) FROM lexical_fts_stem_data").fetchone()
                 self._conn.execute("SELECT COUNT(*) FROM lexical_identifiers").fetchone()
                 return True
             except sqlite3.Error:
@@ -449,11 +492,7 @@ class PersistentLexicalStore:
                         ).fetchall()
                     for row in rows:
                         rowid = int(row["rowid"])
-                        self._conn.execute(
-                            "INSERT INTO lexical_fts(lexical_fts, rowid, text) "
-                            "VALUES ('delete', ?, ?)",
-                            (rowid, str(row["text"])),
-                        )
+                        self._fts_delete_locked(rowid, str(row["text"]))
                         self._conn.execute("DELETE FROM lexical_docs WHERE rowid = ?", (rowid,))
                     if collection is None:
                         self._conn.execute(
@@ -534,24 +573,31 @@ class PersistentLexicalStore:
         with self._lock:
             scores: dict[str, float] = {}
             if expression:
-                try:
-                    rows = self._conn.execute(
-                        """
-                        SELECT d.doc_id, bm25(lexical_fts) AS rank
-                        FROM lexical_fts
-                        JOIN lexical_docs d ON d.rowid = lexical_fts.rowid
-                        WHERE lexical_fts MATCH ?
-                          AND d.user_id = ? AND d.collection = ?
-                        ORDER BY rank
-                        LIMIT ?
-                        """,
-                        (expression, user_id, collection, limit),
-                    ).fetchall()
-                except sqlite3.Error as exc:
-                    logger.debug("Lexical FTS5 query failed: %s", exc)
-                    rows = []
-                for row in rows:
-                    scores[str(row["doc_id"])] = -float(row["rank"])
+                rankings: list[list[str]] = []
+                for table in self._FTS_TABLES:
+                    try:
+                        rows = self._conn.execute(
+                            f"""
+                            SELECT d.doc_id, bm25({table}) AS rank
+                            FROM {table}
+                            JOIN lexical_docs d ON d.rowid = {table}.rowid
+                            WHERE {table} MATCH ?
+                              AND d.user_id = ? AND d.collection = ?
+                            ORDER BY rank
+                            LIMIT ?
+                            """,
+                            (expression, user_id, collection, limit),
+                        ).fetchall()
+                    except sqlite3.Error as exc:
+                        logger.debug("Lexical FTS5 query failed for %s: %s", table, exc)
+                        rows = []
+                    rankings.append([str(row["doc_id"]) for row in rows])
+                # Rank-fuse exact-token and Porter-stemmed postings so queries
+                # benefit from morphological matching without losing exact-term
+                # precision in either direction.
+                for doc_ids in rankings:
+                    for rank, doc_id in enumerate(doc_ids, start=1):
+                        scores[doc_id] = scores.get(doc_id, 0.0) + 1.0 / (60 + rank)
             exact_hits: dict[str, float] = {}
             exact_doc_ids: set[str] = set()
             if query_identifiers:
@@ -640,6 +686,7 @@ class PersistentLexicalStore:
         started = time.perf_counter()
         with self._lock:
             self._conn.execute("INSERT INTO lexical_fts(lexical_fts) VALUES('optimize')")
+            self._conn.execute("INSERT INTO lexical_fts_stem(lexical_fts_stem) VALUES('optimize')")
             self._conn.commit()
             doc_count = self._doc_count_locked()
         elapsed_ms = (time.perf_counter() - started) * 1000

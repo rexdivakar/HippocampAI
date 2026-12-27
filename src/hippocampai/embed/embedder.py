@@ -25,6 +25,7 @@ class Embedder:
         batch_size: int = 32,
         quantized: bool = False,
         dimension: int = 384,
+        max_seq_length: int = 512,
     ):
         self.model_name = model_name
         self.batch_size = batch_size
@@ -35,6 +36,10 @@ class Embedder:
         # avoids repeated Hub metadata requests on sentence-transformers 5.x.
         # Quantization is handled by SentenceTransformer internally/inference.
         self.model = load_model_local_first(SentenceTransformer, model_name)
+        self.max_seq_length = None
+        if max_seq_length and hasattr(self.model, "max_seq_length"):
+            self.max_seq_length = min(int(max_seq_length), int(self.model.max_seq_length))
+            self.model.max_seq_length = self.max_seq_length
 
         if quantized:
             logger.info("Quantized mode enabled - embeddings will use lower precision")
@@ -46,6 +51,13 @@ class Embedder:
         if not texts:
             return cast(np.ndarray[Any, Any], np.array([]))
 
+        if self.max_seq_length:
+            # Model truncation discards tokens beyond max_seq_length, but the
+            # tokenizer would still scan multi-KB conversation chunks. Pre-trim
+            # well above the token budget (6 chars/token headroom) so tokenizer
+            # work scales with the effective model window.
+            max_chars = int(self.max_seq_length) * 6
+            texts = [text if len(text) <= max_chars else text[:max_chars] for text in texts]
         with self.lock:
             embeddings = self.model.encode(
                 texts, batch_size=self.batch_size, show_progress_bar=False, convert_to_numpy=True
@@ -161,10 +173,11 @@ def create_embedder(config: Any) -> Any:
         batch_size=getattr(config, "embed_batch_size", 32),
         quantized=getattr(config, "embed_quantized", False),
         dimension=getattr(config, "embed_dimension", 384),
+        max_seq_length=getattr(config, "embed_max_seq_length", 512),
     )
 
 
-_embedder_instances: WeakValueDictionary[tuple[str, int, bool, int], Embedder] = (
+_embedder_instances: WeakValueDictionary[tuple[str, int, bool, int, int], Embedder] = (
     WeakValueDictionary()
 )
 _embedder_lock = threading.Lock()
@@ -175,9 +188,10 @@ def get_embedder(
     batch_size: int = 32,
     quantized: bool = False,
     dimension: int = 384,
+    max_seq_length: int = 512,
 ) -> Embedder:
     """Share only identically configured models while a caller retains them."""
-    key = (model_name, batch_size, quantized, dimension)
+    key = (model_name, batch_size, quantized, dimension, int(max_seq_length))
     with _embedder_lock:
         instance = _embedder_instances.get(key)
         if instance is None:
@@ -186,6 +200,7 @@ def get_embedder(
                 batch_size=batch_size,
                 quantized=quantized,
                 dimension=dimension,
+                max_seq_length=max_seq_length,
             )
             _embedder_instances[key] = instance
         return instance

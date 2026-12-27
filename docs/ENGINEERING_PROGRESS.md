@@ -5,7 +5,7 @@ Update it after each completed phase, PR, or blocker. Never mark work verified
 without running the referenced tests/checks.
 
 - **Baseline:** `main` at `f07764c` (Phases 1–29/A–F merged through PR #95); active branch `phase26-industry-benchmarks` carries Phase 26 benchmark certification, retrieval routing/cutoff fixes and audit logging fix.
-- **Current phase:** Phase 28 production correctness/retrieval hardening on branch `phase28-production-correctness` from main `78bb1c0`; see `docs/PHASE28_CORRECTNESS_AND_BENCHMARK_PLAN.md`, `docs/PHASE26_BENCHMARK_CERTIFICATION.md`, `docs/GAP_REGISTER.md`.
+- **Current phase:** Phase 31 retrieval quality, token efficiency and ingestion throughput on branch `phase30-retrieval-quality` from main `3d54d6d`; see `docs/PHASE31_RETRIEVAL_QUALITY_AND_INGESTION.md`, `docs/ADR/0004-retrieval-quality-token-efficiency-and-ingestion.md`, `docs/PHASE28_CORRECTNESS_AND_BENCHMARK_PLAN.md`, `docs/PHASE26_BENCHMARK_CERTIFICATION.md`, `docs/GAP_REGISTER.md`.
 - **Last updated:** 2026-12-27
 
 ## Phase 26 benchmark certification snapshot
@@ -17,6 +17,9 @@ without running the referenced tests/checks.
 - **Remaining external blockers:** official LongMemEval/LoCoMo answer-generation/abstention QA (Track C), MemoryAgentBench competency QA, RULER, MTEB, VectorDBBench, ANN-Benchmarks, SWE-bench Verified, k6/Locust, competitor native engines/credentials; 100K/1M/10M scale, concurrency >64 and full profile latency matrix; complete session coverage@5 <90% and strict cold-per-user LongMemEval/BEIR P95 >100 ms remain documented unmet criteria.
 
 - **Phase 28 correctness (in progress):** strict Qdrant lock indexes/concurrent init/server validation, lexical fetch-failure/contiguous-version checkpoint safety, canonical scheduler/Celery lifecycle maintenance + paginated coordinated expiration, reranker candidate-tail/provenance preservation, explicit QA failure and exact gate identity/counts/checksum checks, native HippocampAI actual BEIR SciFact slice CI gate. Full benchmark rerun/optimization, hierarchical retrieval, competitor adapters, scheduled full suites and large-scale profiles remain documented gaps in `docs/PHASE28_CORRECTNESS_AND_BENCHMARK_PLAN.md`.
+
+- **Phase 29 workflow restoration (PR #99):** restored scheduled/manual workflows off the PR hot path: nightly full actual LongMemEval-S/LoCoMo/BEIR SciFact benchmarks with pinned datasets/models and checksums, weekly Qdrant Cloud strict-mode validation + cleanup, weekly research memory comparison, optional report-only Sonar scan, and manual large-scale scale/concurrency runs (`docs/CI.md`).
+- **Phase 31 retrieval/ingestion (in progress):** fixes the Phase 28 rerank-tail ordering regression; restricts soft session diversification to multi-session queries; adds dual exact+Porter FTS5 postings with self-healing lexical migration; query-aware rerank windows and bounded recall excerpts with actual tokenizer context accounting; hierarchical session-neighbor score boost; reranker-primary defaults; ingestion batching/model-window/graph-cap/categorization/identifier/filter-cache optimizations. See `docs/PHASE31_RETRIEVAL_QUALITY_AND_INGESTION.md` for measured results and remaining latency/quality gaps.
 
 ## Phase status
 

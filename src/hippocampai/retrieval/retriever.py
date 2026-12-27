@@ -178,6 +178,10 @@ class HybridRetriever:
         rerank_max_pair_tokens: int = 128,
         rerank_pre_confidence_threshold: Optional[float] = None,
         calibration_path: Optional[str] = None,
+        session_neighbor_boost: float = 0.15,
+        session_neighbor_radius: int = 2,
+        session_neighbor_decay: float = 0.9,
+        excerpt_max_chars: int = 1800,
     ):
         self.qdrant = qdrant_store
         self.embedder = embedder
@@ -206,6 +210,10 @@ class HybridRetriever:
         self.rerank_queue_timeout_ms = max(0.0, float(rerank_queue_timeout_ms))
         self.rerank_max_pair_tokens = max(16, int(rerank_max_pair_tokens))
         self.rerank_pre_confidence_threshold = rerank_pre_confidence_threshold
+        self.session_neighbor_boost = max(0.0, float(session_neighbor_boost))
+        self.session_neighbor_radius = max(0, int(session_neighbor_radius))
+        self.session_neighbor_decay = max(0.0, min(1.0, float(session_neighbor_decay)))
+        self.excerpt_max_chars = max(0, int(excerpt_max_chars))
         if calibration_path:
             from hippocampai.retrieval.calibration import CalibrationArtifact, PreRerankCalibrator
 
@@ -1369,10 +1377,10 @@ class HybridRetriever:
             initial = cap if cap > 0 else 0
             return max(1, self.top_k_qdrant), initial, 0
         # balanced: bounded hybrid budget. Keep the configured candidate depth
-        # for recall safety and rerank the top 3*k (minimum 10) candidates in
-        # one confidence-gated pass.
+        # for recall safety and rerank the top 3*k (minimum 10, up to 50)
+        # candidates in one confidence-gated pass.
         candidate_limit = max(1, self.top_k_qdrant)
-        cap = min(configured_cap, 25) if configured_cap > 0 else 0
+        cap = min(configured_cap, 60) if configured_cap > 0 else 0
         initial = min(cap, max(10, k * 3)) if cap > 0 else 0
         return candidate_limit, initial, 0
 
@@ -1826,6 +1834,11 @@ class HybridRetriever:
             if payload is None:
                 continue
             exact_score = exact_identifier_score(identifiers, text) if identifiers else 0.0
+            is_reranked = doc_id in reranked_by_model
+            # Tail candidates preserved after a bounded rerank are backfill
+            # only: they must never receive a neutral rerank contribution that
+            # lets them outrank model-scored candidates.
+            reranking_this_candidate = rerank_applied and is_reranked
             (
                 final_score,
                 rerank_norm,
@@ -1836,7 +1849,7 @@ class HybridRetriever:
                 payload,
                 sim_score,
                 rerank_score,
-                rerank_applied,
+                reranking_this_candidate,
                 doc_id=doc_id,
                 graph_score=graph_scores.get(doc_id, 0.0),
                 effective_weights=effective_weights,
@@ -1846,9 +1859,16 @@ class HybridRetriever:
 
             mem_type = payload.get("type", "fact")
             created_at = parse_iso_datetime(payload["created_at"])
+            display_text = text
+            excerpted = False
+            if self.excerpt_max_chars > 0 and len(text) > self.excerpt_max_chars:
+                display_text = Reranker._truncate_for_query(
+                    query, text, self.excerpt_max_chars
+                )
+                excerpted = True
             memory = Memory(
                 id=doc_id,
-                text=text,
+                text=display_text,
                 user_id=payload["user_id"],
                 session_id=payload.get("session_id"),
                 type=mem_type,
@@ -1866,7 +1886,7 @@ class HybridRetriever:
             if enable_score_breakdown:
                 breakdown = {
                     "sim": sim_score,
-                    "rerank": rerank_norm if rerank_applied else 0.0,
+                    "rerank": rerank_norm if reranking_this_candidate else 0.0,
                     "recency": recency,
                     "importance": importance_norm,
                     "feedback": feedback_score,
@@ -1875,7 +1895,7 @@ class HybridRetriever:
                     "final": final_score,
                     "search_mode": search_mode.value,
                     "reranking_enabled": rerank_applied,
-                    "reranked": doc_id in reranked_by_model,
+                    "reranked": is_reranked,
                     "reranking_requested": requested_reranking or rerank_skipped != "disabled",
                     "rerank_skipped": rerank_skipped,
                     "rerank_calls": rerank_calls,
@@ -1886,6 +1906,9 @@ class HybridRetriever:
                     "intent_adjustments": intent_adjustments,
                     "profile": effective_profile,
                 }
+                if excerpted:
+                    breakdown["excerpted"] = True
+                    breakdown["original_text_chars"] = len(text)
                 if duplicate_ids_by_doc.get(doc_id):
                     breakdown["duplicate_ids"] = sorted(set(duplicate_ids_by_doc[doc_id]))
                     breakdown["duplicate_sources"] = duplicate_sources_by_doc.get(
@@ -1899,12 +1922,97 @@ class HybridRetriever:
 
         _observe_retrieval_stage("scoring", stage_start)
 
-        results.sort(key=lambda result: result.score, reverse=True)
+        if rerank_applied:
+            # Keep model-reranked candidates in their rerank order first and use
+            # the preserved fused tail only as backfill for requested top-k.
+            results.sort(
+                key=lambda result: (
+                    result.memory.id in reranked_by_model,
+                    result.score,
+                ),
+                reverse=True,
+            )
+        else:
+            results.sort(key=lambda result: result.score, reverse=True)
+
+        # Hierarchical session neighbourhood expansion: adjacent turns give
+        # question context around an answer turn (e.g. "after the charity
+        # race"). Propagate a bounded score bonus from top hits to their
+        # adjacent turns in the same session, while preserving rerank tiers.
+        explicit_caps = (
+            max_per_session is not None
+            or self.max_per_session > 0
+            or max_per_type is not None
+            or self.max_per_type > 0
+        )
+        if (
+            len(results) > 1
+            and self.session_neighbor_boost > 0
+            and self.session_neighbor_radius > 0
+            and not explicit_caps
+        ):
+            session_groups: dict[str, list[tuple[str, str]]] = {}
+            for candidate_id, payload in candidate_map.items():
+                sid = payload.get("session_id")
+                if not isinstance(sid, str) or not sid:
+                    continue
+                created = str(payload.get("created_at") or "")
+                session_groups.setdefault(sid, []).append((created, candidate_id))
+            neighbor_bonus: dict[str, float] = {}
+            top_sources = [r for r in results[:5]]
+            for parent_rank, parent in enumerate(top_sources):
+                sid = parent.memory.session_id
+                group = session_groups.get(sid) if sid else None
+                if not group or len(group) < 2:
+                    continue
+                ordered_ids = [
+                    doc_id for _created, doc_id in sorted(group, key=lambda item: (item[0], item[1]))
+                ]
+                try:
+                    pos = ordered_ids.index(parent.memory.id)
+                except ValueError:
+                    continue
+                weight = self.session_neighbor_boost if parent_rank < 3 else self.session_neighbor_boost * (2.0 / 3.0)
+                for distance in range(1, self.session_neighbor_radius + 1):
+                    decay = weight * (self.session_neighbor_decay ** (distance - 1))
+                    for neighbor_pos in (pos - distance, pos + distance):
+                        if neighbor_pos < 0 or neighbor_pos >= len(ordered_ids):
+                            continue
+                        neighbor_id = ordered_ids[neighbor_pos]
+                        if neighbor_id == parent.memory.id:
+                            continue
+                        bonus = parent.score * decay
+                        if bonus > neighbor_bonus.get(neighbor_id, 0.0):
+                            neighbor_bonus[neighbor_id] = bonus
+            if neighbor_bonus:
+                boosted: list[RetrievalResult] = []
+                for result in results:
+                    bonus = neighbor_bonus.get(result.memory.id)
+                    if bonus is not None:
+                        result.score = min(1.0, result.score + bonus)
+                        if enable_score_breakdown:
+                            result.breakdown["neighbor_boost"] = bonus
+                    boosted.append(result)
+                results = boosted
+                if rerank_applied:
+                    results.sort(
+                        key=lambda result: (
+                            result.memory.id in reranked_by_model,
+                            result.score,
+                        ),
+                        reverse=True,
+                    )
+                else:
+                    results.sort(key=lambda result: result.score, reverse=True)
         final_limit = k if self.top_k_final <= 0 else min(k, self.top_k_final)
         session_cap = self.max_per_session if max_per_session is None else int(max_per_session)
         distinct_sessions = {result.memory.session_id for result in results}
+        multi_session_query = self._is_multi_session_query(query)
         soft_diversify = (
-            max_per_session is None and self.max_per_session <= 0 and len(distinct_sessions) > 1
+            max_per_session is None
+            and self.max_per_session <= 0
+            and len(distinct_sessions) > 1
+            and multi_session_query
         )
         if soft_diversify:
             # Soft session diversification keeps one best chunk per session by
@@ -1912,10 +2020,7 @@ class HybridRetriever:
             # do not crowd out other evidence; overflow candidates backfill if
             # there are not enough distinct sessions to fill the result page.
             # Explicit max_per_session overrides (including 0) remain strict.
-            if self._is_multi_session_query(query):
-                session_cap = max(1, (k + 1) // 2)
-            elif k > 1:
-                session_cap = 1
+            session_cap = max(1, (k + 1) // 2)
         type_cap = self.max_per_type if max_per_type is None else int(max_per_type)
         if session_cap > 0 or type_cap > 0:
             diversified: list[RetrievalResult] = []
