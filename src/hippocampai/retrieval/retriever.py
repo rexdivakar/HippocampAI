@@ -119,7 +119,7 @@ class QueryIntentDetector:
         return adjustments
 
 
-RETRIEVAL_PROFILES = ("fast", "balanced", "deep")
+RETRIEVAL_PROFILES = ("fast", "balanced", "deep", "automatic")
 
 
 @dataclass
@@ -1327,6 +1327,8 @@ class HybridRetriever:
         bounded multihop/graph expansion. A cap of ``0`` means no cap.
         """
         selected = profile if profile in RETRIEVAL_PROFILES else self.profile
+        if selected == "automatic":
+            selected = "balanced"
         configured_cap = self.rerank_max_candidates
         if selected == "fast":
             candidate_limit = min(self.top_k_qdrant, max(10, k * 4))
@@ -1342,6 +1344,35 @@ class HybridRetriever:
         cap = min(configured_cap, 25) if configured_cap > 0 else 0
         initial = min(cap, max(10, k * 3)) if cap > 0 else 0
         return candidate_limit, initial, 0
+
+    def _resolve_profile(self, query: str, profile: Optional[str] = None) -> str:
+        """Resolve requested profile; ``automatic`` selects per-query adaptively.
+
+        Automatic sends multi-session and temporal/knowledge-update queries to
+        balanced's confidence-gated deep path; exact identifier lookups go to the
+        fast dense/identifier path; everything else uses balanced adaptive hybrid.
+        """
+        selected = profile if profile in RETRIEVAL_PROFILES else self.profile
+        if selected != "automatic":
+            return selected
+        text = (query or "").casefold()
+        if self._is_multi_session_query(query) or any(
+            cue in text
+            for cue in (
+                "when did",
+                "how long",
+                "how many days",
+                "changed from",
+                "updated to",
+                "latest value",
+                "previously",
+                "before and after",
+            )
+        ):
+            return "deep"
+        if extract_identifiers(query):
+            return "fast"
+        return "balanced"
 
     @staticmethod
     def _is_multi_session_query(query: str) -> bool:
@@ -1424,7 +1455,7 @@ class HybridRetriever:
         """Hybrid retrieval with adaptive profiles, bounded rerank and replenishment."""
         if k <= 0:
             return []
-        effective_profile = profile if profile in RETRIEVAL_PROFILES else self.profile
+        effective_profile = self._resolve_profile(query, profile)
         rerank_was_requested = enable_reranking
         primary_collections = self._route_to_collections(query)
         fallback_collections = self._unsearched_collections(query, primary_collections)
@@ -1463,7 +1494,7 @@ class HybridRetriever:
         else:
             effective_weights = base_weights
 
-        candidate_limit, initial_rerank, escalation_cap = self._profile_budget(k, profile)
+        candidate_limit, initial_rerank, escalation_cap = self._profile_budget(k, effective_profile)
         identifiers = extract_identifiers(query)
 
         query_vector = None
