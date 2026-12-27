@@ -93,6 +93,8 @@ class _PostgresPoolMixin:
 class PostgresMutationStore(_PostgresPoolMixin, MutationStore):
     """Same outbox/tombstone/version/lease contract as MutationStore, backed by PostgreSQL."""
 
+    batch_mutations_supported = False
+
     def __init__(self, config: Any) -> None:
         self.config = config
         self.db_path = f"postgresql://{getattr(config, 'postgres_host', 'localhost')}:{getattr(config, 'postgres_port', 5432)}/{getattr(config, 'postgres_db', 'hippocampai')}"

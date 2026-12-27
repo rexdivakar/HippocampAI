@@ -287,6 +287,8 @@ class EntityVersion:
 class MutationStore:
     """SQLite-backed durable mutation log, tombstone registry and versions."""
 
+    batch_mutations_supported = True
+
     def __init__(self, db_path: str = "data/hippocampai_auth.db") -> None:
         self.db_path = os.path.expanduser(str(db_path))
         if self.db_path == ":memory:":
@@ -553,6 +555,453 @@ class MutationStore:
             ).fetchone()
             conn.commit()
             return self._row_to_operation(row), True
+
+    def begin_create_operations_batch(
+        self, requests: list[dict[str, Any]]
+    ) -> list[MutationRecord]:
+        """Reserve many create operations in one bounded SQLite transaction.
+
+        Each request mirrors ``begin_operation`` for create-only batch writes
+        (no idempotency key): user_id, memory_id, payload, request_digest,
+        claim_owner, lease_seconds and optional batch_id. All rows commit
+        atomically or none do; callers fall back to per-item reservations when
+        batch preconditions fail.
+        """
+        if not requests:
+            return []
+        now = _utcnow()
+        now_iso = _iso(now)
+        records: list[MutationRecord] = []
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for request in requests:
+                user_id = str(request["user_id"])
+                memory_id = str(request["memory_id"])
+                payload = request["payload"]
+                digest = str(request.get("request_digest") or request_hash(payload))
+                claim_owner = request.get("claim_owner")
+                lease_seconds = max(0.001, float(request.get("lease_seconds", 60.0)))
+                lease_expires = (
+                    _iso(now + timedelta(seconds=lease_seconds)) if claim_owner else None
+                )
+                pending_rows = conn.execute(
+                    "SELECT operation_id, reserved_version, lease_owner, lease_expires_at "
+                    "FROM memory_mutations WHERE memory_id = ? AND status = 'pending'",
+                    (memory_id,),
+                ).fetchall()
+                for pending in pending_rows:
+                    lease_exp = _parse_dt(pending["lease_expires_at"])
+                    leased = bool(
+                        pending["lease_owner"]
+                        and lease_exp is not None
+                        and lease_exp.astimezone(timezone.utc) > now
+                    )
+                    if leased:
+                        raise VersionConflictError(
+                            memory_id,
+                            0,
+                            int(pending["reserved_version"] or 1),
+                        )
+                    conn.execute(
+                        "UPDATE memory_mutations SET status = 'stale', last_error = ?, "
+                        "updated_at = ?, completed_at = ?, lease_owner = NULL, "
+                        "lease_expires_at = NULL WHERE operation_id = ? AND status = 'pending'",
+                        (
+                            "superseded_by_newer_reservation",
+                            now_iso,
+                            now_iso,
+                            pending["operation_id"],
+                        ),
+                    )
+                version_row = conn.execute(
+                    "SELECT version FROM memory_entity_versions WHERE memory_id = ?",
+                    (memory_id,),
+                ).fetchone()
+                current_version = int(version_row["version"]) if version_row else 0
+                reserved_version = current_version + 1
+                op_id = str(uuid.uuid4())
+                fencing_token = 1 if claim_owner else 0
+                payload_json = json.dumps(payload, default=str)
+                conn.execute(
+                    """
+                    INSERT INTO memory_mutations (
+                        operation_id, idempotency_key, user_id, memory_id, operation,
+                        request_hash, status, payload, created_at, updated_at,
+                        expected_version, reserved_version, lease_owner,
+                        lease_expires_at, fencing_token, batch_id
+                    ) VALUES (?, NULL, ?, ?, 'create', ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        op_id,
+                        user_id,
+                        memory_id,
+                        digest,
+                        payload_json,
+                        now_iso,
+                        now_iso,
+                        current_version,
+                        reserved_version,
+                        claim_owner,
+                        lease_expires,
+                        fencing_token,
+                        request.get("batch_id"),
+                    ),
+                )
+                records.append(
+                    MutationRecord(
+                        operation_id=op_id,
+                        memory_id=memory_id,
+                        user_id=user_id,
+                        operation="create",
+                        status="pending",
+                        request_hash=digest,
+                        payload=payload,
+                        created_at=now,
+                        updated_at=now,
+                        expected_version=current_version,
+                        reserved_version=reserved_version,
+                        lease_owner=claim_owner,
+                        lease_expires_at=(
+                            now + timedelta(seconds=lease_seconds) if claim_owner else None
+                        ),
+                        fencing_token=fencing_token,
+                        batch_id=request.get("batch_id"),
+                    )
+                )
+            conn.commit()
+        return records
+
+    def _complete_create_operations_batch_fast(
+        self,
+        completions: list[dict[str, Any]],
+        *,
+        now: datetime,
+        now_iso: str,
+    ) -> Optional[list[MutationRecord]]:
+        """Fast path for fresh create completions (reserved version 1, no prior row).
+
+        Returns None to fall back to the generic per-item validator when any
+        precondition does not hold (existing version, non-create operation,
+        stale lease/token), preserving exact error semantics.
+        """
+        if not completions:
+            return []
+        operation_ids = [str(c["operation_id"]) for c in completions]
+        memory_ids = [str(c["mark_version"]["memory_id"]) for c in completions]
+        if len(set(operation_ids)) != len(operation_ids):
+            return None
+        now_dt = now
+        result_jsons = [
+            json.dumps(c.get("result"), default=str) if c.get("result") is not None else None
+            for c in completions
+        ]
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows: dict[str, MutationRecord] = {}
+            for start in range(0, len(operation_ids), 400):
+                chunk = operation_ids[start : start + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in conn.execute(
+                    f"SELECT * FROM memory_mutations WHERE operation_id IN ({placeholders})",
+                    tuple(chunk),
+                ).fetchall():
+                    rows[str(row["operation_id"])] = self._row_to_operation(row)
+            if len(rows) != len(operation_ids):
+                conn.rollback()
+                return None
+            for completion in completions:
+                record = rows[str(completion["operation_id"])]
+                if (
+                    record.operation != "create"
+                    or record.status != "pending"
+                    or record.reserved_version != 1
+                ):
+                    conn.rollback()
+                    return None
+                fencing_token = completion.get("fencing_token")
+                owner = completion.get("owner")
+                if fencing_token is not None and record.fencing_token != int(fencing_token):
+                    conn.rollback()
+                    return None
+                if (
+                    owner is not None
+                    and record.lease_owner is not None
+                    and record.lease_owner != owner
+                ):
+                    conn.rollback()
+                    return None
+                if (
+                    record.lease_expires_at is not None
+                    and record.lease_expires_at.astimezone(timezone.utc) <= now_dt
+                ):
+                    conn.rollback()
+                    return None
+                mark = completion["mark_version"]
+                if str(mark.get("memory_id")) != record.memory_id or str(
+                    mark.get("user_id", record.user_id)
+                ) != record.user_id:
+                    conn.rollback()
+                    return None
+            # No prior entity version may exist for fresh create fast path.
+            existing_versions: set[str] = set()
+            for start in range(0, len(memory_ids), 400):
+                chunk = memory_ids[start : start + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in conn.execute(
+                    f"SELECT memory_id FROM memory_entity_versions WHERE memory_id IN ({placeholders})",
+                    tuple(chunk),
+                ).fetchall():
+                    existing_versions.add(str(row["memory_id"]))
+            if existing_versions:
+                conn.rollback()
+                return None
+            conn.executemany(
+                """
+                INSERT INTO memory_entity_versions
+                    (memory_id, user_id, version, deleted, updated_at, committed_result)
+                VALUES (?, ?, 1, 0, ?, ?)
+                """,
+                [
+                    (
+                        str(c["mark_version"]["memory_id"]),
+                        str(c["mark_version"].get("user_id", rows[str(c["operation_id"])].user_id)),
+                        now_iso,
+                        result_json,
+                    )
+                    for c, result_json in zip(completions, result_jsons, strict=True)
+                ],
+            )
+            # Group contiguous tenant change events with one version bump per tenant.
+            user_versions: dict[str, int] = {}
+            event_rows: list[tuple[Any, ...]] = []
+            event_meta: list[tuple[int, int]] = []
+            for completion, result_json in zip(completions, result_jsons, strict=True):
+                record = rows[str(completion["operation_id"])]
+                mark = completion["mark_version"]
+                user_id = str(mark.get("user_id", record.user_id))
+                if user_id not in user_versions:
+                    version_row = conn.execute(
+                        "SELECT version FROM memory_tenant_versions WHERE user_id = ?",
+                        (user_id,),
+                    ).fetchone()
+                    user_versions[user_id] = int(version_row["version"]) if version_row else 0
+                user_versions[user_id] += 1
+                tenant_version = user_versions[user_id]
+                event_rows.append(
+                    (
+                        user_id,
+                        str(mark.get("memory_id", record.memory_id)),
+                        mark.get("collection"),
+                        str(record.operation),
+                        0,
+                        tenant_version,
+                        now_iso,
+                    )
+                )
+                event_meta.append((tenant_version, 0))
+            sequence_base = int(
+                (conn.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM memory_change_log").fetchone())[
+                    "m"
+                ]
+                or 0
+            )
+            conn.executemany(
+                """
+                INSERT INTO memory_change_log
+                    (user_id, memory_id, collection, operation, deleted, version, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                event_rows,
+            )
+            conn.executemany(
+                """
+                UPDATE memory_mutations
+                SET status = 'completed', result = ?, last_error = NULL,
+                    completed_at = ?, updated_at = ?,
+                    lease_owner = NULL, lease_expires_at = NULL
+                WHERE operation_id = ? AND status = 'pending'
+                """,
+                [
+                    (
+                        result_json,
+                        now_iso,
+                        now_iso,
+                        str(completion["operation_id"]),
+                    )
+                    for completion, result_json in zip(completions, result_jsons, strict=True)
+                ],
+            )
+            conn.executemany(
+                """
+                INSERT INTO memory_tenant_versions (user_id, version, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    version = excluded.version,
+                    updated_at = excluded.updated_at
+                """,
+                [(user_id, version, now_iso) for user_id, version in user_versions.items()],
+            )
+            conn.commit()
+        completed: list[MutationRecord] = []
+        event_index = 0
+        for completion, result_json in zip(completions, result_jsons, strict=True):
+            record = rows[str(completion["operation_id"])]
+            if record.status == "completed":
+                completed.append(record)
+                event_index += 1
+                continue
+            record.status = "completed"
+            record.result = json.loads(result_json) if result_json else None
+            record.completed_at = now_dt
+            record.updated_at = now_dt
+            record.tenant_version = event_meta[event_index][0]
+            event_index += 1
+            record.change_seq = sequence_base + event_index
+            record.lease_owner = None
+            record.lease_expires_at = None
+            completed.append(record)
+        return completed
+
+    def complete_operations_batch(
+        self, completions: list[dict[str, Any]]
+    ) -> list[MutationRecord]:
+        """Complete many leased create/update operations in one transaction.
+
+        Validation runs first for every completion (pending status, lease owner,
+        fencing token, unexpired lease and reserved version); any mismatch rolls
+        the entire batch back and raises so callers can replay per-item error
+        semantics. Successful items commit entity versions and contiguous tenant
+        change events atomically in one commit.
+        """
+        if not completions:
+            return []
+        now = _utcnow()
+        now_iso = _iso(now)
+        fast_create = all(
+            isinstance(completion.get("mark_version"), dict)
+            and bool(completion["mark_version"].get("create"))
+            and not bool(completion["mark_version"].get("deleted"))
+            for completion in completions
+        )
+        if fast_create:
+            fast_result = self._complete_create_operations_batch_fast(
+                completions, now=now, now_iso=now_iso
+            )
+            if fast_result is not None:
+                return fast_result
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            validated: list[tuple[dict[str, Any], MutationRecord, str]] = []
+            for completion in completions:
+                operation_id = str(completion["operation_id"])
+                result = completion.get("result")
+                result_json = json.dumps(result, default=str) if result is not None else None
+                mark_version = completion.get("mark_version")
+                fencing_token = completion.get("fencing_token")
+                owner = completion.get("owner")
+                row = conn.execute(
+                    "SELECT * FROM memory_mutations WHERE operation_id = ?", (operation_id,)
+                ).fetchone()
+                if row is None:
+                    raise StaleOperationError(operation_id, "operation_not_found")
+                record = self._row_to_operation(row)
+                if record.status != "pending":
+                    raise StaleOperationError(operation_id, f"operation_status_{record.status}")
+                if fencing_token is not None and record.fencing_token != int(fencing_token):
+                    raise StaleOperationError(operation_id, "fencing_token_mismatch")
+                if (
+                    record.lease_expires_at is not None
+                    and record.lease_expires_at.astimezone(timezone.utc) <= now
+                ):
+                    raise StaleOperationError(operation_id, "lease_expired")
+                if (
+                    owner is not None
+                    and record.lease_owner is not None
+                    and record.lease_owner != owner
+                ):
+                    raise OperationLeaseError(operation_id, record.lease_owner)
+                if mark_version is not None and record.reserved_version is not None:
+                    version_row = conn.execute(
+                        "SELECT version FROM memory_entity_versions WHERE memory_id = ?",
+                        (record.memory_id,),
+                    ).fetchone()
+                    current_version = int(version_row["version"]) if version_row else 0
+                    if current_version >= int(record.reserved_version):
+                        raise StaleOperationError(operation_id, "newer_version_committed")
+                    if current_version != int(record.reserved_version) - 1:
+                        raise StaleOperationError(operation_id, "reserved_version_gap")
+                validated.append((completion, record, result_json or ""))
+            for completion, record, result_json in validated:
+                mark_version = completion.get("mark_version")
+                result_value = json.loads(result_json) if result_json else None
+                if mark_version is not None:
+                    if record.reserved_version is not None:
+                        self._set_version_unlocked(
+                            conn,
+                            now_iso=now_iso,
+                            memory_id=record.memory_id,
+                            user_id=str(mark_version.get("user_id", record.user_id)),
+                            version=int(record.reserved_version),
+                            deleted=bool(mark_version.get("deleted", False)),
+                            committed_result=result_json or None,
+                        )
+                    else:
+                        self._apply_version_unlocked(
+                            conn,
+                            now_iso=now_iso,
+                            memory_id=str(mark_version.get("memory_id", record.memory_id)),
+                            user_id=str(mark_version.get("user_id", record.user_id)),
+                            deleted=bool(mark_version.get("deleted", False)),
+                            create=bool(mark_version.get("create", False)),
+                            committed_result=result_json or None,
+                        )
+                    user_for_event = str(mark_version.get("user_id", record.user_id))
+                    tenant_version, change_seq = self._record_tenant_change_unlocked(
+                        conn,
+                        now_iso=now_iso,
+                        user_id=user_for_event,
+                        memory_id=str(mark_version.get("memory_id", record.memory_id)),
+                        collection=mark_version.get("collection"),
+                        operation=str(record.operation),
+                        deleted=bool(mark_version.get("deleted", False)),
+                    )
+                    cursor = conn.execute(
+                        """
+                        UPDATE memory_mutations
+                        SET status = 'completed', result = ?, last_error = NULL,
+                            completed_at = ?, updated_at = ?,
+                            lease_owner = NULL, lease_expires_at = NULL
+                        WHERE operation_id = ? AND status = 'pending'
+                        """,
+                        (result_json or None, now_iso, now_iso, record.operation_id),
+                    )
+                    if cursor.rowcount != 1:
+                        raise StaleOperationError(record.operation_id, "concurrent_completion")
+                    record.status = "completed"
+                    record.result = result_value
+                    record.completed_at = now
+                    record.updated_at = now
+                    record.tenant_version = tenant_version
+                    record.change_seq = change_seq
+                else:
+                    cursor = conn.execute(
+                        """
+                        UPDATE memory_mutations
+                        SET status = 'completed', result = ?, last_error = NULL,
+                            completed_at = ?, updated_at = ?,
+                            lease_owner = NULL, lease_expires_at = NULL
+                        WHERE operation_id = ? AND status = 'pending'
+                        """,
+                        (result_json or None, now_iso, now_iso, record.operation_id),
+                    )
+                    if cursor.rowcount != 1:
+                        raise StaleOperationError(record.operation_id, "concurrent_completion")
+                    record.status = "completed"
+                    record.result = result_value
+                    record.completed_at = now
+                    record.updated_at = now
+            conn.commit()
+        return [record for _completion, record, _json in validated]
 
     def claim_operation(
         self,

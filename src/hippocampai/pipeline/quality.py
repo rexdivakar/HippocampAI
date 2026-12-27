@@ -87,9 +87,37 @@ def _tokens(text: str) -> set[str]:
 
 def detect_prompt_injection(text: str) -> list[str]:
     """Return matched injection indicator names for *text* (empty when clean)."""
+    raw = text or ""
+    if not raw:
+        return []
+    # Every conservative pattern requires at least one literal trigger token.
+    # A casefolded substring prefilter avoids running five regex scans (including
+    # backtracking patterns) over multi-KB conversation documents that contain
+    # none of the indicator vocabulary.
+    lowered = raw.casefold()
+    if not any(
+        token in lowered
+        for token in (
+            "ignore",
+            "reveal",
+            "print",
+            "show",
+            "leak",
+            "must",
+            "system",
+            "developer",
+            "jailbreak",
+            "do anything now",
+            "act as",
+            "exfiltrate",
+            "send",
+            "upload",
+        )
+    ):
+        return []
     matches: list[str] = []
     for name, pattern in _INJECTION_PATTERNS:
-        if pattern.search(text or ""):
+        if pattern.search(raw):
             matches.append(name)
     return matches
 

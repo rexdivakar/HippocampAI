@@ -82,6 +82,52 @@ class MemoryMutationCoordinator:
             batch_id=batch_id,
         )
 
+    def begin_create_many(
+        self, requests: list[dict[str, Any]]
+    ) -> list[MutationRecord]:
+        """Reserve create operations in one batch when the store supports it."""
+        batch_fn = getattr(self.store, "begin_create_operations_batch", None)
+        if (
+            getattr(self.store, "batch_mutations_supported", False)
+            and callable(batch_fn)
+        ):
+            return list(batch_fn(requests))
+        records: list[MutationRecord] = []
+        for request in requests:
+            record, _created = self.begin(
+                user_id=str(request["user_id"]),
+                memory_id=str(request["memory_id"]),
+                operation="create",
+                payload=request["payload"],
+                request_digest=request.get("request_digest"),
+                claim_owner=request.get("claim_owner"),
+                lease_seconds=request.get("lease_seconds"),
+                batch_id=request.get("batch_id"),
+            )
+            records.append(record)
+        return records
+
+    def complete_many(
+        self, completions: list[dict[str, Any]]
+    ) -> list[Optional[MutationRecord]]:
+        """Complete many leased operations in one batch when supported."""
+        batch_fn = getattr(self.store, "complete_operations_batch", None)
+        if (
+            getattr(self.store, "batch_mutations_supported", False)
+            and callable(batch_fn)
+        ):
+            return list(batch_fn(completions))
+        return [
+            self.complete(
+                str(completion["operation_id"]),
+                result=completion.get("result"),
+                mark_version=completion.get("mark_version"),
+                fencing_token=completion.get("fencing_token"),
+                owner=completion.get("owner"),
+            )
+            for completion in completions
+        ]
+
     def claim(
         self,
         operation_id: str,
