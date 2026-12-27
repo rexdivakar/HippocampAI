@@ -499,3 +499,34 @@ def test_automatic_profile_selects_fast_balanced_deep_by_query_shape():
     # Budget resolution treats direct automatic fallback as balanced.
     assert retriever._profile_budget(5, "automatic") == retriever._profile_budget(5, "balanced")
 
+def test_balanced_profile_searches_both_collections_for_auto_categorized_evidence():
+    qdrant = _FakeQdrant(
+        points=[
+            {
+                "id": "f1",
+                "payload": _payload("f1", "alice", "Alice works in Raleigh."),
+                "collection": "facts",
+            },
+            {
+                "id": "p1",
+                "payload": _payload("p1", "alice", "Alice set a charity 5K personal best."),
+                "collection": "prefs",
+            },
+        ]
+    )
+    retriever = HybridRetriever(
+        qdrant_store=qdrant,
+        embedder=_StubEmbedder(),
+        reranker=_RecordingReranker(),
+        calibration_path="/nonexistent.json",
+        profile="balanced",
+    )
+    results = retriever.retrieve("Where does Alice work?", "alice", k=5)
+    assert qdrant.search_calls == ["facts", "prefs"]
+    assert {result.memory.id for result in results} == {"f1", "p1"}
+
+    qdrant.search_calls.clear()
+    fast = retriever.retrieve("Where does Alice work?", "alice", k=5, profile="fast")
+    assert qdrant.search_calls == ["facts"]
+    assert {result.memory.id for result in fast} == {"f1"}
+

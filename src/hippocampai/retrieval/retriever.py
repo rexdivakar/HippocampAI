@@ -1457,8 +1457,20 @@ class HybridRetriever:
             return []
         effective_profile = self._resolve_profile(query, profile)
         rerank_was_requested = enable_reranking
-        primary_collections = self._route_to_collections(query)
-        fallback_collections = self._unsearched_collections(query, primary_collections)
+        routed_collections = self._route_to_collections(query)
+        if effective_profile == "fast":
+            # Fast path stays on the routed collection for minimum latency.
+            primary_collections = routed_collections
+            fallback_collections = self._unsearched_collections(query, primary_collections)
+        else:
+            # Balanced/deep search both typed collections up front: automatic
+            # categorization may store factual content in prefs (or preference
+            # content in facts), so primary-only routing can systematically miss
+            # evidence when the routed collection is non-empty but wrong.
+            primary_collections = routed_collections + self._unsearched_collections(
+                query, routed_collections
+            )
+            fallback_collections = []
         empty_check = getattr(self.qdrant, "is_collection_empty", None)
         if callable(empty_check) and (primary_collections or fallback_collections):
             # TTL-cached emptiness check prevents per-query fanout into empty
