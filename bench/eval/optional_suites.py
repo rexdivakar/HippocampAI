@@ -28,9 +28,10 @@ from typing import Any, Optional
 
 from bench.eval.provenance import collect_provenance, hardware_info
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_SCRIPTS = {
-    "k6": Path("bench/loadtest/k6_retrieval.js"),
-    "locust": Path("bench/loadtest/locustfile.py"),
+    "k6": _REPO_ROOT / "bench/loadtest/k6_retrieval.js",
+    "locust": _REPO_ROOT / "bench/loadtest/locustfile.py",
 }
 
 SUITES: dict[str, dict[str, Any]] = {

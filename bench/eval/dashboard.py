@@ -24,10 +24,20 @@ TARGETS: dict[str, tuple[str, float, str]] = {
         0.90,
         "LongMemEval complete multi-session coverage@5 >= 90%",
     ),
+    "longmemeval_complete_session_at_20": (
+        "complete_session_coverage_at_20",
+        0.90,
+        "LongMemEval complete multi-session coverage@20 >= 90%",
+    ),
     "longmemeval_complete_evidence_at_5": (
         "complete_evidence_coverage_at_5",
         0.90,
         "LongMemEval complete evidence coverage@5 >= 90%",
+    ),
+    "longmemeval_complete_evidence_at_20": (
+        "complete_evidence_coverage_at_20",
+        0.90,
+        "LongMemEval complete evidence coverage@20 >= 90%",
     ),
 }
 

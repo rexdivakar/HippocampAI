@@ -1,8 +1,6 @@
-name: Memory framework comparison
+name: Memory framework comparison (internal smoke; not published)
 
 on:
-  schedule:
-    - cron: '30 6 * * 0'
   pull_request:
     paths:
       - '.github/workflows/memory-comparison.yml'
@@ -33,7 +31,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PROFILE: ${{ github.event_name == 'schedule' && 'research' || inputs.profile || 'smoke' }}
+  PROFILE: ${{ inputs.profile || 'smoke' }}
   MEM0_TELEMETRY: 'false'
   TOKENIZERS_PARALLELISM: 'false'
   OMP_NUM_THREADS: '2'
@@ -332,60 +330,3 @@ jobs:
           path: ${{ runner.temp }}/comparison-public/
           if-no-files-found: error
           retention-days: 90
-
-  publish:
-    name: Publish successful research results
-    needs: report
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.profile == 'research')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        with:
-          name: comparison-report
-          path: ${{ runner.temp }}/comparison-public
-      - name: Update comparison-results branch
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh auth setup-git
-          # A slow old research run must not replace newer main measurements.
-          current_main=$(git ls-remote origin refs/heads/main | cut -f1)
-          if [ "$current_main" != "$GITHUB_SHA" ]; then
-            echo "Main advanced; retain the current published report." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git ls-remote --exit-code --heads origin refs/heads/comparison-results; then
-            git fetch --no-tags origin refs/heads/comparison-results
-            git show FETCH_HEAD:README.md | grep -F '<!-- HIPPOCAMPAI_COMPARISON_PUBLISHER -->' >/dev/null
-            git switch -c comparison-results FETCH_HEAD
-          else
-            status=$?
-            if [ "$status" -ne 2 ]; then exit "$status"; fi
-            git switch --orphan comparison-results
-          fi
-          cp "$RUNNER_TEMP/comparison-public/README.md" README.md
-          cp "$RUNNER_TEMP/comparison-public/comparison.svg" comparison.svg
-          cp "$RUNNER_TEMP/comparison-public/comparison.json" comparison.json
-          cp "$RUNNER_TEMP/comparison-public/comparison-quality.svg" comparison-quality.svg
-          cp "$RUNNER_TEMP/comparison-public/comparison-quality.json" comparison-quality.json
-          git add README.md comparison.svg comparison.json comparison-quality.svg comparison-quality.json
-          if git diff --cached --quiet; then
-            echo "No report changes."
-            exit 0
-          fi
-          git commit -m "Update measured memory comparison"
-          current_main=$(git ls-remote origin refs/heads/main | cut -f1)
-          if [ "$current_main" != "$GITHUB_SHA" ]; then
-            echo "Main advanced before publish; report remains in artifacts." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          git push origin HEAD:refs/heads/comparison-results
