@@ -143,7 +143,7 @@ class Config(BaseSettings):
         default=64 * 1024 * 1024, ge=1024, validation_alias="BM25_MAX_BYTES"
     )
     bm25_max_documents: int = Field(default=200000, ge=1, validation_alias="BM25_MAX_DOCUMENTS")
-    retrieval_profile: Literal["fast", "balanced", "deep"] = Field(
+    retrieval_profile: Literal["fast", "balanced", "deep", "automatic"] = Field(
         default="balanced", validation_alias="RETRIEVAL_PROFILE"
     )
     enable_reranking: bool = Field(default=True, validation_alias="ENABLE_RERANKING")

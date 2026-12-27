@@ -1,76 +1,0 @@
-Loading weights:   0%|          | 0/105 [00:00<?, ?it/s]Loading weights: 100%|██████████| 105/105 [00:00<00:00, 14855.36it/s]
-Loading weights:   0%|          | 0/105 [00:00<?, ?it/s]Loading weights: 100%|██████████| 105/105 [00:00<00:00, 15121.10it/s]
-WARNING:hippocampai.retrieval.rerank:Reranker INT8 quantization unavailable (NotImplementedError); using full precision
-WARNING:hippocampai.utils.model_loading:Local-only load failed for /Users/rexdivakar/.cache/huggingface/hub/models--cross-encoder--ms-marco-MiniLM-L-6-v2/snapshots/233902d25c440f23af6f7d6e94d2946bac0bee0a (ImportError); retrying normal model load
-WARNING:hippocampai.retrieval.rerank:Reranker backend onnx unavailable (ImportError); falling back to torch
-Loading weights:   0%|          | 0/105 [00:00<?, ?it/s]Loading weights: 100%|██████████| 105/105 [00:00<00:00, 21875.72it/s]
-WARNING:hippocampai.utils.model_loading:Local-only load failed for /Users/rexdivakar/.cache/huggingface/hub/models--cross-encoder--ms-marco-MiniLM-L-6-v2/snapshots/233902d25c440f23af6f7d6e94d2946bac0bee0a (Exception); retrying normal model load
-WARNING:hippocampai.retrieval.rerank:Reranker backend openvino unavailable (Exception); falling back to torch
-Loading weights:   0%|          | 0/105 [00:00<?, ?it/s]Loading weights: 100%|██████████| 105/105 [00:00<00:00, 14970.49it/s]
-{
-  "attempts": [
-    {
-      "effective_backend": "torch",
-      "effective_int8": false,
-      "elapsed_ms": 387.1,
-      "label": "torch_fp32",
-      "requested": {
-        "backend": "torch",
-        "model_name": "/Users/rexdivakar/.cache/huggingface/hub/models--cross-encoder--ms-marco-MiniLM-L-6-v2/snapshots/233902d25c440f23af6f7d6e94d2946bac0bee0a"
-      },
-      "scores": [
-        1.3761,
-        -11.3923
-      ],
-      "status": "ok"
-    },
-    {
-      "effective_backend": "torch",
-      "effective_int8": false,
-      "elapsed_ms": 140.8,
-      "label": "ptq_int8",
-      "requested": {
-        "backend": "torch",
-        "int8": true,
-        "model_name": "/Users/rexdivakar/.cache/huggingface/hub/models--cross-encoder--ms-marco-MiniLM-L-6-v2/snapshots/233902d25c440f23af6f7d6e94d2946bac0bee0a"
-      },
-      "scores": [
-        1.3761,
-        -11.3923
-      ],
-      "status": "ok"
-    },
-    {
-      "effective_backend": "torch",
-      "effective_int8": false,
-      "elapsed_ms": 221.9,
-      "label": "onnx",
-      "requested": {
-        "backend": "onnx",
-        "model_name": "/Users/rexdivakar/.cache/huggingface/hub/models--cross-encoder--ms-marco-MiniLM-L-6-v2/snapshots/233902d25c440f23af6f7d6e94d2946bac0bee0a"
-      },
-      "scores": [
-        1.3761,
-        -11.3923
-      ],
-      "status": "ok"
-    },
-    {
-      "effective_backend": "torch",
-      "effective_int8": false,
-      "elapsed_ms": 107.8,
-      "label": "openvino",
-      "requested": {
-        "backend": "openvino",
-        "model_name": "/Users/rexdivakar/.cache/huggingface/hub/models--cross-encoder--ms-marco-MiniLM-L-6-v2/snapshots/233902d25c440f23af6f7d6e94d2946bac0bee0a"
-      },
-      "scores": [
-        1.3761,
-        -11.3923
-      ],
-      "status": "ok"
-    }
-  ],
-  "model": "/Users/rexdivakar/.cache/huggingface/hub/models--cross-encoder--ms-marco-MiniLM-L-6-v2/snapshots/233902d25c440f23af6f7d6e94d2946bac0bee0a",
-  "note": "Attempts record effective runtime after Reranker's built-in fallback; torch fallback is not an ONNX/OpenVINO/INT8 speedup."
-}

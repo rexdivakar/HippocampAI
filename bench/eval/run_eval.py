@@ -20,6 +20,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import sys
 from pathlib import Path
@@ -40,8 +41,6 @@ def _build_client() -> Any:
 
 
 def _build_engine(name: str) -> Any:
-    if name == "hippocampai":
-        return _build_client()
     from bench.eval.engines import build_engine
 
     return build_engine(name)
@@ -60,12 +59,86 @@ def _build_judge() -> Optional[Any]:
     return build_default_judge(llm)
 
 
+def _parse_cutoffs(value: str) -> tuple[int, ...]:
+    try:
+        cutoffs = tuple(int(part.strip()) for part in value.split(",") if part.strip())
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("cutoffs must be comma-separated integers") from exc
+    if not cutoffs or any(cut <= 0 for cut in cutoffs):
+        raise argparse.ArgumentTypeError("cutoffs must be positive integers")
+    return tuple(sorted(set(cutoffs)))
+
+
+def _write_csvs(report: Any, prefix: Path) -> None:
+    result_fields = [
+        "question_id",
+        "category",
+        "recall_at_k",
+        "precision_at_k",
+        "mrr",
+        "ndcg_at_k",
+        "has_evidence",
+        "complete_evidence_coverage_at_k",
+        "session_recall_at_k",
+        "complete_session_coverage_at_k",
+        "qa_correct",
+        "qa_score",
+        "predicted",
+        "context_tokens",
+        "latency_ms",
+        "abstention",
+        "retrieval_failed",
+        "error",
+    ]
+    with prefix.with_suffix(".csv").open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=result_fields, extrasaction="ignore")
+        writer.writeheader()
+        for result in report.results:
+            writer.writerow(result.__dict__)
+
+    summary_fields = ["scope", "category", "metric", "value", "ci_low", "ci_high", "n"]
+    with prefix.with_name(prefix.name + ".summary.csv").open(
+        "w", newline="", encoding="utf-8"
+    ) as fh:
+        writer = csv.DictWriter(fh, fieldnames=summary_fields)
+        writer.writeheader()
+        overall_ci = report.confidence_intervals.get("overall", {})
+        for metric, value in report.overall.items():
+            ci = overall_ci.get(metric, {})
+            writer.writerow(
+                {
+                    "scope": "overall",
+                    "category": "",
+                    "metric": metric,
+                    "value": value,
+                    "ci_low": ci.get("low"),
+                    "ci_high": ci.get("high"),
+                    "n": ci.get("n"),
+                }
+            )
+        category_ci = report.confidence_intervals.get("by_category", {})
+        for category, metrics in sorted(report.by_category.items()):
+            for metric, value in metrics.items():
+                ci = category_ci.get(category, {}).get(metric, {})
+                writer.writerow(
+                    {
+                        "scope": "category",
+                        "category": category,
+                        "metric": metric,
+                        "value": value,
+                        "ci_low": ci.get("low"),
+                        "ci_high": ci.get("high"),
+                        "n": ci.get("n"),
+                    }
+                )
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="HippocampAI retrieval-quality evaluation")
     parser.add_argument(
         "--dataset",
         default="synthetic",
-        choices=["synthetic", "locomo", "longmemeval", "memoryagentbench"],
+        choices=["synthetic", "locomo", "longmemeval", "memoryagentbench", "ruler"],
     )
     parser.add_argument(
         "--engine",
@@ -99,7 +172,51 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Skip LLM-as-judge QA accuracy; compute retrieval metrics only",
     )
     parser.add_argument(
-        "--output", default=None, help="Write JSON + Markdown report to this path prefix"
+        "--output", default=None, help="Write JSON + Markdown + CSV reports to this path prefix"
+    )
+    parser.add_argument(
+        "--cutoffs",
+        type=_parse_cutoffs,
+        default=(1, 5, 10, 20),
+        help="Comma-separated retrieval cutoffs (default: 1,5,10,20)",
+    )
+    parser.add_argument(
+        "--stats-samples",
+        type=int,
+        default=1000,
+        help="Bootstrap resamples for confidence intervals (default: 1000)",
+    )
+    parser.add_argument("--confidence", type=float, default=0.95)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--ingest-mode",
+        choices=["turn", "session"],
+        default="turn",
+        help="One memory record per turn (default) or per session (maps all turns in a session)",
+    )
+    parser.add_argument(
+        "--ingest-batch-size",
+        type=int,
+        default=1,
+        help="Records per batch via MemoryClient.add_memories when supported (default: 1)",
+    )
+    parser.add_argument(
+        "--query-timeout",
+        type=float,
+        default=None,
+        help="Optional per-query retrieval timeout in seconds (recorded as failure)",
+    )
+    parser.add_argument(
+        "--result-label",
+        default=None,
+        choices=["official", "adapted", "synthetic", "preliminary", "unspecified"],
+        help="Honesty label for this result (default: synthetic for bundled fixture, else preliminary)",
+    )
+    parser.add_argument(
+        "--fairness-track",
+        default="unspecified",
+        help="Fairness track: A_controlled_retrieval | B_native_memory_engine | "
+        "C_end_to_end_agent_qa | unspecified",
     )
     args = parser.parse_args(argv)
 
@@ -107,6 +224,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         parser.error("--k must be positive")
     if args.chunk_chars <= 0:
         parser.error("--chunk-chars must be positive")
+    if args.stats_samples <= 0:
+        parser.error("--stats-samples must be positive")
+    if not (0.0 < args.confidence < 1.0):
+        parser.error("--confidence must be between 0 and 1")
+    if args.query_timeout is not None and args.query_timeout <= 0:
+        parser.error("--query-timeout must be positive")
+    if args.ingest_batch_size <= 0:
+        parser.error("--ingest-batch-size must be positive")
     dataset = load_dataset(
         args.dataset,
         args.path,
@@ -121,15 +246,33 @@ def main(argv: Optional[list[str]] = None) -> int:
             file=sys.stderr,
         )
 
+    result_label = args.result_label
+    if result_label is None:
+        if args.dataset == "synthetic":
+            result_label = "synthetic"
+        elif args.max_samples is not None or args.max_questions_per_sample is not None:
+            result_label = "preliminary"
+        else:
+            result_label = "adapted"
+
     config = EvalConfig(
         k=args.k,
         do_qa=not args.no_qa and judge is not None,
         max_samples=args.max_samples,
         max_questions_per_sample=args.max_questions_per_sample,
         ingest_type=args.ingest_type,
+        cutoffs=args.cutoffs,
+        stats_samples=args.stats_samples,
+        confidence=args.confidence,
+        seed=args.seed,
+        query_timeout_sec=args.query_timeout,
+        result_label=result_label,
+        fairness_track=args.fairness_track,
+        ingest_batch_size=args.ingest_batch_size,
+        ingest_mode=args.ingest_mode,
     )
 
-    harness = EvalHarness(client, judge=judge)
+    harness = EvalHarness(client, judge=judge, engine_name=args.engine)
     report = harness.run(dataset, config)
 
     print(report.to_markdown())
@@ -141,7 +284,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             json.dumps(report.to_dict(), indent=2, allow_nan=False), encoding="utf-8"
         )
         prefix.with_suffix(".md").write_text(report.to_markdown(), encoding="utf-8")
-        print(f"\nWrote report to {prefix.with_suffix('.json')} and {prefix.with_suffix('.md')}")
+        _write_csvs(report, prefix)
+        print(
+            f"\nWrote report to {prefix.with_suffix('.json')}, "
+            f"{prefix.with_suffix('.md')}, {prefix.with_suffix('.csv')} and summary CSV"
+        )
 
     return 0
 

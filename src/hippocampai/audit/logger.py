@@ -144,7 +144,9 @@ class AuditLogger:
         # Store event
         await self._store_event(event)
 
-        # Log to standard logger as well
+        # Standard logger: keep free-form audit descriptions out of plain logs.
+        # Callers can include request payloads or credentials that heuristic
+        # redaction cannot guarantee, so log only identifiers/action metadata.
         log_level = {
             AuditSeverity.DEBUG: logging.DEBUG,
             AuditSeverity.INFO: logging.INFO,
@@ -155,8 +157,12 @@ class AuditLogger:
 
         logger.log(
             log_level,
-            f"AUDIT: {action.value} - {safe_description} "
-            f"[user={user_id}, resource={resource_type}:{resource_id}]",
+            "AUDIT: %s [event=%s, user=%s, resource=%s:%s]",
+            action.value,
+            event.id,
+            user_id,
+            resource_type,
+            resource_id,
         )
 
         return event

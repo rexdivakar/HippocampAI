@@ -61,3 +61,50 @@ def ndcg_at_k(retrieved: Sequence[str], relevant: Iterable[str], k: int) -> floa
 def aggregate(values: list[float]) -> float:
     """Mean of a list, 0.0 when empty."""
     return mean(values) if values else 0.0
+
+def hit_at_k(retrieved: Sequence[str], relevant: Iterable[str], k: int) -> float:
+    """1.0 if any relevant id appears in the top-k retrieved, else 0.0."""
+    rel = set(relevant)
+    if not rel or k <= 0:
+        return 0.0
+    return 1.0 if rel.intersection(retrieved[:k]) else 0.0
+
+
+def average_precision_at_k(retrieved: Sequence[str], relevant: Iterable[str], k: int) -> float:
+    """Average precision at k with duplicate retrieved ids counted once."""
+    rel = set(relevant)
+    if not rel or k <= 0:
+        return 0.0
+    hits = 0
+    seen: set[str] = set()
+    precision_sum = 0.0
+    for idx, item in enumerate(retrieved[:k], start=1):
+        if item in rel and item not in seen:
+            seen.add(item)
+            hits += 1
+            precision_sum += hits / idx
+    return precision_sum / len(rel)
+
+
+def mean_average_precision_at_k(
+    rankings: Sequence[Sequence[str]],
+    relevant_sets: Sequence[Iterable[str]],
+    k: int,
+) -> float:
+    """MAP@k across a list of query rankings."""
+    if not rankings:
+        return 0.0
+    values = [
+        average_precision_at_k(ranking, relevant, k)
+        for ranking, relevant in zip(rankings, relevant_sets)
+    ]
+    return mean(values) if values else 0.0
+
+
+def complete_evidence_coverage(retrieved: Sequence[str], relevant: Iterable[str], k: int) -> float:
+    """1.0 when every annotated relevant id is retrieved within top-k."""
+    rel = set(relevant)
+    if not rel:
+        return 0.0
+    return 1.0 if rel.issubset(set(retrieved[:k])) else 0.0
+

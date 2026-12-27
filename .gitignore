@@ -130,12 +130,12 @@ dmypy.json
 
 # Data files
 *.csv
+!docs/benchmarks/phase26-certification/**/*.csv
 *.json
 !examples/traces/*.json
 !docs/benchmarks/*.json
-!docs/benchmarks/phaseF-after-model-backends/result.json
-!docs/benchmarks/phaseF-artifacts/**/*.json
-!docs/benchmarks/phaseF-after-model-backends/eval.log
+!docs/benchmarks/phase26-certification/**/*.json
+!bench/eval/quality_gates.json
 !src/hippocampai/retrieval/calibration.json
 !bench/calibration/pre_rerank_calibration.json
 *.jsonl

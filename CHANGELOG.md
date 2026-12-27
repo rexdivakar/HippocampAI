@@ -2,6 +2,54 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-27 — Phase 26 industry benchmark certification, retrieval fixes and audit logging
+
+### Added
+- Actual-dataset benchmark certification framework in `bench/eval/`:
+  provenance (dataset SHA-256/license/source, commit/branch/dirty, hardware,
+  models/config/env, failure/raw measurements, bootstrap CIs), Recall@1/5/10/20,
+  Hit/MRR/nDCG/MAP, complete evidence coverage, session recall/complete
+  multi-session coverage, top-k context tokens and latency; explicit failure
+  accounting; common context budget separate from cutoff candidates.
+- Official LongMemEval task-aware judge/abstention prompts, LoCoMo deterministic
+  category F1 scoring (`1=multi_hop, 2=temporal, 3=open_domain, 4=single_hop,
+  5=adversarial`), BEIR SciFact runner, RULER loader, MemoryAgentBench metadata
+  fixes; Track A controlled baselines (`bm25_sparse`, `dense_qdrant`,
+  `dense_sparse_hybrid`, `raw_history`, `no_memory`), engine availability/version
+  metadata, automatic adaptive retrieval profile, dashboard JSON/CSV/Markdown
+  and gate CLI; k6/Locust scripts and optional suite status wrappers.
+- `.github/workflows/benchmark-gates.yml` now runs the actual pinned BEIR
+  SciFact controlled BM25 benchmark + quality gate (no synthetic published
+  benchmark); synthetic/fixed-subset public publication jobs (`benchmark-results`
+  and `comparison-results` publishers) retired.
+- Committed actual-dataset evidence under
+  `docs/benchmarks/phase26-certification/`: LongMemEval-S full 500 (engine +
+  BM25 controlled session/turn), LoCoMo full 1,986 QA (engine + BM25), BEIR
+  SciFact (BM25/dense/hybrid/native), MemoryAgentBench integration smoke,
+  optional-suite BLOCKED statuses, dashboard files and narrative report.
+
+### Fixed
+- Balanced/deep retrieval now searches both typed collections when automatic
+  categorization can store evidence in either collection; fast profile keeps
+  single-collection routing. Full LongMemEval adapted retrieval improved to
+  Recall@5 0.9273, Recall@20 0.9908, complete session coverage 0.8681@5 /
+  0.9766@20.
+- Recall@20 now retrieves up to the maximum cutoff (was capped at configured k);
+  QA/context token budgeting stays at configured top-k.
+- CodeQL alert #13: audit logger no longer writes free-form descriptions to
+  standard logs; regression test asserts secrets cannot leak via logger output.
+- Documentation rewritten to publish actual benchmark datasets only; synthetic
+  fixtures and historical Phase A–F profiling are clearly marked internal and
+  no longer linked as published benchmark claims from README/docs.
+
+### Known unmet criteria / blockers
+- Complete multi-session/evidence coverage at cutoff 5 misses 90% (passes at
+  cutoff 20); strict cold-per-user LongMemEval/BEIR balanced P95 exceeds 100 ms
+  (LoCoMo P95 70.9 ms passes); official end-to-end QA/abstention, MTEB,
+  VectorDBBench, ANN-Benchmarks, SWE-bench Verified, RULER, k6/Locust,
+  competitor native engines, 100K+ scale and token/cross-encoder/DB-call
+  reduction targets remain not measured/externally blocked.
+
 ## 2026-12-26 — Phase 24 evaluation, portability rollback, observability and script hygiene
 
 ### Added

@@ -476,3 +476,57 @@ class _NoCache:
 
     def set(self, key, value):
         return None
+
+def test_automatic_profile_selects_fast_balanced_deep_by_query_shape():
+    retriever = HybridRetriever(
+        qdrant_store=_FakeQdrant(),
+        embedder=_StubEmbedder(),
+        reranker=_RecordingReranker(),
+        profile="automatic",
+        calibration_path="/nonexistent.json",
+    )
+    assert retriever._resolve_profile("Where does Alice work?") == "balanced"
+    assert (
+        retriever._resolve_profile("Compare both sessions timeline for Alice")
+        == "deep"
+    )
+    assert retriever._resolve_profile("When did Alice update her address?") == "deep"
+    assert retriever._resolve_profile("Find order number 12345") == "fast"
+    assert retriever._resolve_profile("What is alice@example.com?") == "fast"
+    # Explicit profile overrides automatic selection.
+    assert retriever._resolve_profile("Where does Alice work?", profile="fast") == "fast"
+    assert retriever._resolve_profile("Where does Alice work?", profile="deep") == "deep"
+    # Budget resolution treats direct automatic fallback as balanced.
+    assert retriever._profile_budget(5, "automatic") == retriever._profile_budget(5, "balanced")
+
+def test_balanced_profile_searches_both_collections_for_auto_categorized_evidence():
+    qdrant = _FakeQdrant(
+        points=[
+            {
+                "id": "f1",
+                "payload": _payload("f1", "alice", "Alice works in Raleigh."),
+                "collection": "facts",
+            },
+            {
+                "id": "p1",
+                "payload": _payload("p1", "alice", "Alice set a charity 5K personal best."),
+                "collection": "prefs",
+            },
+        ]
+    )
+    retriever = HybridRetriever(
+        qdrant_store=qdrant,
+        embedder=_StubEmbedder(),
+        reranker=_RecordingReranker(),
+        calibration_path="/nonexistent.json",
+        profile="balanced",
+    )
+    results = retriever.retrieve("Where does Alice work?", "alice", k=5)
+    assert qdrant.search_calls == ["facts", "prefs"]
+    assert {result.memory.id for result in results} == {"f1", "p1"}
+
+    qdrant.search_calls.clear()
+    fast = retriever.retrieve("Where does Alice work?", "alice", k=5, profile="fast")
+    assert qdrant.search_calls == ["facts"]
+    assert {result.memory.id for result in fast} == {"f1"}
+

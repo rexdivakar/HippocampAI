@@ -5,6 +5,11 @@ message under a fresh synthetic user, tracking the memory id returned for each
 source message. Each question is then answered by retrieving the top-k memories
 and scoring both retrieval quality (against gold evidence) and, optionally, QA
 accuracy via :class:`~bench.eval.judge.LLMJudge`.
+
+The report separates retrieval-only metrics from end-to-end QA, keeps raw
+per-question measurements, failure counts, bootstrap confidence intervals and
+reproducibility provenance, and never silently converts missing evidence or
+provider failures into zero scores.
 """
 
 from __future__ import annotations
@@ -12,18 +17,22 @@ from __future__ import annotations
 import time
 import uuid
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import asdict, dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional, Sequence
 
-from bench.eval.datasets import EvalDataset, EvalSample
+from bench.eval.datasets import EvalDataset, EvalQuestion, EvalSample
 from bench.eval.judge import LLMJudge
 from bench.eval.metrics import (
     aggregate,
+    average_precision_at_k,
     ndcg_at_k,
     precision_at_k,
-    recall_at_k,
     reciprocal_rank,
 )
+from bench.eval.provenance import collect_provenance
+from bench.eval.stats import bootstrap_ci, latency_summary, percentile
 
 
 @dataclass
@@ -35,19 +44,41 @@ class EvalConfig:
     max_samples: Optional[int] = None
     max_questions_per_sample: Optional[int] = None
     ingest_type: str = "fact"
+    cutoffs: tuple[int, ...] = (1, 5, 10, 20)
+    stats_samples: int = 1000
+    confidence: float = 0.95
+    seed: int = 0
+    query_timeout_sec: Optional[float] = None
+    result_label: str = "unspecified"
+    fairness_track: str = "unspecified"
+    ingest_batch_size: int = 1
+    ingest_mode: str = "turn"
 
 
 @dataclass
 class QuestionResult:
     question_id: str
     category: str
-    recall_at_k: float
-    precision_at_k: float
-    mrr: float
-    ndcg_at_k: float
+    recall_at_k: float | None
+    precision_at_k: float | None
+    mrr: float | None
+    ndcg_at_k: float | None
     has_evidence: bool
     qa_correct: Optional[bool] = None
     predicted: Optional[str] = None
+    cutoff_metrics: dict[str, dict[str, float | None]] = field(default_factory=dict)
+    complete_evidence_coverage_at_k: Optional[bool] = None
+    session_recall_at_k: Optional[float] = None
+    complete_session_coverage_at_k: Optional[bool] = None
+    evidence_count: int = 0
+    evidence_session_count: int = 0
+    retrieved_ids: Optional[list[str]] = None
+    context_tokens: int = 0
+    latency_ms: Optional[float] = None
+    abstention: bool = False
+    retrieval_failed: bool = False
+    error: Optional[str] = None
+    qa_score: Optional[float] = None
 
 
 @dataclass
@@ -56,127 +87,605 @@ class EvalReport:
     k: int
     num_samples: int
     num_questions: int
-    overall: dict[str, float | None]
-    by_category: dict[str, dict[str, float | None]]
+    overall: dict[str, Any]
+    by_category: dict[str, dict[str, Any]]
     qa_evaluated: int
     duration_sec: float
     results: list[QuestionResult] = field(default_factory=list)
+    provenance: dict[str, Any] = field(default_factory=dict)
+    confidence_intervals: dict[str, Any] = field(default_factory=dict)
+    failures: list[dict[str, Any]] = field(default_factory=list)
+    ingestion: dict[str, Any] = field(default_factory=dict)
+    cuts: list[int] = field(default_factory=list)
+    num_questions_planned: int = 0
 
     def to_dict(self) -> dict[str, Any]:
-        data = asdict(self)
-        return data
+        return asdict(self)
 
     def to_markdown(self) -> str:
+        config = self.provenance.get("config", {}) if isinstance(self.provenance, dict) else {}
+        git_info = self.provenance.get("git", {}) if isinstance(self.provenance, dict) else {}
+        dataset_meta = (
+            self.provenance.get("dataset", {}) if isinstance(self.provenance, dict) else {}
+        )
+        commit = (git_info.get("commit") or "unknown")[:12]
+        sha = (dataset_meta.get("sha256") or "-")[:16]
         lines = [
             f"# HippocampAI Quality Eval - {self.dataset}",
             "",
+            f"- **Result label:** {config.get('result_label', 'unspecified')}",
+            f"- **Fairness track:** {config.get('fairness_track', 'unspecified')}",
+            f"- **Commit:** {commit} (dirty={git_info.get('dirty')})",
+            f"- **Dataset SHA-256:** {sha}",
+            f"- **License:** {dataset_meta.get('license', 'unspecified')}",
             f"- **Samples:** {self.num_samples}",
-            f"- **Questions:** {self.num_questions}",
-            f"- **k:** {self.k}",
+            f"- **Questions:** {self.num_questions} (planned {self.num_questions_planned or self.num_questions})",
+            f"- **k / cutoffs:** {self.k} / {self.cuts or [self.k]}",
             f"- **QA-judged questions:** {self.qa_evaluated}",
+            f"- **Failed queries / samples:** {len([f for f in self.failures if f.get('stage') != 'ingest'])} / {int(self.overall.get('failed_samples') or 0)}",
             f"- **Duration:** {self.duration_sec:.1f}s",
             "",
+        ]
+        ingestion = self.ingestion or {}
+        if ingestion:
+            lines += [
+                f"- **Ingestion:** {ingestion.get('records_ingested', 0)} records in "
+                f"{ingestion.get('duration_sec', 0.0):.2f}s "
+                f"({ingestion.get('records_per_sec', 0.0):.1f} records/s)",
+                "",
+            ]
+
+        lines += [
             "## Overall",
             "",
-            "| Metric | Score |",
-            "| --- | --- |",
+            "| Metric | Estimate | 95% CI low | 95% CI high | n |",
+            "| --- | --- | --- | --- | --- |",
         ]
+        overall_ci = self.confidence_intervals.get("overall", {})
         for key, val in self.overall.items():
-            lines.append(f"| {key} | {_format_metric(val, 4)} |")
+            ci = overall_ci.get(key, {})
+            low = _format_metric(ci.get("low"), 4)
+            high = _format_metric(ci.get("high"), 4)
+            n = ci.get("n", "")
+            lines.append(f"| {key} | {_format_metric(val, 4)} | {low} | {high} | {n} |")
+
+        cuts = self.cuts or [self.k]
+        lines += [
+            "",
+            "## Retrieval by cutoff (evidence-turn coverage)",
+            "",
+            "| Cutoff | Recall | Hit | nDCG | MAP | Complete evidence | Session recall | Complete session |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for cut in cuts:
+            lines.append(
+                f"| {cut} | "
+                f"{_format_metric(self.overall.get(f'recall_at_{cut}'))} | "
+                f"{_format_metric(self.overall.get(f'hit_at_{cut}'))} | "
+                f"{_format_metric(self.overall.get(f'ndcg_at_{cut}'))} | "
+                f"{_format_metric(self.overall.get(f'map_at_{cut}'))} | "
+                f"{_format_metric(self.overall.get(f'complete_evidence_coverage_at_{cut}'))} | "
+                f"{_format_metric(self.overall.get(f'session_recall_at_{cut}'))} | "
+                f"{_format_metric(self.overall.get(f'complete_session_coverage_at_{cut}'))} |"
+            )
+
         lines += [
             "",
             "## By category",
             "",
-            "| Category | Recall@k | MRR | nDCG@k | QA acc | n |",
-            "| --- | --- | --- | --- | --- | --- |",
+            "| Category | Recall@1 | Recall@5 | Recall@10 | Recall@20 | MRR | nDCG@k | "
+            "Complete evidence@k | Complete session@k | QA acc | QA score | "
+            "Context tokens | P50/P95 ms | n |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
         for cat, vals in sorted(self.by_category.items()):
             lines.append(
-                f"| {cat} | {_format_metric(vals.get('recall_at_k'))} | "
-                f"{_format_metric(vals.get('mrr'))} | {_format_metric(vals.get('ndcg_at_k'))} | "
-                f"{_format_metric(vals.get('qa_accuracy'))} | {int(vals.get('count') or 0)} |"
+                f"| {cat} | "
+                f"{_format_metric(vals.get('recall_at_1'))} | "
+                f"{_format_metric(vals.get('recall_at_5'))} | "
+                f"{_format_metric(vals.get('recall_at_10'))} | "
+                f"{_format_metric(vals.get('recall_at_20'))} | "
+                f"{_format_metric(vals.get('mrr'))} | "
+                f"{_format_metric(vals.get('ndcg_at_k'))} | "
+                f"{_format_metric(vals.get('complete_evidence_coverage_at_k'))} | "
+                f"{_format_metric(vals.get('complete_session_coverage_at_k'))} | "
+                f"{_format_metric(vals.get('qa_accuracy'))} | "
+                f"{_format_metric(vals.get('qa_mean_score'))} | "
+                f"{_format_metric(vals.get('mean_context_tokens'), 1)} | "
+                f"{_format_metric(vals.get('latency_p50_ms'), 1)}/"
+                f"{_format_metric(vals.get('latency_p95_ms'), 1)} | "
+                f"{int(vals.get('count') or 0)} |"
             )
+
+        if self.failures:
+            lines += ["", "## Failures", "", "| Stage | Sample | Question | Error |", "| --- | --- | --- | --- |"]
+            for item in self.failures[:50]:
+                lines.append(
+                    f"| {item.get('stage', '-')} | {item.get('sample_id', '-')} | "
+                    f"{item.get('question_id', '-')} | {str(item.get('error', ''))[:160]} |"
+                )
+            if len(self.failures) > 50:
+                lines.append(f"\n_({len(self.failures) - 50} more failures in JSON output)_")
         return "\n".join(lines)
 
 
-def _format_metric(value: float | None, decimals: int = 3) -> str:
-    return "-" if value is None else f"{value:.{decimals}f}"
+def _format_metric(value: Any, decimals: int = 3) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return f"{value:.{decimals}f}"
+    return str(value)
 
 
 def _metric(values: list[float]) -> float | None:
     return aggregate(values) if values else None
 
 
-class EvalHarness:
-    """Runs a dataset through a HippocampAI client and scores the results."""
+def _mean_bool(values: list[bool]) -> float | None:
+    return aggregate([1.0 if v else 0.0 for v in values]) if values else None
 
-    def __init__(self, client: Any, judge: Optional[LLMJudge] = None) -> None:
+
+def _call_with_timeout(
+    fn: Callable[[], Any], timeout_sec: Optional[float]
+) -> tuple[Any, float, Optional[str]]:
+    """Run ``fn`` measuring wall time, optionally enforcing a per-query timeout.
+
+    Returns ``(result, elapsed_ms, error)``; provider/client failures are
+    returned as explicit errors so callers can account for them.
+    """
+    start = time.perf_counter()
+    if timeout_sec is None:
+        try:
+            result = fn()
+            return result, (time.perf_counter() - start) * 1000.0, None
+        except Exception as exc:  # noqa: BLE001 - reported as explicit failure
+            return None, (time.perf_counter() - start) * 1000.0, f"{type(exc).__name__}: {exc}"
+    executor = ThreadPoolExecutor(max_workers=1)
+    future = executor.submit(fn)
+    try:
+        result = future.result(timeout=timeout_sec)
+        return result, (time.perf_counter() - start) * 1000.0, None
+    except FutureTimeoutError:
+        future.cancel()
+        return None, (time.perf_counter() - start) * 1000.0, f"timeout after {timeout_sec}s"
+    except Exception as exc:  # noqa: BLE001 - reported as explicit failure
+        return None, (time.perf_counter() - start) * 1000.0, f"{type(exc).__name__}: {exc}"
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
+class EvalHarness:
+    """Runs a dataset through a memory engine and scores the results."""
+
+    def __init__(
+        self,
+        client: Any,
+        judge: Optional[LLMJudge] = None,
+        *,
+        engine_name: Optional[str] = None,
+    ) -> None:
         self.client = client
         self.judge = judge
+        self.engine_name = engine_name
 
-    def _ingest(self, sample: EvalSample, user_id: str, ingest_type: str) -> dict[str, str]:
-        """Ingest all messages; return a map of source msg_id -> memory id."""
-        msg_to_mem: dict[str, str] = {}
+    def _ingest(
+        self,
+        sample: EvalSample,
+        user_id: str,
+        ingest_type: str,
+        *,
+        batch_size: int = 1,
+        ingest_mode: str = "turn",
+    ) -> dict[str, str]:
+        """Ingest all messages; return a map of source msg_id -> memory id.
+
+        ``ingest_mode`` is ``"turn"`` (one record per conversation turn, default)
+        or ``"session"`` (one record per conversation session, mapping every turn
+        in that session to its returned memory id). When ``batch_size > 1`` and
+        the adapter exposes HippocampAI's public ``add_memories(memories,
+        user_id)`` batch API, records are ingested in deterministic chunks
+        through that path. Other adapters keep their single-record contract.
+        """
+        units: list[tuple[list[str], str, str]] = []
         for session in sample.sessions:
+            formatted: list[tuple[str, str]] = []
             for msg in session.messages:
                 text = f"{msg.speaker}: {msg.text}" if msg.speaker else msg.text
                 if msg.timestamp:
                     text = f"[{msg.timestamp}] {text}"
-                memory = self.client.remember(
-                    text=text,
-                    user_id=user_id,
-                    session_id=session.session_id,
-                    type=ingest_type,
+                formatted.append((msg.msg_id, text))
+            if ingest_mode == "turn":
+                for msg_id, text in formatted:
+                    units.append(([msg_id], session.session_id, text))
+            elif ingest_mode == "session":
+                if formatted:
+                    combined = "\n".join(text for _msg_id, text in formatted)
+                    units.append(
+                        ([msg_id for msg_id, _text in formatted], session.session_id, combined)
+                    )
+            else:
+                raise ValueError(
+                    f"Unknown ingest_mode '{ingest_mode}'. Choose: turn, session."
                 )
+
+        def assign(memories: list[Any], chunk: list[tuple[list[str], str, str]]) -> None:
+            for (msg_ids, _session_id, _text), memory in zip(chunk, memories, strict=True):
                 mem_id = getattr(memory, "id", None)
                 if mem_id is None:
                     raise RuntimeError("Evaluation ingestion did not return a memory ID")
-                msg_to_mem[msg.msg_id] = str(mem_id)
+                for msg_id in msg_ids:
+                    msg_to_mem[msg_id] = str(mem_id)
+
+        msg_to_mem: dict[str, str] = {}
+        batch_add = getattr(self.client, "add_memories", None)
+        if batch_size > 1 and callable(batch_add):
+            for start in range(0, len(units), batch_size):
+                chunk = units[start : start + batch_size]
+                payload = [
+                    {
+                        "text": text,
+                        "session_id": session_id,
+                        "type": ingest_type,
+                        "user_id": user_id,
+                    }
+                    for _msg_ids, session_id, text in chunk
+                ]
+                memories = batch_add(payload, user_id)
+                if not isinstance(memories, list) or len(memories) != len(chunk):
+                    raise RuntimeError(
+                        "Batch ingestion returned unexpected result count: "
+                        f"{len(memories) if isinstance(memories, list) else type(memories)}"
+                        f" != {len(chunk)}"
+                    )
+                assign(memories, chunk)
+            return msg_to_mem
+
+        for _msg_ids, session_id, text in units:
+            memory = self.client.remember(
+                text=text,
+                user_id=user_id,
+                session_id=session_id,
+                type=ingest_type,
+            )
+            assign([memory], [(_msg_ids, session_id, text)])
         return msg_to_mem
+
+    @staticmethod
+    def _score_retrieval(
+        *,
+        question: EvalQuestion,
+        retrieved_ids: list[str],
+        msg_to_mem: dict[str, str],
+        mem_to_msgs: dict[str, set[str]],
+        msg_to_session: dict[str, str],
+        sample_session_ids: set[str],
+        cutoffs: tuple[int, ...],
+        k: int,
+    ) -> QuestionResult:
+        expected_mem_ids = {
+            msg_to_mem[evidence_id]
+            for evidence_id in question.evidence
+            if evidence_id in msg_to_mem
+        }
+        has_evidence = bool(question.evidence) and all(
+            evidence_id in msg_to_mem for evidence_id in question.evidence
+        )
+        expected_sessions = set(question.evidence_sessions)
+        has_session_evidence = (
+            bool(expected_sessions)
+            and expected_sessions.issubset(sample_session_ids)
+            and all(evidence_id in msg_to_mem for evidence_id in question.evidence)
+        )
+
+        def covered_sources(top_ids: list[str]) -> set[str]:
+            sources: set[str] = set()
+            for memory_id in top_ids:
+                sources.update(mem_to_msgs.get(memory_id, set()))
+            return sources
+
+        cutoff_metrics: dict[str, dict[str, float | None]] = {}
+        if has_evidence:
+            gold_sources = set(question.evidence)
+            for cut in cutoffs:
+                top_ids = retrieved_ids[:cut]
+                top_sources = covered_sources(top_ids)
+                evidence_hits = len(top_sources & gold_sources)
+                recall = evidence_hits / len(gold_sources)
+                complete = 1.0 if gold_sources.issubset(top_sources) else 0.0
+                precision = precision_at_k(retrieved_ids, expected_mem_ids, cut)
+                hit = 1.0 if evidence_hits > 0 else 0.0
+                ndcg = ndcg_at_k(retrieved_ids, expected_mem_ids, cut)
+                ap = average_precision_at_k(retrieved_ids, expected_mem_ids, cut)
+                mrr = reciprocal_rank(top_ids, expected_mem_ids)
+                session_recall: Optional[float] = None
+                complete_session: Optional[float] = None
+                if has_session_evidence:
+                    retrieved_sessions = {
+                        msg_to_session[source_id]
+                        for memory_id in top_ids
+                        for source_id in mem_to_msgs.get(memory_id, set())
+                        if source_id in msg_to_session
+                    }
+                    session_hits = len(retrieved_sessions & expected_sessions)
+                    session_recall = session_hits / len(expected_sessions)
+                    complete_session = (
+                        1.0 if expected_sessions.issubset(retrieved_sessions) else 0.0
+                    )
+                cutoff_metrics[str(cut)] = {
+                    "recall": recall,
+                    "precision": precision,
+                    "hit": hit,
+                    "ndcg": ndcg,
+                    "map": ap,
+                    "mrr": mrr,
+                    "complete_evidence": complete,
+                    "session_recall": session_recall,
+                    "complete_session": complete_session,
+                }
+        else:
+            for cut in cutoffs:
+                cutoff_metrics[str(cut)] = {
+                    "recall": None,
+                    "precision": None,
+                    "hit": None,
+                    "ndcg": None,
+                    "map": None,
+                    "mrr": None,
+                    "complete_evidence": None,
+                    "session_recall": None,
+                    "complete_session": None,
+                }
+
+        at_k = cutoff_metrics.get(str(k), {})
+        values = [v for v in at_k.values() if v is not None]
+        return QuestionResult(
+            question_id=question.question_id,
+            category=question.category,
+            recall_at_k=at_k.get("recall"),
+            precision_at_k=at_k.get("precision"),
+            mrr=at_k.get("mrr") if values else None,
+            ndcg_at_k=at_k.get("ndcg"),
+            has_evidence=has_evidence,
+            cutoff_metrics=cutoff_metrics,
+            complete_evidence_coverage_at_k=(
+                bool(at_k.get("complete_evidence")) if at_k.get("complete_evidence") is not None else None
+            ),
+            session_recall_at_k=at_k.get("session_recall"),
+            complete_session_coverage_at_k=(
+                bool(at_k.get("complete_session")) if at_k.get("complete_session") is not None else None
+            ),
+            evidence_count=len(question.evidence),
+            evidence_session_count=len(question.evidence_sessions),
+            retrieved_ids=retrieved_ids,
+            abstention=question.abstention,
+        )
+
+    def _grade_question(
+        self,
+        dataset_name: str,
+        question: EvalQuestion,
+        context: str,
+    ) -> tuple[Optional[str], Optional[bool], Optional[float], Optional[str]]:
+        """Return predicted text, binary correctness, continuous score, error."""
+        if self.judge is None:
+            return None, None, None, None
+        try:
+            if dataset_name == "longmemeval" and hasattr(
+                self.judge, "answer_and_grade_longmemeval"
+            ):
+                predicted, correct = self.judge.answer_and_grade_longmemeval(
+                    question.category,
+                    question.question,
+                    question.answer,
+                    context,
+                    abstention=question.abstention,
+                    question_date=question.question_date,
+                )
+                score = (1.0 if correct else 0.0) if correct is not None else None
+                return str(predicted or ""), correct, score, None
+            if dataset_name == "locomo" and hasattr(self.judge, "answer_and_score_locomo"):
+                predicted, score = self.judge.answer_and_score_locomo(
+                    question.question,
+                    question.answer,
+                    context,
+                    category=question.category,
+                )
+                return str(predicted or ""), None, score, None
+            predicted, correct = self.judge.answer_and_grade(
+                question.question, question.answer, context
+            )
+            score = (1.0 if correct else 0.0) if correct is not None else None
+            return str(predicted or ""), correct, score, None
+        except Exception as exc:  # noqa: BLE001 - recorded as failure, not zero score
+            return None, None, None, f"{type(exc).__name__}: {exc}"
 
     def run(self, dataset: EvalDataset, config: EvalConfig) -> EvalReport:
         start = time.perf_counter()
         results: list[QuestionResult] = []
+        failures: list[dict[str, Any]] = []
         num_samples = 0
+        num_questions_planned = 0
+        ingest_duration = 0.0
+        records_ingested = 0
+        ingest_failures = 0
+        source_messages_total = 0
+        unique_memory_ids = 0
+        cuts = tuple(sorted(set(config.cutoffs) | {config.k}))
+        retrieval_k = max(cuts)
 
         for sample in dataset.load():
             if config.max_samples is not None and num_samples >= config.max_samples:
                 break
             num_samples += 1
-            user_id = f"eval_{dataset.name}_{uuid.uuid4().hex}"
-            msg_to_mem = self._ingest(sample, user_id, config.ingest_type)
-
-            questions = sample.questions
+            selected_questions = sample.questions
             if config.max_questions_per_sample is not None:
-                questions = questions[: config.max_questions_per_sample]
+                selected_questions = selected_questions[: config.max_questions_per_sample]
+            num_questions_planned += len(selected_questions)
 
-            for q in questions:
-                retrieved = self.client.recall(query=q.question, user_id=user_id, k=config.k)
-                retrieved_ids = [str(r.memory.id) for r in retrieved]
-                expected_ids = [msg_to_mem[e] for e in q.evidence if e in msg_to_mem]
-                # Do not silently score against a smaller gold set.
-                has_evidence = bool(expected_ids) and all(e in msg_to_mem for e in q.evidence)
-
-                qr = QuestionResult(
-                    question_id=q.question_id,
-                    category=q.category,
-                    recall_at_k=recall_at_k(retrieved_ids, expected_ids, config.k),
-                    precision_at_k=precision_at_k(retrieved_ids, expected_ids, config.k),
-                    mrr=reciprocal_rank(retrieved_ids, expected_ids),
-                    ndcg_at_k=ndcg_at_k(retrieved_ids, expected_ids, config.k),
-                    has_evidence=has_evidence,
+            user_id = f"eval_{dataset.name}_{uuid.uuid4().hex}"
+            ingest_start = time.perf_counter()
+            try:
+                msg_to_mem = self._ingest(
+                    sample,
+                    user_id,
+                    config.ingest_type,
+                    batch_size=max(1, int(getattr(config, "ingest_batch_size", 1))),
+                    ingest_mode=str(getattr(config, "ingest_mode", "turn")),
                 )
+            except Exception as exc:  # noqa: BLE001 - failure accounting
+                ingest_duration += time.perf_counter() - ingest_start
+                ingest_failures += 1
+                failures.append(
+                    {
+                        "stage": "ingest",
+                        "sample_id": sample.sample_id,
+                        "question_id": None,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+                continue
+            ingest_duration += time.perf_counter() - ingest_start
+            source_messages = sum(len(session.messages) for session in sample.sessions)
+            source_messages_total += source_messages
+            records_ingested += (
+                len(sample.sessions)
+                if str(getattr(config, "ingest_mode", "turn")) == "session"
+                else source_messages
+            )
+            unique_memory_ids += len(set(msg_to_mem.values()))
+
+            mem_to_msgs: dict[str, set[str]] = defaultdict(set)
+            for source_msg_id, memory_id in msg_to_mem.items():
+                mem_to_msgs[memory_id].add(source_msg_id)
+            msg_to_session = {
+                msg.msg_id: session.session_id
+                for session in sample.sessions
+                for msg in session.messages
+            }
+            session_ids = {session.session_id for session in sample.sessions}
+
+            for q in selected_questions:
+                def _retrieve(q: EvalQuestion = q) -> Any:
+                    return self.client.recall(
+                        query=q.question, user_id=user_id, k=retrieval_k
+                    )
+
+                retrieved, latency_ms, retrieval_error = _call_with_timeout(
+                    _retrieve,
+                    config.query_timeout_sec,
+                )
+                if retrieval_error is not None:
+                    failures.append(
+                        {
+                            "stage": "retrieve",
+                            "sample_id": sample.sample_id,
+                            "question_id": q.question_id,
+                            "error": retrieval_error,
+                        }
+                    )
+                    results.append(
+                        QuestionResult(
+                            question_id=q.question_id,
+                            category=q.category,
+                            recall_at_k=None,
+                            precision_at_k=None,
+                            mrr=None,
+                            ndcg_at_k=None,
+                            has_evidence=False,
+                            retrieval_failed=True,
+                            error=retrieval_error,
+                            abstention=q.abstention,
+                            latency_ms=latency_ms,
+                        )
+                    )
+                    continue
+
+                retrieved_ids = [str(r.memory.id) for r in retrieved]
+                retrieved_texts = [str(r.memory.text) for r in retrieved]
+                qr = self._score_retrieval(
+                    question=q,
+                    retrieved_ids=retrieved_ids,
+                    msg_to_mem=msg_to_mem,
+                    mem_to_msgs=mem_to_msgs,
+                    msg_to_session=msg_to_session,
+                    sample_session_ids=session_ids,
+                    cutoffs=cuts,
+                    k=config.k,
+                )
+                qr.latency_ms = latency_ms
+                # Answer context and token accounting use the configured top-k;
+                # larger cutoffs may retrieve extra candidates only for Recall@K
+                # scoring, not for answer/context budgeting.
+                context_texts = retrieved_texts[: config.k]
+                context = "\n".join(f"- {text}" for text in context_texts)
+                qr.context_tokens = len(context) // 4 if context else 0
 
                 if config.do_qa and self.judge is not None:
-                    context = "\n".join(f"- {r.memory.text}" for r in retrieved)
-                    predicted, correct = self.judge.answer_and_grade(q.question, q.answer, context)
+                    predicted, correct, score, error = self._grade_question(
+                        dataset.name, q, context
+                    )
                     qr.predicted = predicted
                     qr.qa_correct = correct
-
+                    qr.qa_score = score
+                    if error is not None:
+                        qr.error = error
+                        failures.append(
+                            {
+                                "stage": "qa",
+                                "sample_id": sample.sample_id,
+                                "question_id": q.question_id,
+                                "error": error,
+                            }
+                        )
                 results.append(qr)
 
         duration = time.perf_counter() - start
-        return self._build_report(dataset.name, config, num_samples, results, duration)
+        provenance = collect_provenance(
+            dataset=dataset,
+            config=config,
+            engine=self.client,
+            seed=config.seed,
+            timeout_policy=(
+                f"per-query timeout {config.query_timeout_sec}s"
+                if config.query_timeout_sec is not None
+                else "no per-query timeout configured; client defaults apply"
+            ),
+            engine_name=self.engine_name,
+            sample_size=num_samples,
+            failed_query_count=len([f for f in failures if f.get("stage") != "ingest"]),
+            failed_sample_count=ingest_failures,
+        )
+        batch_size = max(1, int(getattr(config, "ingest_batch_size", 1)))
+        uses_batch = batch_size > 1 and callable(getattr(self.client, "add_memories", None))
+        ingestion = {
+            "records_ingested": records_ingested,
+            "source_messages_processed": source_messages_total,
+            "unique_memory_ids": unique_memory_ids,
+            "duration_sec": ingest_duration,
+            "records_per_sec": (records_ingested / ingest_duration) if ingest_duration > 0 else 0.0,
+            "failed_samples": ingest_failures,
+            "mode": "batch_add_memories" if uses_batch else "single_remember",
+            "batch_size": batch_size if uses_batch else 1,
+            "ingest_mode": str(getattr(config, "ingest_mode", "turn")),
+            "searchable_records_per_sec": (records_ingested / ingest_duration)
+            if ingest_duration > 0
+            else 0.0,
+        }
+        return self._build_report(
+            dataset.name,
+            config,
+            num_samples,
+            results,
+            duration,
+            provenance=provenance,
+            failures=failures,
+            ingestion=ingestion,
+            num_questions_planned=num_questions_planned,
+        )
 
     @staticmethod
     def _build_report(
@@ -185,37 +694,279 @@ class EvalHarness:
         num_samples: int,
         results: list[QuestionResult],
         duration: float,
+        *,
+        provenance: Optional[dict[str, Any]] = None,
+        failures: Optional[list[dict[str, Any]]] = None,
+        ingestion: Optional[dict[str, Any]] = None,
+        num_questions_planned: Optional[int] = None,
     ) -> EvalReport:
-        with_ev = [r for r in results if r.has_evidence]
-        qa_results = [r for r in results if r.qa_correct is not None]
+        cuts = sorted(set(getattr(config, "cutoffs", (1, 5, 10, 20))) | {config.k})
+        qa_scored_items = [
+            r for r in results if r.qa_score is not None or r.qa_correct is not None
+        ]
 
-        overall: dict[str, float | None] = {
-            "recall_at_k": _metric([r.recall_at_k for r in with_ev]),
-            "precision_at_k": _metric([r.precision_at_k for r in with_ev]),
-            "mrr": _metric([r.mrr for r in with_ev]),
-            "ndcg_at_k": _metric([r.ndcg_at_k for r in with_ev]),
-            "qa_accuracy": _metric([1.0 if r.qa_correct else 0.0 for r in qa_results]),
-            "qa_unevaluated_questions": float(len(results) - len(qa_results)) if config.do_qa else 0.0,
-            "retrieval_scored_questions": float(len(with_ev)),
-        }
+        def cutoff_values(items: list[QuestionResult], cut: int, key: str) -> list[float]:
+            values: list[float] = []
+            for item in items:
+                entry = item.cutoff_metrics.get(str(cut)) if item.cutoff_metrics else None
+                raw = entry.get(key) if entry is not None else None
+                if raw is None:
+                    continue
+                values.append(float(raw))
+            return values
+
+        def cutoff_metric(items: list[QuestionResult], cut: int, key: str) -> float | None:
+            return _metric(cutoff_values(items, cut, key))
+
+        def group_overall(items: list[QuestionResult]) -> dict[str, Any]:
+            ev_items = [r for r in items if r.has_evidence and not r.retrieval_failed]
+            qa_items = [r for r in items if r.qa_correct is not None]
+            qa_abst = [r for r in qa_items if r.abstention]
+            qa_ans = [r for r in qa_items if not r.abstention]
+            scores = [float(r.qa_score) for r in items if r.qa_score is not None]
+            lat = [
+                float(r.latency_ms)
+                for r in items
+                if r.latency_ms is not None and not r.retrieval_failed
+            ]
+            latency_sum = latency_summary(lat)
+            session_scored = sum(
+                1
+                for r in ev_items
+                if r.cutoff_metrics
+                and r.cutoff_metrics.get(str(config.k), {}).get("session_recall") is not None
+            )
+            group: dict[str, Any] = {
+                "recall_at_k": _metric(
+                    [
+                        float(r.recall_at_k)
+                        for r in ev_items
+                        if r.recall_at_k is not None
+                    ]
+                ),
+                "precision_at_k": _metric(
+                    [
+                        float(r.precision_at_k)
+                        for r in ev_items
+                        if r.precision_at_k is not None
+                    ]
+                ),
+                "mrr": _metric(
+                    [
+                        float(r.mrr)
+                        for r in ev_items
+                        if r.mrr is not None
+                    ]
+                ),
+                "ndcg_at_k": _metric(
+                    [float(r.ndcg_at_k) for r in ev_items if r.ndcg_at_k is not None]
+                ),
+                "complete_evidence_coverage_at_k": _mean_bool(
+                    [
+                        r.complete_evidence_coverage_at_k
+                        for r in ev_items
+                        if r.complete_evidence_coverage_at_k is not None
+                    ]
+                ),
+                "session_recall_at_k": _metric(
+                    [
+                        float(r.session_recall_at_k)
+                        for r in ev_items
+                        if r.session_recall_at_k is not None
+                    ]
+                ),
+                "complete_session_coverage_at_k": _mean_bool(
+                    [
+                        r.complete_session_coverage_at_k
+                        for r in ev_items
+                        if r.complete_session_coverage_at_k is not None
+                    ]
+                ),
+                "qa_accuracy": _mean_bool([bool(r.qa_correct) for r in qa_items]),
+                "qa_answerable_accuracy": _mean_bool(
+                    [bool(r.qa_correct) for r in qa_ans]
+                ),
+                "qa_abstention_accuracy": _mean_bool(
+                    [bool(r.qa_correct) for r in qa_abst]
+                ),
+                "qa_mean_score": _metric(scores),
+                "qa_unevaluated_questions": float(len(items) - len(qa_scored_items))
+                if config.do_qa
+                else 0.0,
+                "retrieval_scored_questions": float(len(ev_items)),
+                "retrieval_failed_questions": float(
+                    sum(1 for r in items if r.retrieval_failed)
+                ),
+                "session_scored_questions": float(session_scored),
+                "total_questions": float(len(items)),
+                "mean_context_tokens": _metric(
+                    [float(r.context_tokens) for r in items if not r.retrieval_failed]
+                ),
+                "latency_p50_ms": latency_sum.get("p50"),
+                "latency_p95_ms": latency_sum.get("p95"),
+                "latency_mean_ms": latency_sum.get("mean"),
+                "latency_count": float(latency_sum.get("count") or 0),
+            }
+            for cut in cuts:
+                group[f"recall_at_{cut}"] = cutoff_metric(ev_items, cut, "recall")
+                group[f"hit_at_{cut}"] = cutoff_metric(ev_items, cut, "hit")
+                group[f"precision_at_{cut}"] = cutoff_metric(ev_items, cut, "precision")
+                group[f"ndcg_at_{cut}"] = cutoff_metric(ev_items, cut, "ndcg")
+                group[f"map_at_{cut}"] = cutoff_metric(ev_items, cut, "map")
+                group[f"complete_evidence_coverage_at_{cut}"] = cutoff_metric(
+                    ev_items, cut, "complete_evidence"
+                )
+                group[f"session_recall_at_{cut}"] = cutoff_metric(
+                    ev_items, cut, "session_recall"
+                )
+                group[f"complete_session_coverage_at_{cut}"] = cutoff_metric(
+                    ev_items, cut, "complete_session"
+                )
+            return group
+
+        overall = group_overall(results)
+        overall["qa_unevaluated_questions"] = (
+            float(len(results) - len(qa_scored_items)) if config.do_qa else 0.0
+        )
+        overall["metric_scored_questions"] = overall["retrieval_scored_questions"]
 
         buckets: dict[str, list[QuestionResult]] = defaultdict(list)
-        for r in results:
-            buckets[r.category].append(r)
+        for result in results:
+            buckets[result.category].append(result)
+        by_category: dict[str, dict[str, Any]] = {}
+        for category, items in buckets.items():
+            group = group_overall(items)
+            group["count"] = float(len(items))
+            group["qa_scored_questions"] = float(
+                sum(
+                    1
+                    for r in items
+                    if r.qa_score is not None or r.qa_correct is not None
+                )
+            )
+            by_category[category] = group
 
-        by_category: dict[str, dict[str, float | None]] = {}
-        for cat, items in buckets.items():
-            ev_items = [r for r in items if r.has_evidence]
-            qa_items = [r for r in items if r.qa_correct is not None]
-            by_category[cat] = {
-                "recall_at_k": _metric([r.recall_at_k for r in ev_items]),
-                "mrr": _metric([r.mrr for r in ev_items]),
-                "ndcg_at_k": _metric([r.ndcg_at_k for r in ev_items]),
-                "qa_accuracy": _metric([1.0 if r.qa_correct else 0.0 for r in qa_items]),
-                "retrieval_scored_questions": float(len(ev_items)),
-                "qa_scored_questions": float(len(qa_items)),
-                "count": float(len(items)),
-            }
+        category_accuracies = [
+            float(values["qa_accuracy"])
+            for values in by_category.values()
+            if values.get("qa_accuracy") is not None
+        ]
+        overall["qa_task_averaged_accuracy"] = (
+            aggregate(category_accuracies) if category_accuracies else None
+        )
+        category_scores = [
+            float(values["qa_mean_score"])
+            for values in by_category.values()
+            if values.get("qa_mean_score") is not None
+        ]
+        overall["qa_task_averaged_score"] = (
+            aggregate(category_scores) if category_scores else None
+        )
+        overall["failed_samples"] = float(
+            sum(1 for f in (failures or []) if f.get("stage") == "ingest")
+        )
+        overall["failed_queries"] = float(
+            sum(1 for f in (failures or []) if f.get("stage") != "ingest")
+        )
+
+        # Bootstrap intervals for the headline metrics (overall and per category).
+        ci_keys: list[str] = []
+        for cut in cuts:
+            ci_keys.extend(
+                [
+                    f"recall_at_{cut}",
+                    f"complete_evidence_coverage_at_{cut}",
+                    f"session_recall_at_{cut}",
+                    f"complete_session_coverage_at_{cut}",
+                ]
+            )
+        ci_keys.extend(["mrr", "ndcg_at_k", "qa_accuracy", "qa_abstention_accuracy", "qa_mean_score"])
+
+        def metric_series(items: list[QuestionResult], key: str) -> list[float]:
+            ev_items = [r for r in items if r.has_evidence and not r.retrieval_failed]
+            if key == "mrr":
+                return [
+                    float(r.mrr)
+                    for r in ev_items
+                    if r.mrr is not None
+                ]
+            if key == "qa_accuracy":
+                return [
+                    1.0 if r.qa_correct else 0.0
+                    for r in items
+                    if r.qa_correct is not None
+                ]
+            if key == "qa_abstention_accuracy":
+                return [
+                    1.0 if r.qa_correct else 0.0
+                    for r in items
+                    if r.qa_correct is not None and r.abstention
+                ]
+            if key == "qa_mean_score":
+                return [float(r.qa_score) for r in items if r.qa_score is not None]
+            if key.startswith("recall_at_"):
+                cut = int(key.rsplit("_", 1)[1])
+                return cutoff_values(ev_items, cut, "recall")
+            if key.startswith("complete_evidence_coverage_at_"):
+                cut = int(key.rsplit("_", 1)[1])
+                return cutoff_values(ev_items, cut, "complete_evidence")
+            if key.startswith("session_recall_at_"):
+                cut = int(key.rsplit("_", 1)[1])
+                return cutoff_values(ev_items, cut, "session_recall")
+            if key.startswith("complete_session_coverage_at_"):
+                cut = int(key.rsplit("_", 1)[1])
+                return cutoff_values(ev_items, cut, "complete_session")
+            if key == "ndcg_at_k":
+                return cutoff_values(ev_items, config.k, "ndcg")
+            return []
+
+        def compute_cis(items: list[QuestionResult], metric_values: dict[str, Any]) -> dict[str, Any]:
+            output: dict[str, Any] = {}
+            samples = max(1, int(getattr(config, "stats_samples", 1000)))
+            confidence = float(getattr(config, "confidence", 0.95))
+            seed = int(getattr(config, "seed", 0))
+            for key in ci_keys:
+                if metric_values.get(key) is None:
+                    continue
+                series = metric_series(items, key)
+                if not series:
+                    continue
+                ci = bootstrap_ci(
+                    series,
+                    samples=samples,
+                    confidence=confidence,
+                    seed=seed,
+                )
+                output[key] = {**ci, "n": len(series)}
+            latencies_all = [
+                float(r.latency_ms)
+                for r in items
+                if r.latency_ms is not None and not r.retrieval_failed
+            ]
+            if latencies_all:
+                for label, frac in (("latency_p50_ms", 0.50), ("latency_p95_ms", 0.95)):
+                    def _percentile_stat(values: Sequence[float], fraction: float = frac) -> float:
+                        return percentile(values, fraction)
+
+                    output[label] = {
+                        **bootstrap_ci(
+                            latencies_all,
+                            samples=samples,
+                            confidence=confidence,
+                            seed=seed,
+                            statistic=_percentile_stat,
+                        ),
+                        "n": len(latencies_all),
+                    }
+            return output
+
+        confidence_intervals = {
+            "overall": compute_cis(results, overall),
+            "by_category": {
+                category: compute_cis(items, by_category[category])
+                for category, items in buckets.items()
+            },
+        }
 
         return EvalReport(
             dataset=dataset_name,
@@ -224,7 +975,16 @@ class EvalHarness:
             num_questions=len(results),
             overall=overall,
             by_category=by_category,
-            qa_evaluated=len(qa_results),
+            qa_evaluated=len(qa_scored_items),
             duration_sec=duration,
             results=results,
+            provenance=provenance or {},
+            confidence_intervals=confidence_intervals,
+            failures=list(failures or []),
+            ingestion=ingestion or {},
+            cuts=cuts,
+            num_questions_planned=(
+                num_questions_planned if num_questions_planned is not None else len(results)
+            ),
         )
+

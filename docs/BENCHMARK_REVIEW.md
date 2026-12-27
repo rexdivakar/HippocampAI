@@ -14,3 +14,11 @@
 - The SDK contract test checks the exact positional calling convention and defaults
   for existing core methods. Intentional compatible additions require updating
   the contract test alongside documented API changes.
+
+## Phase 26 publication policy
+
+Only actual benchmark datasets with provenance are published. Synthetic
+fixtures/`benchmark-results` and fixed-subset/synthetic `comparison-results`
+publication jobs are retired from public publication. The CI gate runs the
+actual BEIR SciFact controlled baseline; see
+`docs/PHASE26_BENCHMARK_CERTIFICATION.md` and `docs/benchmarks/phase26-certification/`.

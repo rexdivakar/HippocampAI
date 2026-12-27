@@ -1,180 +1,216 @@
-# Quality Evaluation
+# Quality evaluation and benchmark certification
 
-HippocampAI includes a retrieval-**quality** evaluation harness in `bench/eval/`. It is
-separate from `bench/runner.py`, which measures only latency/throughput.
+HippocampAI's benchmark harness lives in `bench/eval/`. It evaluates retrieval
+quality and optional end-to-end QA on **actual benchmark datasets** and writes
+machine-readable evidence with provenance, failure accounting, confidence
+intervals and protocol labels. Synthetic fixtures exist only for unit tests and
+CI plumbing and are **not** published benchmark results.
 
-## Why this matters
+Latest measured industry-standard results and limitations:
+[`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](PHASE26_BENCHMARK_CERTIFICATION.md)
+and [`docs/benchmarks/phase26-certification/dashboard.md`](benchmarks/phase26-certification/dashboard.md).
 
-Speed numbers say nothing about whether the *right* memories come back. A memory engine
-that is fast but returns irrelevant context is worse than useless — it quietly poisons
-the agent's answers. The whole memory-engine market (Mem0, Zep, Letta, and others)
-competes on accuracy benchmarks, primarily **LOCOMO** and **LongMemEval**, reported as:
+## What is measured
 
-- **Retrieval metrics** — did the relevant evidence get retrieved? (recall@k, etc.)
-- **End-to-end QA accuracy** — given the retrieved context, is the final answer correct?
+### Retrieval-only metrics
 
-This harness provides retrieval and optional LLM-judged QA metrics. Compare results only when dataset revisions, models, prompts, scoring, and retrieval settings match. These are not independently verified leaderboard scores.
+These require annotated gold evidence and never claim answer correctness:
 
-## What it measures
+| Metric | Meaning |
+| --- | --- |
+| `recall_at_1/5/10/20`, `recall_at_k` | Fraction of annotated evidence messages (or turns) represented by retrieved memories at each cutoff. Deduplicated memories are mapped back to every source message they represent. |
+| `hit_at_k` | Whether any gold evidence was retrieved. |
+| `precision_at_k` | Relevant retrieved slots divided by `k`; missing slots count as misses. |
+| `mrr` | Reciprocal rank of first relevant memory at configured `k`. |
+| `ndcg_at_k`, `ndcg_at_<cutoff>` | Binary nDCG at each cutoff. |
+| `map_at_<cutoff>` | Mean average precision at cutoff. |
+| `complete_evidence_coverage_at_<cutoff>` | Fraction of questions for which **all** annotated evidence was retrieved. |
+| `session_recall_at_<cutoff>` | Fraction of gold answer sessions represented in retrieved memories (LongMemEval/LoCoMo). |
+| `complete_session_coverage_at_<cutoff>` | Fraction of questions with **all** gold sessions covered within the cutoff (multi-session evidence coverage). |
+| `mean_context_tokens` | Approximate tokens (`chars // 4`) in the answer context built from the configured top-`k` retrieved memories; larger cutoffs used for Recall@20 do not inflate this budget. |
+| `latency_p50_ms`, `latency_p95_ms` | Per-query retrieval latency, including first-query-per-synthetic-user overhead measured by the harness. |
 
-| Metric | Question it answers |
-|--------|---------------------|
-| **recall@k** | Of the memories that contain the answer, how many appear in the top-k? |
-| **precision@k** | Hits divided by k; empty slots count as misses. |
-| **MRR** | How high up is the first relevant memory? (1/rank) |
-| **nDCG@k** | Ranking quality, discounting relevant hits that appear lower down. |
-| **QA accuracy** | After answering from the retrieved context, is the answer correct (LLM-judged)? |
+`context_tokens`, raw per-question retrieved IDs, predictions, errors and
+latency are stored in the report JSON/CSV. Bootstrap confidence intervals
+(`--stats-samples`, `--confidence`, `--seed`) cover headline metrics overall and
+per category.
 
-Retrieval metrics require the dataset to supply *evidence* (which messages hold the
-answer). QA accuracy does not — it only needs the gold answer.
+### End-to-end QA metrics (optional, requires an answer/judge LLM)
 
-## Architecture
+- `qa_accuracy`, `qa_answerable_accuracy`, `qa_abstention_accuracy`,
+  `qa_task_averaged_accuracy`, `qa_mean_score` (LoCoMo deterministic F1),
+  `qa_unevaluated_questions`.
+- LongMemEval uses the official task-aware judge templates and abstention
+  prompt; abstention questions (`*_abs`) are excluded from retrieval gold
+  evidence and scored separately from answerable questions.
+- LoCoMo uses the official deterministic category scoring:
+  `1=multi_hop`, `2=temporal`, `3=open_domain`, `4=single_hop`, `5=adversarial`.
+  Adversarial answers require the official no-information phrasing.
+- Provider/answer failures are recorded as failures/unevaluated, never silently
+  converted to zero accuracy. Retrieval metrics and QA accuracy are separate.
 
-```
-datasets.py   EvalSample model + loaders (LOCOMO, LongMemEval, MemoryAgentBench, bundled synthetic)
-metrics.py    recall@k, precision@k, MRR, nDCG
-judge.py      LLM-as-judge (answer-from-context, then grade) via provider adapters
-harness.py    ingest -> retrieve -> (answer -> judge) -> aggregate metrics + report
-run_eval.py   CLI entry point
-engines/      harness-compatible adapters for HippocampAI, Mem0 and Zep
-```
+## Datasets and labels
 
-For each conversation the harness ingests every message under a fresh synthetic user,
-recording the memory id created for each source message. Each question then:
+Loaders read official local dataset files; no network downloads happen inside
+the harness. License/source metadata and SHA-256 checksums are embedded in every
+report provenance block.
 
-1. retrieves the top-k memories for the question text,
-2. scores retrieval against the question's gold evidence (mapped to those memory ids),
-3. optionally answers from the retrieved context and grades the answer with the judge.
+| Dataset | Source / license | Protocol notes |
+| --- | --- | --- |
+| **LongMemEval-S** (`longmemeval`) | `xiaowu0162/LongMemEval` cleaned, MIT | Full 500-question file supported. Retrieval supports turn-mode (one record per turn) and session-mode (one record per session) adaptations. Turn-level evidence uses `has_answer`; session-level uses `answer_session_ids`; abstention questions carry no retrieval gold evidence. |
+| **LoCoMo** (`locomo`) | `snap-research/locomo`, CC BY-NC 4.0 | 10 conversations / 1,986 QA supported. Image captions preserved. Retrieval evidence uses `dia_id`; session coverage maps evidence to sessions. Non-commercial use; opt-in only. |
+| **MemoryAgentBench** (`memoryagentbench`) | `ai-hyz/MemoryAgentBench`, MIT | JSON/JSONL/Parquet rows with long `context`, parallel `questions`/`answers`, JSON-encoded or native list/dict cells. No per-chunk evidence annotations; QA accuracy is the intended competency metric. |
+| **BEIR local export** (`bench.eval.run_beir`) | Dataset-specific BEIR license | Reads `corpus.jsonl`, `queries.jsonl`, `qrels/test.tsv`. Actual SciFact results are published; the runner is labelled an adaptation for memory adapters. |
+| **RULER-style export** (`ruler`) | `NVIDIA/RULER`, Apache-2.0 | Deterministic chunked ingestion + question evaluation adaptation; no official RULER score is claimed without a configured answer LLM and upstream task scoring. |
+| **Synthetic fixture** (`synthetic`) | Bundled test only | Unit/CI plumbing fixture, explicitly **not a published benchmark score**. |
 
-Results are aggregated overall and per question category.
+LOCOMO's integer category mapping is not stable across third-party releases; the
+loader defaults to the official upstream evaluation encoding above. Override
+with `LocomoDataset(path, category_map=...)` if your file differs.
 
-## Running it
+## Fairness tracks and honesty labels
 
-Run these commands from a checkout of this repository with the project and its
-optional evaluation provider dependencies installed. This contributor harness is
-not bundled in the PyPI wheel.
+Never merge these into a single leaderboard:
 
-**Use a disposable, non-production vector store.** The harness writes memories using full UUID-based synthetic users and does not automatically remove them. Do not point it at your production Qdrant instance.
+- **Track A — controlled retrieval:** same raw records, embedding model,
+  hardware/settings, one record per source unit, no extraction/graph/reranking.
+  Local baselines: `bm25_sparse`, `dense_qdrant` (in-memory Qdrant cosine),
+  `dense_sparse_hybrid` (normalized weighted fusion), `raw_history`,
+  `no_memory`.
+- **Track B — native memory engines:** real engine ingestion/lifecycle behavior
+  (`hippocampai`, optional `mem0`, `langgraph`, `zep`); includes native
+  categorization, dedupe, graph/extraction and deployment differences.
+- **Track C — end-to-end agent QA:** common answer model with grounding,
+  abstention, context tokens, latency and cost. Locally blocked without LLM
+  credentials; retrieval-only runs must not be presented as Track C results.
 
-### Synthetic retrieval test (isolated Qdrant, no LLM judge)
+Every report carries `result_label` in `official|adapted|synthetic|preliminary|unspecified`
+and `fairness_track`. Current published results are **adapted retrieval-only**
+protocols unless explicitly marked otherwise. Reports also include commit/branch/dirty
+state, timestamp, dataset checksum/license/source, model/package versions,
+hardware, environment knobs, engine settings, timeout/warmup policy, failure
+counts, raw measurements and bootstrap intervals.
+
+## Running actual benchmark evaluations
+
+Use disposable local Qdrant/SQLite/state paths and prefixed collections; never
+run against production data.
+
+### LongMemEval-S full retrieval
 
 ```bash
-python -m bench.eval.run_eval --dataset synthetic --no-qa
+python -m bench.eval.run_eval \
+  --dataset longmemeval --path /data/longmemeval_s_cleaned.json \
+  --engine hippocampai --no-qa \
+  --cutoffs 1,5,10,20 --stats-samples 1000 \
+  --ingest-mode session --ingest-batch-size 128 \
+  --result-label adapted --fairness-track B_native_memory_engine \
+  --output reports/longmemeval_full_engine
 ```
 
-Uses a tiny bundled dataset and computes retrieval metrics only — useful to confirm the
-harness and your Qdrant connection work.
+Use `--engine bm25_sparse --fairness-track A_controlled_retrieval` for the
+matched controlled sparse baseline under the same ingestion mode. `--ingest-mode turn`
+evaluates per-turn records; it is a different adaptation and must stay on a
+separate board.
 
-### LOCOMO with end-to-end QA accuracy
+### LoCoMo full retrieval
 
 ```bash
-python -m bench.eval.run_eval --dataset locomo --path ./locomo.json --k 10 \
-    --output reports/locomo
+python -m bench.eval.run_eval \
+  --dataset locomo --path /data/locomo10.json \
+  --engine hippocampai --no-qa \
+  --cutoffs 1,5,10,20 --stats-samples 1000 \
+  --ingest-mode turn --ingest-batch-size 128 \
+  --result-label adapted --fairness-track B_native_memory_engine \
+  --output reports/locomo_full_engine
 ```
 
-Computes retrieval metrics **and** LLM-judged QA accuracy. Requires an LLM provider
-configured (see [Providers](PROVIDERS.md)) — the judge uses it to answer and grade.
+Without `--no-qa`, configure an answer/judge LLM (for example OpenAI/Anthropic/
+Groq/local provider) to run official answer-generation and abstention scoring.
 
-### LongMemEval, retrieval metrics only
+### BEIR SciFact
 
 ```bash
-python -m bench.eval.run_eval --dataset longmemeval --path ./longmemeval.json \
-    --no-qa --max-samples 50
+# Corpus + queries + qrels from the pinned SciFact archive; see phase doc checksum.
+python -m bench.eval.run_beir \
+  --path /data/scifact --engine dense_qdrant --split test \
+  --cutoffs 1,5,10,20 --stats-samples 1000 \
+  --result-label adapted --fairness-track A_controlled_retrieval \
+  --output reports/beir_scifact_dense
 ```
 
-### MemoryAgentBench local export (JSON, JSONL, or Parquet)
-
-MemoryAgentBench rows hold one long `context` plus parallel `questions`/`answers`
-lists. Download a split from HuggingFace (`ai-hyz/MemoryAgentBench`) to a local
-file, then evaluate with LLM-judged QA accuracy:
+### MemoryAgentBench / RULER
 
 ```bash
 python -m bench.eval.run_eval --dataset memoryagentbench \
-    --path ./mab_conflict_resolution.jsonl \
-    --source factconsolidation_sh_6k \
-    --max-samples 1 --output reports/mab_factconsolidation
+  --path /data/mab.parquet --source factconsolidation_sh_6k \
+  --engine hippocampai --output reports/mab
+python -m bench.eval.run_eval --dataset ruler --path /data/ruler.jsonl \
+  --engine hippocampai --no-qa --output reports/ruler
 ```
 
-The loader chunks the context deterministically (paragraph-aware, default 1200
-characters; override with `--chunk-chars`) and ingests every chunk as a message.
-MemoryAgentBench does not annotate per-chunk evidence, so retrieval metrics are
-reported as unevaluated and QA accuracy is the primary signal. Rows are local
-only — the harness never downloads datasets. Use `--engine
-langgraph|mem0|zep` to run a matching engine adapter from `bench.eval.engines`
-(requires its optional SDK and credentials); the default is `hippocampai`.
+### CLI options (excerpt)
 
-### CLI options
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `--dataset` | `synthetic` | `synthetic`, `locomo`, `longmemeval`, `memoryagentbench`, `ruler` |
+| `--engine` | `hippocampai` | Native engine or Track A baseline from `bench.eval.engines` |
+| `--k` | `10` | Answer/context budget; retrieval automatically uses `max(k, cutoffs)` for cutoff scoring |
+| `--cutoffs` | `1,5,10,20` | Comma-separated retrieval cutoffs |
+| `--ingest-mode` | `turn` | `turn` or `session` (session maps all turns in a session to one record) |
+| `--ingest-batch-size` | `1` | Uses public `MemoryClient.add_memories` when supported |
+| `--stats-samples` / `--confidence` / `--seed` | `1000` / `0.95` / `0` | Bootstrap CIs |
+| `--query-timeout` | off | Per-query timeout recorded as explicit failure |
+| `--result-label` / `--fairness-track` | derived / `unspecified` | Honesty and fairness partitioning |
+| `--output` | off | Writes `.json`, `.md`, `.csv`, `.summary.csv` |
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--dataset` | `synthetic` | `synthetic`, `locomo`, `longmemeval`, or `memoryagentbench` |
-| `--engine` | `hippocampai` | Engine adapter (`hippocampai`, `langgraph`, `mem0`, `zep`) |
-| `--path` | — | Path to the benchmark file (required for all but synthetic) |
-| `--source` | — | Optional MemoryAgentBench sub-dataset/source filter |
-| `--chunk-chars` | `1200` | MemoryAgentBench context chunk size in characters |
-| `--k` | `10` | Top-k for retrieval |
-| `--no-qa` | off | Skip LLM-judge QA; retrieval metrics only |
-| `--max-samples` | all | Limit number of conversations evaluated |
-| `--max-questions-per-sample` | all | Limit questions per conversation |
-| `--ingest-type` | `fact` | Memory type for ingested messages; the CLI disables the ingestion LLM independently of the optional judge |
-| `--output` | — | Path prefix; writes `<prefix>.json` and `<prefix>.md` reports |
+## Gates, dashboard and optional suites
 
-## Datasets
-
-Loaders read the **official on-disk JSON** for each benchmark — download the data
-yourself and pass its path with `--path` (there is no auto-download). The bundled
-`SyntheticDataset` needs no files and runs offline.
-
-- **`LocomoDataset`** — reads LOCOMO's `conversation.session_N` turns and `qa` array.
-- **`LongMemEvalDataset`** — reads `haystack_sessions` plus `answer_session_ids` /
-  per-turn `has_answer` flags for turn-level evidence. Session-only labels do not supply turn-level gold evidence. The loader preserves session dates and LOCOMO image captions.
-- **`MemoryAgentBenchDataset`** — reads HuggingFace-style JSON/JSONL/Parquet rows
-  (`context`, `questions`, `answers`, `metadata`), accepts JSON-encoded list/dict
-  cells, filters by `metadata.source`, and flattens multiple acceptable answers.
-- **`SyntheticDataset`** — a small worked example; a plumbing test, not a benchmark score.
-
-### Caveat: LOCOMO category encoding
-
-LOCOMO encodes its five reasoning categories as integers, and that integer→label
-encoding is **not stable across releases**. The default follows the widely-cited Mem0
-eval (`1=single_hop, 2=multi_hop, 3=temporal, 4=open_domain, 5=adversarial`). If your
-file differs, override it — otherwise the per-category report rows may be mislabeled
-(overall metrics are unaffected):
-
-```python
-from bench.eval.datasets import LocomoDataset
-ds = LocomoDataset("locomo.json", category_map={1: "single_hop", 2: "temporal", 3: "multi_hop", 4: "open_domain", 5: "adversarial"})
+```bash
+python -m bench.eval.dashboard --input reports/... --output reports/dashboard
+python -m bench.eval.check_gates --input reports/report.json \
+  --config bench/eval/quality_gates.json --gate <gate-name> --output reports/gate
+python -m bench.eval.optional_suites --suite mteb --status-only --output reports/mteb_status
 ```
 
-Pass `category_map={}` to keep the raw integer as the label instead of guessing.
-
-## Interpreting the report
-
-The Markdown/JSON report contains an **Overall** block and a **By category** breakdown.
-`retrieval_scored_questions` tells you how many questions had usable evidence — if this
-is `0`, your loader isn't linking evidence and the retrieval metrics are meaningless, so
-check the dataset format before trusting scores. Unscored QA or retrieval metrics
-are JSON null (not NaN or zero); QA provider failures are counted as unevaluated.
-Compare QA accuracy only together with the number of scored questions.
+- `dashboard.py` writes `dashboard.json`, `dashboard.csv`,
+  `dashboard_categories.csv` and `dashboard.md`, keeping track/label/protocol
+  boards separate and reporting target attainment without substituting protocols.
+- `check_gates.py` enforces provenance, scope (subset rejected for full gates),
+  failure limits and metric thresholds; missing required artifacts fail.
+- `optional_suites.py` reports blocked status for MTEB, VectorDBBench,
+  ANN-Benchmarks, SWE-bench and k6/Locust when external packages/data/tools are
+  unavailable; it never fabricates metrics. Load scripts are in `bench/loadtest/`.
+- `benchmark-gates.yml` CI runs the real BEIR SciFact controlled BM25 gate.
 
 ## Programmatic use
 
 ```python
 from hippocampai import MemoryClient
+from hippocampai.config import Config
 from bench.eval.datasets import load_dataset
-from bench.eval.harness import EvalHarness, EvalConfig
-from bench.eval.judge import build_default_judge
-from hippocampai.client import _initialize_llm
-from hippocampai.config import Config, get_config
+from bench.eval.harness import EvalConfig, EvalHarness
 
-dataset = load_dataset("locomo", "./locomo.json")
+dataset = load_dataset("longmemeval", "/data/longmemeval_s_cleaned.json")
 client = MemoryClient(config=Config(), llm_provider="none", allow_cloud=False)
-judge = build_default_judge(_initialize_llm(get_config()))
-report = EvalHarness(client, judge=judge).run(dataset, EvalConfig(k=10))
+report = EvalHarness(client, engine_name="hippocampai").run(
+    dataset,
+    EvalConfig(
+        k=10,
+        do_qa=False,
+        cutoffs=(1, 5, 10, 20),
+        ingest_mode="session",
+        ingest_batch_size=128,
+        result_label="adapted",
+        fairness_track="B_native_memory_engine",
+    ),
+)
 print(report.to_markdown())
 ```
 
 ## See also
 
-- [Benchmarks](benchmarks.md) — latency/throughput benchmarking (`bench/runner.py`)
-- [Providers](PROVIDERS.md) — configuring the LLM used by the judge
+- [Phase 26 benchmark certification](PHASE26_BENCHMARK_CERTIFICATION.md)
+- [Benchmarks](benchmarks.md)
+- [Providers](PROVIDERS.md) — configuring the optional answer/judge LLM
+- [Gap register](GAP_REGISTER.md)

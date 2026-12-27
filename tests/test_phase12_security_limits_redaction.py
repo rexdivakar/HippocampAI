@@ -288,6 +288,22 @@ class TestLogRedaction:
         assert "changed" not in event.new_value["text"]
         assert "error-token" not in event.error_message
 
+    @pytest.mark.asyncio
+    async def test_audit_logger_never_writes_freeform_description_to_standard_logs(self, caplog):
+        audit = AuditLogger()
+        secret_marker = "plain-" + "secret-marker-value"
+        with caplog.at_level(logging.INFO, logger="hippocampai.audit.logger"):
+            event = await audit.log(
+                action=AuditAction.LOGIN_FAILED,
+                description=f"login failed for {secret_marker}",
+                metadata={"password": secret_marker},
+                success=False,
+            )
+        assert secret_marker not in caplog.text
+        assert event.id  # event is still persisted in the audit store
+        assert secret_marker not in event.metadata["password"]
+        assert "AUDIT: login_failed" in caplog.text
+
     def test_structured_json_formatter_redacts_messages_and_extras(self):
         record = logging.LogRecord(
             name="test",

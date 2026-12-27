@@ -1,0 +1,83 @@
+name: Benchmark quality gates
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/benchmark-gates.yml'
+      - 'bench/eval/**'
+      - 'bench/loadtest/**'
+      - 'src/hippocampai/**'
+      - 'pyproject.toml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LLM_PROVIDER: none
+  ALLOW_CLOUD: 'false'
+  USER_AUTH_ENABLED: 'false'
+  TOKENIZERS_PARALLELISM: 'false'
+  OMP_NUM_THREADS: '2'
+  MKL_NUM_THREADS: '2'
+
+jobs:
+  quality-gate:
+    name: Actual BEIR SciFact benchmark gate + dashboard smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install project dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev,saas]' qdrant-client==1.21.0
+          python -m pip check
+      - name: Download pinned BEIR SciFact dataset
+        run: |
+          mkdir -p "$RUNNER_TEMP/beir-data"
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip" \
+            -o "$RUNNER_TEMP/beir-data/scifact.zip"
+          echo "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165  $RUNNER_TEMP/beir-data/scifact.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/beir-data/scifact.zip" -d "$RUNNER_TEMP/beir-data"
+      - name: Run actual BEIR SciFact evaluation with provenance
+        run: |
+          mkdir -p "$RUNNER_TEMP/benchmark-gate"
+          python -m bench.eval.run_beir \
+            --path "$RUNNER_TEMP/beir-data/scifact" --engine bm25_sparse \
+            --split test --cutoffs 1,5,10 --k 10 --stats-samples 50 \
+            --result-label adapted --fairness-track A_controlled_retrieval \
+            --output "$RUNNER_TEMP/benchmark-gate/beir_scifact_bm25"
+      - name: Enforce benchmark quality/regression gate
+        run: |
+          python -m bench.eval.check_gates \
+            --input "$RUNNER_TEMP/benchmark-gate/beir_scifact_bm25.json" \
+            --config bench/eval/quality_gates.json --gate beir-scifact-bm25 \
+            --output "$RUNNER_TEMP/benchmark-gate/gate"
+          cat "$RUNNER_TEMP/benchmark-gate/gate.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Render dashboard
+        run: |
+          python -m bench.eval.dashboard \
+            --input "$RUNNER_TEMP/benchmark-gate/beir_scifact_bm25.json" \
+            --output "$RUNNER_TEMP/benchmark-gate/dashboard"
+          test -s "$RUNNER_TEMP/benchmark-gate/dashboard/dashboard.json"
+          test -s "$RUNNER_TEMP/benchmark-gate/dashboard/dashboard.csv"
+          test -s "$RUNNER_TEMP/benchmark-gate/dashboard/dashboard.md"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: benchmark-gate-evidence
+          path: ${{ runner.temp }}/benchmark-gate/
+          if-no-files-found: error
+          retention-days: 30

@@ -140,3 +140,23 @@ tombstones. Configuration:
 - `MUTATION_RETENTION_DAYS` (default 30; 0 disables pruning)
 - `TOMBSTONE_RETENTION_DAYS` (default 0 = retain tombstones indefinitely)
 - `MUTATION_PRUNE_INTERVAL_SECONDS` (default 86400)
+
+## Benchmark certification changes (no schema migration)
+
+The Phase 26 benchmark harness/retrieval fixes (`464facd`, `aeeea1c`,
+`52e5c2b`) do not add or modify metadata schema migrations. No
+`migrate`/rollback step is required for existing SQLite/PostgreSQL deployments
+and migration `0005` remains the current head.
+
+Benchmark runs are isolated and disposable:
+
+- Use temporary `SQLITE_PATH`, `JOBS_SQLITE_PATH`, `LEXICAL_DB_PATH` and
+  prefixed `COLLECTION_FACTS`/`COLLECTION_PREFS`/`COLLECTION_SESSIONS` on a
+  disposable Qdrant instance; never point at production data.
+- Published artifacts under `docs/benchmarks/phase26-certification/` are
+  immutable report JSON/Markdown/CSV files, not database migrations.
+- Rollback for benchmark/routing changes is limited to reverting the relevant
+  application commits; deleting disposable benchmark collections or temporary
+  state does not affect production memory data. Existing application data and
+  migration `0005` lexical state require no rollback.
+

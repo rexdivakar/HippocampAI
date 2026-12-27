@@ -11,3 +11,6 @@ ac0a1c51d16021301787975f4555266a5a413de0:sonar-project.properties:generic-api-ke
 
 # Phase 31 security redaction test uses a clearly fake sk-live fixture; verified non-secret.
 14e1a75ff6d33b57aac92a9ff650161d6a2982a2:tests/test_phase31_security_providers.py:generic-api-key:134
+
+# Same verified fake sk-live fixture from Phase 31 carried through PR #95 merge commit f07764c.
+f07764c9c873cc0c82bfc4a494bd71dddd7c1446:tests/test_phase31_security_providers.py:generic-api-key:134

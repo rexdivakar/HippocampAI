@@ -1,0 +1,11 @@
+question_id,category,recall_at_k,precision_at_k,mrr,ndcg_at_k,has_evidence,complete_evidence_coverage_at_k,session_recall_at_k,complete_session_coverage_at_k,qa_correct,qa_score,predicted,context_tokens,latency_ms,abstention,retrieval_failed,error
+factconsolidation_mh_6k_no0,factconsolidation_mh_6k,,,,,False,,,,,,,2984,31.63170797051862,False,False,
+factconsolidation_mh_6k_no1,factconsolidation_mh_6k,,,,,False,,,,,,,2980,190.17420802265406,False,False,
+factconsolidation_mh_6k_no2,factconsolidation_mh_6k,,,,,False,,,,,,,2981,13.235083955805749,False,False,
+factconsolidation_mh_6k_no3,factconsolidation_mh_6k,,,,,False,,,,,,,2984,53.45974996453151,False,False,
+factconsolidation_mh_6k_no4,factconsolidation_mh_6k,,,,,False,,,,,,,3015,13.142333016730845,False,False,
+factconsolidation_mh_32k_no0,factconsolidation_mh_32k,,,,,False,,,,,,,3015,87.99283299595118,False,False,
+factconsolidation_mh_32k_no1,factconsolidation_mh_32k,,,,,False,,,,,,,3017,22.191041032783687,False,False,
+factconsolidation_mh_32k_no2,factconsolidation_mh_32k,,,,,False,,,,,,,3017,25.902500026859343,False,False,
+factconsolidation_mh_32k_no3,factconsolidation_mh_32k,,,,,False,,,,,,,3017,21.358792029786855,False,False,
+factconsolidation_mh_32k_no4,factconsolidation_mh_32k,,,,,False,,,,,,,3013,20.32991696614772,False,False,

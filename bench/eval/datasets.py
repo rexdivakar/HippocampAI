@@ -51,6 +51,9 @@ class EvalQuestion:
     answer: str
     category: str = "single_hop"
     evidence: list[str] = field(default_factory=list)
+    question_date: Optional[str] = None
+    abstention: bool = False
+    evidence_sessions: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -228,10 +231,10 @@ def _answer_text(value: Any) -> str:
 # Per-category report rows are only meaningful if this matches your source file;
 # overall metrics are unaffected by the mapping.
 _LOCOMO_CATEGORY = {
-    1: "single_hop",
-    2: "multi_hop",
-    3: "temporal",
-    4: "open_domain",
+    1: "multi_hop",
+    2: "temporal",
+    3: "open_domain",
+    4: "single_hop",
     5: "adversarial",
 }
 
@@ -252,6 +255,11 @@ class LocomoDataset(EvalDataset):
     """
 
     name = "locomo"
+    source = "snap-research/locomo (locomo10.json)"
+    source_url = "https://github.com/snap-research/locomo"
+    license = "CC BY-NC 4.0 (see upstream LICENSE.txt; non-commercial research use)"
+    license_url = "https://github.com/snap-research/locomo/blob/main/LICENSE.txt"
+    official_protocol = "LoCoMo QA (Maharana et al., ACL 2024) task_eval/evaluation.py"
 
     def __init__(self, path: str | Path, category_map: Optional[dict[int, str]] = None) -> None:
         self.path = path
@@ -289,6 +297,11 @@ class LocomoDataset(EvalDataset):
                 if messages:
                     sessions.append(EvalSession(session_id=key, messages=messages))
 
+            msg_to_session = {
+                msg.msg_id: session.session_id
+                for session in sessions
+                for msg in session.messages
+            }
             questions: list[EvalQuestion] = []
             for q_idx, qa in enumerate(item.get("qa", [])):
                 if not isinstance(qa, dict) or "question" not in qa:
@@ -298,13 +311,25 @@ class LocomoDataset(EvalDataset):
                 evidence = qa.get("evidence") or []
                 if isinstance(evidence, str):
                     evidence = [evidence]
+                evidence = [str(e) for e in evidence]
+                evidence_sessions = list(
+                    dict.fromkeys(
+                        msg_to_session[ev]
+                        for ev in evidence
+                        if ev in msg_to_session
+                    )
+                )
+                answer_value = qa.get("answer")
+                if answer_value is None:
+                    answer_value = qa.get("adversarial_answer", "")
                 questions.append(
                     EvalQuestion(
                         question_id=f"{idx}:{q_idx}",
                         question=str(qa["question"]),
-                        answer=str(qa.get("answer", "")),
+                        answer=str(answer_value or ""),
                         category=category,
-                        evidence=[str(e) for e in evidence],
+                        evidence=evidence,
+                        evidence_sessions=evidence_sessions,
                     )
                 )
 
@@ -327,6 +352,14 @@ class LongMemEvalDataset(EvalDataset):
     """
 
     name = "longmemeval"
+    source = "xiaowu0162/LongMemEval (longmemeval-cleaned)"
+    source_url = "https://github.com/xiaowu0162/LongMemEval"
+    license = "MIT (see upstream repository and HuggingFace dataset card)"
+    license_url = "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned"
+    official_protocol = (
+        "LongMemEval retrieval (print_retrieval_metrics.py) and QA autoeval "
+        "(evaluate_qa.py / print_qa_metrics.py)"
+    )
 
     def __init__(self, path: str | Path) -> None:
         self.path = path
@@ -369,12 +402,34 @@ class LongMemEvalDataset(EvalDataset):
                 if messages:
                     sessions.append(EvalSession(session_id=sid, messages=messages))
 
+            abstention = qid.endswith("_abs")
+            evidence_sessions = [str(sid) for sid in (item.get("answer_session_ids") or [])]
+            if abstention:
+                # Abstention probes are unanswerable: any has_answer flags or
+                # answer_session_ids come from related/partial sessions and are
+                # not retrieval gold evidence (official retrieval metrics skip
+                # them; abstention is scored by QA only).
+                evidence = []
+                evidence_sessions = []
+            elif not evidence and evidence_sessions:
+                # Older/alternate exports may omit turn-level has_answer flags;
+                # fall back to all turns in annotated evidence sessions.
+                allowed = set(evidence_sessions)
+                evidence = [
+                    msg.msg_id
+                    for session in sessions
+                    if session.session_id in allowed
+                    for msg in session.messages
+                ]
             question = EvalQuestion(
                 question_id=qid,
                 question=str(item.get("question", "")),
                 answer=str(item.get("answer", "")),
                 category=str(item.get("question_type", "unknown")),
                 evidence=evidence,
+                question_date=str(item.get("question_date", "")) or None,
+                abstention=abstention,
+                evidence_sessions=evidence_sessions,
             )
             if sessions and question.question:
                 yield EvalSample(sample_id=qid, sessions=sessions, questions=[question])
@@ -396,6 +451,14 @@ class MemoryAgentBenchDataset(EvalDataset):
     """
 
     name = "memoryagentbench"
+    source = "ai-hyz/MemoryAgentBench"
+    source_url = "https://github.com/HUST-AI-HYZ/MemoryAgentBench"
+    license = "MIT (see upstream repository and HuggingFace dataset card)"
+    license_url = "https://huggingface.co/datasets/ai-hyz/MemoryAgentBench"
+    official_protocol = (
+        "MemoryAgentBench inject-once/query-many competencies; adaptation chunks context "
+        "for memory engine ingestion and uses QA accuracy"
+    )
 
     def __init__(
         self,
@@ -408,17 +471,19 @@ class MemoryAgentBenchDataset(EvalDataset):
         if chunk_chars <= 0:
             raise ValueError("chunk_chars must be positive")
         self.path = path
-        self.source = source
+        self.source_filter = source
         self.category = category
         self.chunk_chars = chunk_chars
 
     def load(self) -> Iterator[EvalSample]:
         for row_index, row in enumerate(_read_rows(self.path)):
-            metadata = _parse_jsonish(row.get("metadata")) or {}
+            metadata = _parse_jsonish(row.get("metadata"))
+            if isinstance(metadata, list) and len(metadata) == 1 and isinstance(metadata[0], dict):
+                metadata = metadata[0]
             if not isinstance(metadata, dict):
                 metadata = {}
             row_source = row.get("source") or metadata.get("source")
-            if self.source and str(row_source or "") != self.source:
+            if self.source_filter and str(row_source or "") != self.source_filter:
                 continue
 
             context = row.get("context")
@@ -500,6 +565,120 @@ class MemoryAgentBenchDataset(EvalDataset):
                 yield EvalSample(sample_id=row_id, sessions=[session], questions=questions)
 
 
+class RulerDataset(EvalDataset):
+    """Loader for RULER-style long-context QA exports (JSON/JSONL/Parquet).
+
+    Accepts rows with a long ``context``/``input`` plus scalar or list
+    ``question(s)`` and ``answer(s)`` fields (or ``query``/``outputs`` aliases).
+    Context is split into deterministic chunks and ingested once per row, then
+    all row questions are evaluated against that history. RULER's official
+    evaluation uses generation models and task-specific scoring; this loader is
+    an explicitly adapted memory-engine protocol (no fabricated official score).
+    """
+
+    name = "ruler"
+    source = "NVIDIA/RULER"
+    source_url = "https://github.com/NVIDIA/RULER"
+    license = "Apache-2.0 (see upstream repository)"
+    license_url = "https://github.com/NVIDIA/RULER"
+    official_protocol = (
+        "RULER long-context tasks; adapted chunked ingestion + question evaluation "
+        "(official generation scoring requires configured answer LLM)"
+    )
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        source: Optional[str] = None,
+        chunk_chars: int = 1200,
+    ) -> None:
+        if chunk_chars <= 0:
+            raise ValueError("chunk_chars must be positive")
+        self.path = path
+        self.source_filter = source
+        self.chunk_chars = chunk_chars
+
+    def load(self) -> Iterator[EvalSample]:
+        for row_index, row in enumerate(_read_rows(self.path)):
+            metadata = _parse_jsonish(row.get("metadata"))
+            if isinstance(metadata, list) and len(metadata) == 1 and isinstance(metadata[0], dict):
+                metadata = metadata[0]
+            if not isinstance(metadata, dict):
+                metadata = {}
+            task_name = (
+                row.get("task")
+                or row.get("task_type")
+                or metadata.get("task")
+                or metadata.get("source")
+                or self.source_filter
+                or "ruler"
+            )
+            if self.source_filter and str(task_name) != self.source_filter:
+                continue
+            context = (
+                row.get("context")
+                or row.get("context_text")
+                or row.get("input")
+                or row.get("prompt")
+                or ""
+            )
+            if isinstance(context, (list, tuple)):
+                context_text = "\n\n".join(str(part) for part in context if str(part).strip())
+            else:
+                context_text = str(context)
+            chunks = _chunk_text(context_text, self.chunk_chars)
+            if not chunks:
+                continue
+            row_id = str(
+                row.get("sample_id")
+                or row.get("id")
+                or metadata.get("sample_id")
+                or f"ruler_{row_index}"
+            )
+            session = EvalSession(
+                session_id=f"{row_id}:context",
+                messages=[
+                    EvalMessage(speaker="context", text=chunk, msg_id=f"{row_id}:c{index}")
+                    for index, chunk in enumerate(chunks)
+                ],
+            )
+            raw_questions = _coerce_list(
+                row.get(
+                    "questions",
+                    row.get("question", row.get("queries", row.get("query"))),
+                )
+            )
+            raw_answers = _coerce_list(
+                row.get("answers", row.get("answer", row.get("outputs", row.get("output"))))
+            )
+            question_types = _coerce_list(metadata.get("question_types") or row.get("question_types"))
+            questions: list[EvalQuestion] = []
+            for q_index, raw_question in enumerate(raw_questions):
+                question_text = str(_parse_jsonish(raw_question) or "").strip()
+                if not question_text:
+                    continue
+                raw_answer = raw_answers[q_index] if q_index < len(raw_answers) else ""
+                answer = _answer_text(raw_answer)
+                if not answer:
+                    continue
+                category = (
+                    str(question_types[q_index])
+                    if q_index < len(question_types) and question_types[q_index]
+                    else str(task_name)
+                )
+                questions.append(
+                    EvalQuestion(
+                        question_id=f"{row_id}:{q_index}",
+                        question=question_text,
+                        answer=answer,
+                        category=category,
+                    )
+                )
+            if questions:
+                yield EvalSample(sample_id=row_id, sessions=[session], questions=questions)
+
+
 class SyntheticDataset(EvalDataset):
     """Tiny, fully offline dataset so the harness runs with zero setup.
 
@@ -507,6 +686,11 @@ class SyntheticDataset(EvalDataset):
     """
 
     name = "synthetic"
+    source = "bundled synthetic smoke fixture (not a benchmark)"
+    source_url = None
+    license = "internal test fixture"
+    license_url = None
+    official_protocol = None
 
     def load(self) -> Iterator[EvalSample]:
         sessions = [
@@ -574,6 +758,8 @@ def load_dataset(
         return LongMemEvalDataset(path)
     if key == "memoryagentbench":
         return MemoryAgentBenchDataset(path, source=source, chunk_chars=chunk_chars)
+    if key == "ruler":
+        return RulerDataset(path, source=source, chunk_chars=chunk_chars)
     raise ValueError(
-        f"Unknown dataset '{name}'. Choose: locomo, longmemeval, memoryagentbench, synthetic."
+        f"Unknown dataset '{name}'. Choose: locomo, longmemeval, memoryagentbench, ruler, synthetic."
     )

@@ -1,0 +1,94 @@
+{
+  "gates": [
+    {
+      "name": "synthetic-smoke-quality",
+      "description": "Required offline synthetic smoke gate: retrieval evidence coverage, no silent failures, provenance intact.",
+      "dataset": "synthetic",
+      "result_labels": [
+        "synthetic"
+      ],
+      "required": true,
+      "require_provenance": [
+        "commit",
+        "dataset",
+        "hardware",
+        "config",
+        "timestamp"
+      ],
+      "max_failed_samples": 0,
+      "max_failed_queries": 0,
+      "metrics": {
+        "recall_at_5": {
+          "min": 0.9
+        },
+        "complete_evidence_coverage_at_5": {
+          "min": 0.75
+        }
+      }
+    },
+    {
+      "name": "longmemeval-full-targets",
+      "description": "Optional full LongMemEval target gate for certified official/adapted artifacts.",
+      "dataset": "longmemeval",
+      "result_labels": [
+        "official",
+        "adapted"
+      ],
+      "scope": "full",
+      "required": false,
+      "require_provenance": [
+        "commit",
+        "dataset",
+        "hardware",
+        "config",
+        "timestamp"
+      ],
+      "max_failed_samples": 0,
+      "max_failed_queries": 0,
+      "metrics": {
+        "recall_at_5": {
+          "min": 0.9
+        },
+        "recall_at_20": {
+          "min": 0.97
+        },
+        "complete_session_coverage_at_5": {
+          "min": 0.9
+        },
+        "complete_session_coverage_at_20": {
+          "min": 0.9
+        },
+        "complete_evidence_coverage_at_20": {
+          "min": 0.9
+        }
+      }
+    },
+    {
+      "name": "beir-scifact-bm25",
+      "description": "Required actual industry BEIR SciFact gate using the controlled sparse baseline.",
+      "dataset": "beir",
+      "result_labels": [
+        "adapted"
+      ],
+      "fairness_track": "A_controlled_retrieval",
+      "required": true,
+      "require_provenance": [
+        "commit",
+        "dataset",
+        "hardware",
+        "config",
+        "timestamp"
+      ],
+      "max_failed_samples": 0,
+      "max_failed_queries": 0,
+      "metrics": {
+        "recall_at_5": {
+          "min": 0.65
+        },
+        "ndcg_at_k": {
+          "min": 0.6
+        }
+      }
+    }
+  ]
+}

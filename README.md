@@ -123,59 +123,34 @@ print(f"Found: {results[0].memory.text}")
 ---
 
 
-<!-- BENCHMARK_RESULTS_START -->
+## Industry-standard benchmark certification
 
-## Performance Benchmarks
+We publish only results measured on **actual benchmark datasets** with recorded
+provenance; synthetic fixtures are internal test/profiling utilities and are not
+published benchmark claims.
 
-Automatically updated after successful benchmarks on the main branch.
+**Latest certification:** [benchmark certification report](docs/PHASE26_BENCHMARK_CERTIFICATION.md) ·
+[dashboard](docs/benchmarks/phase26-certification/dashboard.md) ·
+[raw JSON/CSV/Markdown artifacts](docs/benchmarks/phase26-certification/artifacts/)
 
-[![Latest HippocampAI performance benchmarks][benchmark-image]][benchmark-report]
+| Actual dataset (retrieval-only adapted protocol) | Track / engine | Recall@5 | Recall@20 | Complete session@5 / @20 | P50/P95 ms |
+| --- | --- | ---: | ---: | --- | --- |
+| LongMemEval-S cleaned, full 500 questions | B native — HippocampAI | 0.927 | 0.991 | 0.868 / 0.977 | 202.0 / 264.9 |
+| LongMemEval-S cleaned, full 500 questions | A controlled — BM25 sparse | 0.918 | 0.981 | 0.834 / 0.955 | 8.4 / 9.0 |
+| LoCoMo, all 10 conversations / 1,986 QA | B native — HippocampAI | 0.429 | 0.604 | 0.812 / 0.920 | 56.0 / 70.9 |
+| BEIR SciFact, 5,183 docs / 300 queries | A controlled — Qdrant dense-only | 0.765 | 0.875 | n/a | 34.0 / 38.5 |
+| BEIR SciFact, 5,183 docs / 300 queries | B native — HippocampAI | 0.739 | 0.839 | n/a | 80.3 / 192.6 |
 
-[View detailed results][benchmark-report] |
-[Download JSON metrics][benchmark-json] |
-[Benchmark source code](bench/ci_benchmarks.py)
-
-### Phase 20 scalable tenant retrieval benchmark
-
-Automatically published by the GitHub Actions benchmark workflow to the
-`benchmark-results` branch:
-
-| BM25 cache rebuilds | Cached query latency | Cached query throughput |
-|:---:|:---:|:---:|
-| ![Phase 20 BM25 cache rebuilds](https://raw.githubusercontent.com/rexdivakar/HippocampAI/benchmark-results/phase20-cache-rebuilds.svg) | ![Phase 20 cached query latency](https://raw.githubusercontent.com/rexdivakar/HippocampAI/benchmark-results/phase20-query-latency.svg) | ![Phase 20 cached query throughput](https://raw.githubusercontent.com/rexdivakar/HippocampAI/benchmark-results/phase20-throughput.svg) |
-
-[Download Phase 20 benchmark JSON](https://raw.githubusercontent.com/rexdivakar/HippocampAI/benchmark-results/phase20-scalable-retrieval.json) |
-[Benchmark source code](bench/scalable_retrieval.py)
-
-Synthetic keyword-retrieval microbenchmark measuring bounded per-tenant BM25
-cache isolation and cached query performance; graphs include cached vs legacy
-rebuild comparison, P50/P95 query latency, and throughput across corpus sizes.
-
-Measurements use isolated GitHub Actions containers with local Qdrant
-and Redis, without external LLM processing. These are synthetic
-performance measurements, not production capacity guarantees.
-
-[benchmark-image]: https://raw.githubusercontent.com/rexdivakar/HippocampAI/benchmark-results/benchmark.svg
-[benchmark-report]: https://github.com/rexdivakar/HippocampAI/tree/benchmark-results
-[benchmark-json]: https://raw.githubusercontent.com/rexdivakar/HippocampAI/benchmark-results/benchmark.json
-
-<!-- BENCHMARK_RESULTS_END -->
-
-<!-- MEMORY_COMPARISON_START -->
-## Memory framework comparison
-
-[![Measured retrieval quality and latency](https://raw.githubusercontent.com/rexdivakar/HippocampAI/comparison-results/comparison.svg)](https://github.com/rexdivakar/HippocampAI/tree/comparison-results)
-
-[Full metrics and methodology](https://github.com/rexdivakar/HippocampAI/tree/comparison-results) · [Raw JSON](https://github.com/rexdivakar/HippocampAI/blob/comparison-results/comparison.json) · [Comparison source](bench/compare_memory.py)
-
-Open-source, no-LLM **evidence retrieval** comparison against Mem0 OSS, LangGraph InMemoryStore, and Zep/Graphiti OSS (Neo4j), using a synthetic workload and a fixed LongMemEval-S subset. Zep Cloud runs when the repository `ZEP_API_KEY` secret is configured. LoCoMo is available separately for non-commercial research (CC BY-NC 4.0) and is not automatically published. Recall@5 and latency are measured on isolated GitHub-hosted runners; this is not an official answer-accuracy leaderboard. LangGraph's baseline is volatile in-memory storage; Graphiti uses deterministic no-LLM extraction and episode retrieval over Neo4j. Graphs appear after the first successful main-branch research run and refresh weekly.
-
-[Performance engineering and methodology](docs/PERFORMANCE.md)
-
-[![Measured category-level evidence recall](https://raw.githubusercontent.com/rexdivakar/HippocampAI/comparison-results/comparison-quality.svg)](https://github.com/rexdivakar/HippocampAI/tree/comparison-results)
-
-[Category-level raw data](https://github.com/rexdivakar/HippocampAI/blob/comparison-results/comparison-quality.json) are refreshed after successful main-branch research runs.
-<!-- MEMORY_COMPARISON_END -->
+These are adapted retrieval-only measurements on a single CPU host, not
+official answer-accuracy leaderboards; end-to-end QA/abstention requires an
+answer/judge LLM and is not claimed locally. Tracks A (controlled retrieval) and
+B (native engine) are never merged into one leaderboard. LongMemEval Recall@5
+and Recall@20 targets pass; complete multi-session coverage passes at @20 but
+misses 90% at @5. MTEB, VectorDBBench, ANN-Benchmarks, SWE-bench Verified,
+RULER, k6/Locust and competitor native engines remain blocked by unavailable
+external packages/datasets/credentials; see the certification report for honest
+blocker artifacts and limitations. Old synthetic/fixed-subset comparison
+publication is retired.
 
 
 
@@ -697,4 +672,4 @@ client.rate_recall(
 
 ### Production compatibility baseline
 
-[Compatibility contract, test requirements and benchmark policy](docs/PRODUCTION_BASELINE.md). Provider claims require dedicated verification; the measured retrieval comparison is published separately.
+[Compatibility contract, test requirements and benchmark policy](docs/PRODUCTION_BASELINE.md). Provider claims require dedicated verification; actual-dataset benchmark certification is published in docs/PHASE26_BENCHMARK_CERTIFICATION.md.
