@@ -454,6 +454,31 @@ class PersistentLexicalStore:
                 self._conn.rollback()
                 raise
 
+    def delete_collection(self, collection: str) -> int:
+        """Remove all rows for one Qdrant collection after external recreation."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._conn.execute(
+                    "SELECT rowid, text, tenant_token FROM lexical_docs WHERE collection = ?",
+                    (collection,),
+                ).fetchall()
+                for row in rows:
+                    self._fts_delete_locked(
+                        int(row["rowid"]), str(row["text"]), str(row["tenant_token"])
+                    )
+                self._conn.execute(
+                    "DELETE FROM lexical_docs WHERE collection = ?", (collection,)
+                )
+                self._conn.execute(
+                    "DELETE FROM lexical_identifiers WHERE collection = ?", (collection,)
+                )
+                self._conn.commit()
+                return len(rows)
+            except Exception:
+                self._conn.rollback()
+                raise
+
     def replace_corpus(
         self,
         user_id: str,

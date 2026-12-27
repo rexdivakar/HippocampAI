@@ -42,10 +42,14 @@ rehydrated full payloads for every candidate. Profiling found five root causes:
    with automatic self-healing schema migration (`PRAGMA user_version = 2`)
    and FTS rebuild. `migrate_snapshot_payloads`/`compact` strip legacy
    duplicated fields.
-3. **Write-path lexical checkpoints.** Batch and single-memory writes record
-   the payload snapshot and advance the tenant lexical sync checkpoint at the
-   durable write version, eliminating cold first-query scroll bootstraps while
-   preserving mutation-event sync for external/cross-process writes.
+3. **Write-path lexical checkpoints and collection recreation safety.** Batch
+   and single-memory writes record the payload snapshot and advance the tenant
+   lexical sync checkpoint at the durable write version, eliminating cold
+   first-query scroll bootstraps while preserving mutation-event sync for
+   external/cross-process writes. If this process observes a Qdrant collection
+   being newly created (external delete/recreate), the next write consumes that
+   renewal marker and deletes stale derived lexical rows for that collection
+   before inserting fresh snapshots.
 4. **Deterministic final-result excerpts.** Excerpting happens only after final
    top-k/diversification selection. If a candidate payload has a stored
    hierarchy descriptor it is validated and used; otherwise the same canonical

@@ -673,6 +673,23 @@ class HybridRetriever:
                 f"Rebuilt BM25: user={user_id} facts={len(corpus_facts)}, prefs={len(corpus_prefs)}"
             )
 
+    def clear_recreated_collections(self, collections: set[str] | list[str]) -> int:
+        """Drop derived lexical rows for Qdrant collections recreated externally."""
+        store = self._lexical_store
+        if store is None:
+            return 0
+        removed = 0
+        for collection in sorted({str(name) for name in collections if name}):
+            try:
+                removed += store.delete_collection(collection)
+            except Exception as exc:  # noqa: BLE001 - next sync can still bootstrap
+                logger.warning(
+                    "Could not clear lexical rows for recreated collection %s: %s",
+                    collection,
+                    exc,
+                )
+        return removed
+
     def mark_lexical_synced(self, user_id: str, applied_version: int) -> None:
         """Persist the lexical checkpoint after an in-band ownership write.
 

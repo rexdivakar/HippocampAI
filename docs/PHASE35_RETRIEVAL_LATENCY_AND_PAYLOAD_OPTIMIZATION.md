@@ -1,7 +1,7 @@
 # Phase 35: Retrieval latency, payload hydration, tenant lexical indexing and rerank budgets
 
-Base: `main` at `0e5a552` (PR #102 merged; PR #103 Phase 34 also merged into
-`main` during this branch). This document records the measured latency,
+Base: `main` at `c810eb7` (PRs #102 Phase 33 and #103 Phase 34 merged; branch
+originally opened from `0e5a552`). This document records the measured latency,
 payload and indexing work and honest target status.
 
 ## Root causes fixed
@@ -30,7 +30,10 @@ FTS5 tables ranked all matching documents across tenants before filtering
   LongMemEval lexical search drops to ~0.1-5 ms/query (tenant matches warm);
 - automatic schema migration (`user_version=2`) adds/populates `tenant_token`
   and rebuilds FTS tables; `migrate_snapshot_payloads`/`compact()` strip legacy
-  duplicated text/hierarchy from existing snapshot rows.
+  duplicated text/hierarchy from existing snapshot rows;
+- when Qdrant externally deletes/recreates a collection, the next write path
+  consumes the store's recreation marker and clears stale lexical rows for that
+  collection before inserting new snapshots (`clear_recreated_collections`).
 
 ### 3. First-query lexical bootstrap scroll
 

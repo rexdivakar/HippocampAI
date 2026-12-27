@@ -837,6 +837,15 @@ class MemoryClient:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not restore committed snapshot for %s: %s", memory_id, exc)
 
+    def _clear_recreated_collection_lexical(self) -> None:
+        consume = getattr(self.qdrant, "consume_created_collections", None)
+        retriever = getattr(self, "retriever", None)
+        if not callable(consume) or retriever is None:
+            return
+        created = consume()
+        if created and hasattr(retriever, "clear_recreated_collections"):
+            retriever.clear_recreated_collections(created)
+
     def _store_unless_duplicate(
         self, memory: Memory, trace_id: str, user_id: str, lock: WriteLock, vector: np.ndarray
     ) -> tuple[Memory, Optional[str]]:
@@ -890,6 +899,7 @@ class MemoryClient:
             fencing_token = record.fencing_token
         try:
             collection = self._store_memory_in_qdrant(memory, trace_id, vector)
+            self._clear_recreated_collection_lexical()
             self.retriever.add_to_corpus(
                 memory.id,
                 memory.text,
@@ -3867,6 +3877,7 @@ class MemoryClient:
                 memory for memory in results if memory is not None
             ]
             if succeeded:
+                self._clear_recreated_collection_lexical()
                 applied_versions: dict[str, int] = {}
                 if coordinator is not None:
                     for item in succeeded:

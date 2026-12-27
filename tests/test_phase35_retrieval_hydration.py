@@ -306,8 +306,10 @@ def test_lexical_store_tenant_token_isolates_tenants_after_migration(tmp_path):
     store.close()
 
 
-def test_balanced_profile_budget_caps_default_and_respects_overrides():
+def test_balanced_profile_budget_caps_default_and_respects_overrides(monkeypatch):
     from hippocampai.config import Config
+
+    monkeypatch.delenv("ENABLE_TELEMETRY", raising=False)
 
     budget = HybridRetriever(
         qdrant_store=_HydratingQdrant({}),
@@ -377,3 +379,91 @@ class _NoCache:
 
     def set(self, key, value):
         return None
+
+
+def test_write_path_lexical_checkpoint_skips_bootstrap_scroll(tmp_path):
+    text = "alice: violet telescope notes for the harbor expedition"
+    memory = Memory(
+        id="doc-1",
+        text=text,
+        user_id="alice",
+        type=MemoryType.FACT,
+        session_id="s1",
+        created_at="2025-05-01T00:00:00+00:00",
+        updated_at="2025-05-01T00:00:00+00:00",
+    )
+    attach_hierarchy_metadata(memory)
+    payload = memory.model_dump(mode="json")
+
+    class _ScrollQdrant(_HydratingQdrant):
+        def __init__(self) -> None:
+            super().__init__({})
+            self.scroll_calls = 0
+
+        def scroll_all(self, collection_name, filters=None, page_size=1000, max_points=None):
+            self.scroll_calls += 1
+            return []
+
+    qdrant = _ScrollQdrant()
+    retriever = HybridRetriever(
+        qdrant_store=qdrant,
+        embedder=_Embedder(),
+        reranker=_RecordingReranker(),
+        lexical_db_path=str(tmp_path / "lexical.db"),
+        bm25_backend="fts5",
+    )
+    store = retriever._lexical_store
+    assert store is not None
+    retriever.add_many_to_corpus(
+        [("doc-1", text, "facts", "alice", payload)],
+        applied_versions={"alice": 2},
+    )
+    assert store.get_sync_state("alice") == {"applied_version": 2, "initialized": True}
+    snapshot = store.get_payload_many("alice", "facts", ["doc-1"])["doc-1"]
+    assert snapshot["text"] == text
+    assert "hierarchy" not in snapshot
+
+    class _Mutation:
+        def get_user_write_version(self, user_id):
+            return 2
+
+        def get_change_events_since(self, user_id, applied, limit=1000):
+            raise AssertionError("checkpoint match must short-circuit event sync")
+
+    retriever.configure_lexical_sync(_Mutation())
+    retriever._sync_persistent_lexical("alice")
+    assert qdrant.scroll_calls == 0
+    hits = store.search("alice", "facts", "violet telescope", top_k=5)
+    assert [hit["doc_id"] for hit in hits] == ["doc-1"]
+
+    # Single-write path: payload snapshot is stored and checkpoint advanced.
+    retriever.add_to_corpus("doc-2", "alice: cobalt compass", "facts", user_id="alice", payload=None)
+    retriever.mark_lexical_synced("alice", 3)
+    assert store.get_sync_state("alice") == {"applied_version": 3, "initialized": True}
+
+
+def test_recreated_qdrant_collection_clears_stale_lexical_rows(tmp_path):
+    store = PersistentLexicalStore(str(tmp_path / "lexical.db"))
+    store.upsert("alice", "facts", "m1", "alice: stale python note")
+    store.upsert("bob", "facts", "m2", "bob: other stale note")
+    store.upsert("alice", "prefs", "p1", "alice: preference note")
+    assert store.delete_collection("facts") == 2
+    assert store.search("alice", "facts", "python", top_k=5) == []
+    assert [hit["doc_id"] for hit in store.search("alice", "prefs", "preference", top_k=5)] == ["p1"]
+
+    qdrant = _HydratingQdrant({})
+    retriever = HybridRetriever(
+        qdrant_store=qdrant,
+        embedder=_Embedder(),
+        reranker=_RecordingReranker(),
+        lexical_db_path=str(tmp_path / "lexical2.db"),
+        bm25_backend="fts5",
+    )
+    lexical = retriever._lexical_store
+    assert lexical is not None
+    retriever.add_many_to_corpus(
+        [("m1", "alice: stale python note", "facts", "alice", None)]
+    )
+    assert retriever.clear_recreated_collections(["facts"]) == 1
+    assert lexical.search("alice", "facts", "python", top_k=5) == []
+    store.close()

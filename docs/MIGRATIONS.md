@@ -214,6 +214,9 @@ Benchmark runs are isolated and disposable:
 - Legacy snapshot payload JSON containing duplicated `text`/`hierarchy` is
   stripped lazily on read and rewritten by `compact()` /
   `migrate_snapshot_payloads()`. No Qdrant payload mutation is required.
+- Externally deleting/recreating a Qdrant collection invalidates derived lexical
+  rows for that collection on the next write in the observing process; mutation
+  API deletes continue to remove lexical rows transactionally as before.
 - Config default changes: `TOP_K_QDRANT=80` (rollback `200`),
   `RERANK_MAX_PAIR_TOKENS=64` (rollback `128`), new
   `RERANK_BALANCED_MAX_CANDIDATES=20` (rollback old balanced depth with `60`),
