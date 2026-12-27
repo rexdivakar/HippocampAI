@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-26T16:31:30.868495+00:00",
+  "generated_at": "2026-12-27T00:04:10.955497+00:00",
   "backends": [
     {
       "backend": "hippocampai",
@@ -9,10 +9,10 @@
       "embedding_revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
       "sentence_transformers": "5.7.0",
       "python": "3.11.18",
-      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "cpu": "AMD EPYC 9V45 96-Core Processor",
       "platform": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
-      "commit": "a3761be668f5c215c884b45d689f4da126024b97",
-      "run_id": "51974313122",
+      "commit": "057266cd8c8e49c1be7fb1c4d26c1f97f09b739b",
+      "run_id": "52027899633",
       "dataset_sha256": {
         "longmemeval": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
       },
@@ -23,10 +23,10 @@
           "records": 288,
           "hit_at_5": 0.8645833333333334,
           "recall_at_5": 0.8645833333333334,
-          "mrr_at_5": 0.774826388888889,
-          "latency_p50_ms": 391.67195150002954,
-          "latency_p95_ms": 633.926809500025,
-          "ingest_ops_sec": 22.368752166269708,
+          "mrr_at_5": 0.7619791666666668,
+          "latency_p50_ms": 291.395706000003,
+          "latency_p95_ms": 402.1968137499954,
+          "ingest_ops_sec": 33.533936442242975,
           "unmapped_hits": 0,
           "returned_hits": 480,
           "evidence": [
@@ -39,10 +39,10 @@
               "query_sha256": "bcac86d98002a6d3d13ff21b205361d674a37601b9e22a6eb7ce8c65348ebfea",
               "ranked": [
                 "loc-73",
+                "pref-73",
+                "loc-3",
                 "loc-13",
-                "loc-77",
-                "loc-75",
-                "pref-73"
+                "loc-93"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -57,10 +57,10 @@
               "query_sha256": "a8cb26f23cdf0baa7cc537e0e9671abbbf0e52a49d14e09ae51319ca1f0e3602",
               "ranked": [
                 "loc-14",
-                "loc-4",
-                "loc-13",
-                "loc-12",
-                "pref-14"
+                "loc-44",
+                "loc-84",
+                "loc-94",
+                "loc-34"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -74,15 +74,15 @@
               ],
               "query_sha256": "cc6ad510aa7c20ebfd387160dd421930fcef69f3567e78e90858e45a53da337b",
               "ranked": [
-                "pref-56",
                 "pref-51",
+                "pref-56",
+                "pref-35",
                 "loc-56",
-                "pref-8",
-                "pref-35"
+                "pref-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 1.0
+              "mrr_at_5": 0.5
             },
             {
               "group": "synthetic",
@@ -92,10 +92,10 @@
               ],
               "query_sha256": "e27819d0d2242bc453467c0e86a0ad031cf314e4c1bbf35427324268d2a173fe",
               "ranked": [
-                "pref-30",
                 "pref-35",
-                "pref-8",
+                "pref-30",
                 "loc-39",
+                "pref-72",
                 "pref-39"
               ],
               "hit_at_5": 1.0,
@@ -111,10 +111,10 @@
               "query_sha256": "50340f06e43ea36039b09d87cf82bd79cf0013a5439e7473d11dc7982ade5894",
               "ranked": [
                 "loc-95",
-                "loc-75",
                 "loc-55",
-                "pref-95",
-                "loc-90"
+                "loc-93",
+                "loc-94",
+                "pref-95"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -128,11 +128,11 @@
               ],
               "query_sha256": "ae8d2ffa3a52eaa50815988ae9516f55e6b54d2e393e8171316207510291905c",
               "ranked": [
-                "pref-8",
-                "loc-69",
                 "pref-72",
-                "pref-30",
-                "pref-51"
+                "loc-69",
+                "pref-35",
+                "pref-51",
+                "pref-84"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -146,15 +146,15 @@
               ],
               "query_sha256": "14411e16f4657f160ff022e037d9cd582dd2f9ca40f88ce20b566d264e8e4735",
               "ranked": [
-                "pref-12",
                 "pref-72",
-                "pref-11",
-                "pref-8",
-                "pref-2"
+                "pref-12",
+                "pref-2",
+                "loc-12",
+                "pref-11"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 1.0
+              "mrr_at_5": 0.5
             },
             {
               "group": "synthetic",
@@ -165,10 +165,10 @@
               "query_sha256": "86e433e170e31a32e9e2198a978884af7cecd3ecce56058912ef9cc8e6beddb9",
               "ranked": [
                 "loc-83",
-                "loc-13",
-                "pref-83",
-                "loc-53",
-                "loc-89"
+                "loc-84",
+                "loc-81",
+                "loc-93",
+                "pref-83"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -183,10 +183,10 @@
               "query_sha256": "ffe55dc55b62e365165c74e33a108a19797a5af67acd33b4847a50b665eeba5f",
               "ranked": [
                 "loc-26",
-                "loc-28",
                 "pref-26",
-                "loc-22",
-                "loc-13"
+                "loc-28",
+                "loc-16",
+                "loc-61"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -201,10 +201,10 @@
               "query_sha256": "2614584f8c014d72da31929f5a2d6f4690615b519a315258fbbfae363d717be4",
               "ranked": [
                 "loc-66",
-                "loc-46",
-                "pref-66",
-                "loc-68",
-                "loc-75"
+                "loc-61",
+                "loc-60",
+                "loc-55",
+                "pref-66"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -219,10 +219,10 @@
               "query_sha256": "f019eca937ee9a13c31b69730e4f58578de8d908be86c0b94ebfecd10d68c67d",
               "ranked": [
                 "pref-2",
-                "pref-8",
-                "loc-2",
                 "pref-72",
-                "pref-4"
+                "loc-2",
+                "pref-4",
+                "pref-8"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -237,10 +237,10 @@
               "query_sha256": "c6d53c578471e872e9a876b0b85d84e5ecfe117a30992c992c8f932447968af3",
               "ranked": [
                 "loc-77",
-                "loc-75",
                 "pref-77",
-                "loc-37",
-                "loc-76"
+                "loc-7",
+                "loc-70",
+                "loc-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -255,10 +255,10 @@
               "query_sha256": "d9ee9ba3cc0cfe5e68de10802bb7b4228d5fceb6e2f0a7908b6a03e001572dbc",
               "ranked": [
                 "loc-41",
-                "loc-13",
-                "pref-41",
-                "loc-46",
-                "loc-42"
+                "loc-44",
+                "loc-81",
+                "loc-61",
+                "pref-41"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -272,29 +272,11 @@
               ],
               "query_sha256": "8ef4e53d241d5a2e3275a652ddeeaf242a3af0b161abeb2ba9c1f5fde6b9cba5",
               "ranked": [
-                "pref-53",
                 "pref-51",
-                "loc-53",
+                "pref-53",
                 "pref-35",
-                "pref-8"
-              ],
-              "hit_at_5": 1.0,
-              "recall_at_5": 1.0,
-              "mrr_at_5": 1.0
-            },
-            {
-              "group": "synthetic",
-              "category": "preference",
-              "gold": [
-                "pref-80"
-              ],
-              "query_sha256": "07bff50317f8e442f2e39c5498f7af498fd92c4b5cf2f5c47cb48b0498e62e3f",
-              "ranked": [
-                "pref-8",
-                "pref-80",
-                "pref-72",
-                "pref-84",
-                "pref-71"
+                "loc-53",
+                "pref-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -304,15 +286,33 @@
               "group": "synthetic",
               "category": "preference",
               "gold": [
+                "pref-80"
+              ],
+              "query_sha256": "07bff50317f8e442f2e39c5498f7af498fd92c4b5cf2f5c47cb48b0498e62e3f",
+              "ranked": [
+                "pref-80",
+                "pref-84",
+                "pref-72",
+                "pref-8",
+                "loc-81"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 1.0
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
                 "pref-21"
               ],
               "query_sha256": "5585f6606ca3c87a71840c84417414e3d6412e0aadc15190c8da65dce1aff822",
               "ranked": [
-                "pref-11",
                 "pref-72",
                 "pref-2",
-                "pref-8",
-                "pref-71"
+                "pref-51",
+                "pref-11",
+                "loc-21"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -327,10 +327,10 @@
               "query_sha256": "b1d7c486dbe6b87d5d7fee7f1fd5e59d7ca60d5df49e63e6e8808bf5e1e63022",
               "ranked": [
                 "loc-75",
-                "loc-77",
-                "loc-95",
+                "loc-55",
                 "pref-75",
-                "loc-55"
+                "loc-72",
+                "loc-70"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -344,15 +344,15 @@
               ],
               "query_sha256": "accd5e429d147e952f2098005a084ae7dd51c99eda963375619968926102e967",
               "ranked": [
-                "pref-33",
-                "pref-30",
-                "loc-33",
                 "pref-35",
-                "pref-8"
+                "pref-33",
+                "loc-33",
+                "pref-30",
+                "pref-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 1.0
+              "mrr_at_5": 0.5
             },
             {
               "group": "synthetic",
@@ -363,10 +363,10 @@
               "query_sha256": "d35a2ecbbcd551dc292ead73460b567a3ca3a92cbd2314c6c923e49d8b6ef297",
               "ranked": [
                 "loc-69",
-                "loc-19",
+                "loc-61",
+                "loc-60",
                 "pref-69",
-                "loc-68",
-                "loc-60"
+                "loc-49"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -383,8 +383,8 @@
                 "pref-30",
                 "pref-35",
                 "loc-30",
-                "pref-8",
-                "pref-72"
+                "pref-72",
+                "pref-51"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -399,10 +399,10 @@
               "query_sha256": "1bd599f78c4d9312d2a094225678de42268234751258d77fe1a65dcfae9bbf70",
               "ranked": [
                 "loc-87",
-                "loc-77",
-                "loc-83",
+                "loc-84",
+                "loc-81",
                 "pref-87",
-                "loc-18"
+                "loc-7"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -417,10 +417,10 @@
               "query_sha256": "98a0b50198ae1c4db80173a433a2c4b5237e80f1186b6bf88cd17df23f6efc25",
               "ranked": [
                 "loc-60",
+                "loc-61",
+                "loc-63",
                 "pref-60",
-                "loc-68",
-                "loc-30",
-                "loc-46"
+                "loc-64"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -435,10 +435,10 @@
               "query_sha256": "7bf3b3c282b7ed3b6c24a44d74a3fa53682205bee36f9d3525ad2b3e7e5d20e4",
               "ranked": [
                 "loc-82",
+                "loc-84",
+                "loc-81",
                 "loc-83",
-                "loc-12",
-                "loc-42",
-                "pref-82"
+                "loc-52"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -453,9 +453,9 @@
               "query_sha256": "c7722c3db526d57d22ae6505480b4870c97e5e0e8fb0c0cff367b4a7751b40ea",
               "ranked": [
                 "loc-74",
-                "loc-75",
-                "loc-77",
-                "loc-4",
+                "loc-84",
+                "loc-44",
+                "loc-94",
                 "pref-74"
               ],
               "hit_at_5": 1.0,
@@ -470,15 +470,15 @@
               ],
               "query_sha256": "569db52d008e218a22d97277ae18d48f530b6ab8fa8152aa49d3522d3b9cbd22",
               "ranked": [
-                "pref-82",
                 "pref-72",
-                "loc-82",
+                "pref-82",
                 "pref-84",
-                "pref-8"
+                "pref-2",
+                "loc-82"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 1.0
+              "mrr_at_5": 0.5
             },
             {
               "group": "synthetic",
@@ -490,9 +490,9 @@
               "ranked": [
                 "pref-71",
                 "pref-72",
-                "pref-11",
+                "pref-51",
                 "loc-71",
-                "pref-51"
+                "pref-11"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -507,10 +507,10 @@
               "query_sha256": "bc78410a922113a955d4aa59472abd2e1d4d97dfef5cb268b7c7c411289a47eb",
               "ranked": [
                 "loc-86",
-                "loc-83",
-                "pref-86",
-                "loc-18",
-                "loc-4"
+                "loc-84",
+                "loc-81",
+                "loc-61",
+                "pref-86"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -524,11 +524,11 @@
               ],
               "query_sha256": "da5830ac6ef3922a989fecdede67fe4e06ad44470b57d93178c6506c8fe9177c",
               "ranked": [
-                "pref-8",
                 "pref-51",
                 "pref-72",
-                "pref-71",
-                "loc-50"
+                "pref-35",
+                "loc-50",
+                "pref-2"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -543,14 +543,14 @@
               "query_sha256": "56d6f041e865ce994d462e2f78b28cc876381df0066c1da340cf12740e057db7",
               "ranked": [
                 "pref-51",
-                "pref-71",
                 "pref-61",
-                "pref-11",
-                "pref-72"
+                "pref-72",
+                "pref-71",
+                "pref-11"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.3333333333333333
+              "mrr_at_5": 0.5
             },
             {
               "group": "synthetic",
@@ -561,10 +561,10 @@
               "query_sha256": "7d13fcb21c57ca17a8adf232ac6f18b9804e3933cc7ff171ab85c779a55843a7",
               "ranked": [
                 "pref-91",
-                "pref-71",
-                "pref-11",
                 "pref-51",
-                "loc-91"
+                "pref-72",
+                "loc-91",
+                "pref-11"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -579,10 +579,10 @@
               "query_sha256": "83a135c2befe34c021c635f93078bccb1c8ba10d3a95ed54c5d338f4cd8f1f67",
               "ranked": [
                 "loc-42",
-                "loc-12",
-                "loc-32",
+                "loc-44",
+                "loc-52",
                 "pref-42",
-                "loc-41"
+                "loc-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -596,11 +596,11 @@
               ],
               "query_sha256": "adde08f5f570a2bcbe73e7d9826d1a4450f9eba010d2ccb214d3b9d9b31f8d95",
               "ranked": [
-                "pref-8",
                 "pref-2",
-                "loc-5",
+                "pref-35",
                 "pref-4",
-                "pref-35"
+                "pref-8",
+                "loc-5"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -616,9 +616,9 @@
               "ranked": [
                 "pref-76",
                 "pref-72",
-                "pref-71",
                 "loc-76",
-                "pref-8"
+                "pref-71",
+                "pref-84"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -632,29 +632,11 @@
               ],
               "query_sha256": "c02aff6fc04c21cd4af26fee7ce9cb1c1360cf0cce684e889af0a3ab6583b6c5",
               "ranked": [
-                "pref-8",
                 "pref-0",
-                "pref-30",
                 "pref-2",
-                "pref-11"
-              ],
-              "hit_at_5": 1.0,
-              "recall_at_5": 1.0,
-              "mrr_at_5": 0.5
-            },
-            {
-              "group": "synthetic",
-              "category": "preference",
-              "gold": [
-                "pref-20"
-              ],
-              "query_sha256": "588ba84077622b88fb7fb74beef9f9c7e1dd98ead9a031be5e1dfd859c4b9a4d",
-              "ranked": [
-                "pref-20",
-                "pref-2",
-                "pref-30",
-                "pref-8",
-                "pref-72"
+                "pref-72",
+                "pref-35",
+                "pref-8"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -664,19 +646,37 @@
               "group": "synthetic",
               "category": "preference",
               "gold": [
+                "pref-20"
+              ],
+              "query_sha256": "588ba84077622b88fb7fb74beef9f9c7e1dd98ead9a031be5e1dfd859c4b9a4d",
+              "ranked": [
+                "pref-2",
+                "pref-72",
+                "pref-20",
+                "loc-20",
+                "pref-84"
+              ],
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.3333333333333333
+            },
+            {
+              "group": "synthetic",
+              "category": "preference",
+              "gold": [
                 "pref-78"
               ],
               "query_sha256": "d2368925fd1ed6e16a46763cc3f41e4f0d9014820c0073d75fcd253f9724b0b6",
               "ranked": [
-                "pref-8",
                 "pref-72",
-                "pref-71",
                 "loc-78",
-                "pref-78"
+                "pref-78",
+                "pref-71",
+                "pref-8"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.2
+              "mrr_at_5": 0.3333333333333333
             },
             {
               "group": "synthetic",
@@ -687,10 +687,10 @@
               "query_sha256": "df21e7463c10f700c232317e5b4f30f3b56a01b2699e6d6963dc5c86a0399b0e",
               "ranked": [
                 "loc-71",
-                "loc-77",
-                "loc-75",
+                "loc-81",
+                "loc-61",
                 "pref-71",
-                "loc-13"
+                "loc-70"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -705,10 +705,10 @@
               "query_sha256": "6faf27b19dc829ac1ccd5e7b57a5d4e84625742b6883b87b23c2bdb6ac80795c",
               "ranked": [
                 "loc-34",
-                "loc-4",
-                "loc-30",
-                "loc-38",
-                "pref-34"
+                "loc-44",
+                "loc-94",
+                "pref-34",
+                "loc-84"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -741,10 +741,10 @@
               "query_sha256": "4eadc7e2c8fa48057f7df4544715a8519b1e9f810e64ed80d74a258d69dcc861",
               "ranked": [
                 "loc-51",
-                "loc-53",
-                "loc-13",
-                "loc-75",
-                "pref-51"
+                "loc-61",
+                "loc-52",
+                "loc-55",
+                "loc-58"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -758,11 +758,11 @@
               ],
               "query_sha256": "1091ad60d5bf4f8e647a7e6ca74858878cdd246d716a5f51f4553e85fb3626fc",
               "ranked": [
-                "pref-51",
                 "pref-35",
+                "pref-51",
                 "loc-55",
                 "pref-55",
-                "pref-8"
+                "pref-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -777,10 +777,10 @@
               "query_sha256": "709fffa48e9bc96e140dcd322acfe90cb3e3817a9fbf16467362b884b2dfa42e",
               "ranked": [
                 "loc-35",
-                "loc-75",
-                "loc-95",
-                "loc-38",
-                "pref-35"
+                "loc-55",
+                "pref-35",
+                "loc-44",
+                "loc-34"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -795,9 +795,9 @@
               "query_sha256": "6221233aa7fee3ba3926f43f441403b4b6c4c7668fed22880f35d5c814a21013",
               "ranked": [
                 "loc-93",
-                "loc-13",
+                "loc-94",
+                "loc-3",
                 "loc-83",
-                "loc-95",
                 "pref-93"
               ],
               "hit_at_5": 1.0,
@@ -813,10 +813,10 @@
               "query_sha256": "a10312d8a27e7a31ece646a3b10c3d462f27e766f6d0c3a2881a473c59bea4b7",
               "ranked": [
                 "loc-47",
-                "loc-77",
-                "loc-75",
+                "loc-44",
                 "pref-47",
-                "loc-37"
+                "loc-17",
+                "loc-49"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -832,9 +832,9 @@
               "ranked": [
                 "pref-23",
                 "pref-72",
-                "loc-23",
                 "pref-2",
-                "pref-8"
+                "loc-23",
+                "pref-35"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -849,10 +849,10 @@
               "query_sha256": "d97bf6218f827223ec0ad74301c4de3491c6610c0086f3433522d0d4ed133ad2",
               "ranked": [
                 "loc-11",
-                "loc-13",
-                "loc-12",
-                "loc-19",
-                "loc-18"
+                "loc-81",
+                "loc-61",
+                "loc-18",
+                "pref-11"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -867,10 +867,10 @@
               "query_sha256": "a1af1ade7fd2111d2c31b621acbf20061ecc96daae697411392f8be92c6c3483",
               "ranked": [
                 "pref-27",
-                "pref-8",
                 "pref-72",
-                "loc-27",
-                "pref-71"
+                "pref-2",
+                "pref-35",
+                "loc-27"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -885,10 +885,10 @@
               "query_sha256": "28a4d736fac7962166fd1a1be8e9b948c8270cc96bad805f44a9ff688c4c533c",
               "ranked": [
                 "loc-4",
-                "pref-4",
-                "loc-13",
-                "loc-24",
-                "loc-75"
+                "loc-84",
+                "loc-44",
+                "loc-7",
+                "loc-3"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -902,15 +902,15 @@
               ],
               "query_sha256": "e568be713d5ef696b3ac4abe7f47b33939fc2e04acafa8952e3d5e72cf8a8c96",
               "ranked": [
-                "pref-34",
-                "pref-30",
-                "loc-34",
                 "pref-35",
-                "pref-4"
+                "pref-34",
+                "loc-34",
+                "pref-30",
+                "pref-84"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 1.0
+              "mrr_at_5": 0.5
             },
             {
               "group": "synthetic",
@@ -921,10 +921,10 @@
               "query_sha256": "b643c1d8cb6bcbfb1cf547962bd7617c5a9e6b7507e961fdad79fbdeeddd787b",
               "ranked": [
                 "loc-57",
-                "loc-77",
-                "loc-53",
-                "loc-75",
-                "pref-57"
+                "loc-55",
+                "loc-52",
+                "loc-58",
+                "loc-51"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -939,10 +939,10 @@
               "query_sha256": "e5c9652e586a87cfea882bc103fde91a71bf8a071bdb01640741a3d506b48ff1",
               "ranked": [
                 "pref-44",
-                "loc-44",
                 "pref-84",
+                "loc-44",
                 "pref-4",
-                "pref-30"
+                "pref-51"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -956,10 +956,10 @@
               ],
               "query_sha256": "02c806c4749582088f32a974d149d835bcb82c3918501ebb5064d94ee0e614d5",
               "ranked": [
-                "pref-8",
-                "loc-28",
                 "pref-72",
+                "loc-28",
                 "pref-84",
+                "pref-8",
                 "pref-2"
               ],
               "hit_at_5": 0.0,
@@ -977,8 +977,8 @@
                 "pref-51",
                 "pref-11",
                 "pref-71",
-                "pref-8",
-                "loc-51"
+                "pref-72",
+                "pref-35"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -993,10 +993,10 @@
               "query_sha256": "483f34bf236c3b1a2260804435e03cc74ee27c1c5cfdb0da30e1e6a28f6b40ca",
               "ranked": [
                 "loc-81",
+                "loc-84",
+                "loc-61",
                 "loc-83",
-                "loc-18",
-                "pref-81",
-                "loc-4"
+                "loc-51"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1011,10 +1011,10 @@
               "query_sha256": "a42356dfedce6a5c9888b1acf134e1d5df1552cf0fd8ef60b7b03c526bfac497",
               "ranked": [
                 "pref-48",
-                "pref-8",
                 "loc-48",
                 "pref-84",
-                "pref-51"
+                "pref-51",
+                "pref-8"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1029,10 +1029,10 @@
               "query_sha256": "4018733be28ca4697c3a97d72d211a5e61dbc9fc1d05a0af4b21967bb125c65a",
               "ranked": [
                 "loc-1",
-                "loc-13",
                 "loc-18",
                 "pref-1",
-                "loc-4"
+                "loc-61",
+                "loc-13"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1047,10 +1047,10 @@
               "query_sha256": "d445290ac9fc7deb5044e4f281b8fcba03ef1f3adc478a47c0c37bdb8a1d895b",
               "ranked": [
                 "pref-11",
-                "pref-8",
-                "pref-71",
+                "pref-72",
                 "loc-10",
-                "pref-30"
+                "pref-71",
+                "pref-2"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -1066,9 +1066,9 @@
               "ranked": [
                 "pref-35",
                 "pref-51",
+                "pref-72",
                 "loc-65",
-                "pref-8",
-                "pref-72"
+                "pref-84"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -1083,10 +1083,10 @@
               "query_sha256": "c3c42f1a923418c450dc1dcd5eb019510b19c86ae204c472c842929f91786afb",
               "ranked": [
                 "pref-4",
-                "pref-8",
-                "loc-4",
                 "pref-2",
-                "pref-84"
+                "loc-4",
+                "pref-84",
+                "pref-8"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1101,10 +1101,10 @@
               "query_sha256": "9496ba9ac4c1ae33a95f2e4db60ab68eaf8b0123f99906d47be3c64baf6b2a9b",
               "ranked": [
                 "loc-43",
+                "loc-44",
                 "loc-13",
-                "loc-53",
                 "pref-43",
-                "loc-42"
+                "loc-3"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1118,11 +1118,11 @@
               ],
               "query_sha256": "5f33b548f40c00b69b7219acc09660e31ce151678e56ba5d4b19cbb34b64edb3",
               "ranked": [
-                "pref-8",
-                "pref-11",
                 "loc-19",
+                "pref-11",
+                "pref-35",
                 "pref-72",
-                "pref-71"
+                "pref-8"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -1137,14 +1137,14 @@
               "query_sha256": "910c98454927ee75fd73f8c32d5b38bc49017c38bc6a284e874603ee2df100e1",
               "ranked": [
                 "pref-72",
-                "pref-71",
-                "pref-8",
                 "loc-79",
-                "pref-79"
+                "pref-71",
+                "pref-84",
+                "pref-35"
               ],
-              "hit_at_5": 1.0,
-              "recall_at_5": 1.0,
-              "mrr_at_5": 0.2
+              "hit_at_5": 0.0,
+              "recall_at_5": 0.0,
+              "mrr_at_5": 0.0
             },
             {
               "group": "synthetic",
@@ -1155,10 +1155,10 @@
               "query_sha256": "e1919951474c49bebbb940f5a76720cdc88e9b365581a925c44c91b608c2460a",
               "ranked": [
                 "loc-39",
-                "loc-30",
-                "loc-38",
-                "loc-13",
-                "pref-39"
+                "pref-39",
+                "loc-93",
+                "loc-94",
+                "loc-49"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1173,10 +1173,10 @@
               "query_sha256": "40fa8cd31b267e0fca87af335d341657c7ad4ea32d9840cf9b729c56e29568ef",
               "ranked": [
                 "pref-66",
-                "loc-66",
                 "pref-72",
-                "pref-8",
-                "pref-51"
+                "loc-66",
+                "pref-84",
+                "pref-35"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1191,10 +1191,10 @@
               "query_sha256": "b41846f8980ecc52a917054477041d31e92eac40fcedd4fcc50d99b393d6ea38",
               "ranked": [
                 "pref-14",
-                "pref-11",
-                "loc-14",
+                "pref-84",
                 "pref-4",
-                "pref-84"
+                "loc-14",
+                "pref-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1210,8 +1210,8 @@
               "ranked": [
                 "pref-51",
                 "pref-72",
-                "loc-52",
                 "pref-2",
+                "loc-52",
                 "pref-52"
               ],
               "hit_at_5": 1.0,
@@ -1228,13 +1228,13 @@
               "ranked": [
                 "pref-8",
                 "loc-18",
-                "pref-11",
                 "pref-18",
-                "pref-72"
+                "pref-72",
+                "pref-11"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.25
+              "mrr_at_5": 0.3333333333333333
             },
             {
               "group": "synthetic",
@@ -1245,9 +1245,9 @@
               "query_sha256": "9bf05fadf295c06e32b329d10ebac9cb23d04d6c09ccd1fd8d5c4dabf23eb681",
               "ranked": [
                 "loc-92",
-                "loc-12",
-                "loc-95",
                 "loc-93",
+                "loc-94",
+                "loc-52",
                 "pref-92"
               ],
               "hit_at_5": 1.0,
@@ -1264,9 +1264,9 @@
               "ranked": [
                 "loc-46",
                 "pref-46",
+                "pref-35",
                 "pref-51",
-                "pref-84",
-                "pref-8"
+                "pref-84"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1283,8 +1283,8 @@
                 "pref-84",
                 "loc-94",
                 "pref-4",
-                "pref-8",
-                "pref-91"
+                "pref-72",
+                "pref-35"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -1298,15 +1298,15 @@
               ],
               "query_sha256": "1b135a77e29616a5c7e1f8d89e6c2906fc1759fd17d6856a94558ee299cbf98b",
               "ranked": [
-                "pref-8",
                 "pref-7",
-                "loc-7",
                 "pref-2",
+                "pref-8",
+                "loc-7",
                 "pref-4"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.5
+              "mrr_at_5": 1.0
             },
             {
               "group": "synthetic",
@@ -1316,11 +1316,11 @@
               ],
               "query_sha256": "21ea6230ba729e68eba34a95ade6f28333836a7d71a1634059bd22888fae94aa",
               "ranked": [
-                "pref-30",
                 "pref-35",
-                "pref-71",
+                "pref-30",
+                "pref-51",
                 "loc-31",
-                "pref-51"
+                "pref-71"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -1335,9 +1335,9 @@
               "query_sha256": "647cdcebd009a190eeb5f634a80a29de267e8a1591619ab636727139fdb9a664",
               "ranked": [
                 "loc-2",
-                "loc-12",
-                "loc-4",
-                "loc-22",
+                "loc-7",
+                "loc-52",
+                "loc-3",
                 "pref-2"
               ],
               "hit_at_5": 1.0,
@@ -1352,11 +1352,11 @@
               ],
               "query_sha256": "6a648b0de7dbb4b9eabc91482acb6409b302e319671c8807484d1368fa22ee3a",
               "ranked": [
+                "pref-35",
                 "pref-30",
                 "loc-37",
-                "pref-35",
                 "pref-37",
-                "pref-8"
+                "pref-72"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1371,10 +1371,10 @@
               "query_sha256": "a564674521e0dcd1d64e7e06c0a7a786dcccfb7737de028d922c2dc0039105bd",
               "ranked": [
                 "pref-47",
-                "pref-71",
-                "loc-47",
                 "pref-72",
-                "pref-8"
+                "loc-47",
+                "pref-51",
+                "pref-35"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1389,9 +1389,9 @@
               "query_sha256": "a5462c1e8de98d10834eb62482ed9a8edf917523c807fca4a41235c621f2e5ca",
               "ranked": [
                 "loc-89",
-                "loc-83",
-                "loc-18",
-                "loc-19",
+                "loc-84",
+                "loc-81",
+                "loc-93",
                 "pref-89"
               ],
               "hit_at_5": 1.0,
@@ -1407,10 +1407,10 @@
               "query_sha256": "caafde54256f636f37617451cc6fc15508dc0a31f08d9311f3dfb52d3cb95d93",
               "ranked": [
                 "loc-67",
-                "loc-77",
-                "loc-75",
-                "loc-68",
-                "loc-60"
+                "loc-61",
+                "loc-60",
+                "loc-64",
+                "loc-63"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1425,10 +1425,10 @@
               "query_sha256": "53ecaeb73404077470082dc99457e962f8b0cda35f89b74964b14ca4749c79a8",
               "ranked": [
                 "pref-11",
-                "pref-71",
-                "pref-8",
                 "pref-51",
-                "pref-72"
+                "pref-71",
+                "pref-72",
+                "pref-2"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1442,11 +1442,11 @@
               ],
               "query_sha256": "23b1f01cd330dfb8dd2fe492ce35452ace23774f6f339b677638fd15e2853e01",
               "ranked": [
-                "pref-8",
                 "pref-84",
-                "loc-89",
                 "pref-72",
-                "pref-71"
+                "loc-89",
+                "pref-8",
+                "pref-35"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -1461,10 +1461,10 @@
               "query_sha256": "1cb4e1694bb3f570cb428ea7e404cd565a4ab88eb201018b47172947835b8c54",
               "ranked": [
                 "loc-37",
-                "loc-38",
-                "loc-77",
-                "loc-30",
-                "pref-37"
+                "loc-44",
+                "pref-37",
+                "loc-34",
+                "loc-39"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1479,10 +1479,10 @@
               "query_sha256": "fbb9bdcb1b1fc002cb129b7c7df5905722ede73129f2eea5b1d0a796d7562636",
               "ranked": [
                 "pref-13",
-                "pref-8",
                 "loc-13",
+                "pref-72",
                 "pref-11",
-                "pref-72"
+                "pref-35"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1497,10 +1497,10 @@
               "query_sha256": "ad8d269410518a1db3555c52e5e1518165711e91c6b3415a316a31b78e407cc2",
               "ranked": [
                 "loc-49",
-                "loc-19",
+                "loc-44",
                 "pref-49",
-                "loc-13",
-                "pref-39"
+                "loc-59",
+                "loc-94"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1514,11 +1514,11 @@
               ],
               "query_sha256": "ba5d454ba4a5bc34dc956797b98d41a62739323381008bfb0969bd08b1d40fb2",
               "ranked": [
-                "pref-30",
-                "loc-36",
                 "pref-35",
-                "pref-8",
-                "pref-72"
+                "loc-36",
+                "pref-30",
+                "pref-72",
+                "pref-51"
               ],
               "hit_at_5": 0.0,
               "recall_at_5": 0.0,
@@ -1533,10 +1533,10 @@
               "query_sha256": "1311fddcd964599ec45ace4e0306d85eb98c2e8110ad86065366bfd158aaa6e1",
               "ranked": [
                 "loc-45",
-                "loc-75",
+                "loc-44",
+                "loc-55",
                 "pref-45",
-                "loc-95",
-                "loc-46"
+                "loc-65"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1550,15 +1550,15 @@
               ],
               "query_sha256": "66e7d9c0f3fc376674b0202e826808e46bd87f4e3d2644d6462c794b2e274ac2",
               "ranked": [
-                "pref-8",
                 "pref-1",
-                "pref-11",
                 "loc-1",
-                "pref-30"
+                "pref-35",
+                "pref-11",
+                "pref-2"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
-              "mrr_at_5": 0.5
+              "mrr_at_5": 1.0
             },
             {
               "group": "synthetic",
@@ -1569,9 +1569,9 @@
               "query_sha256": "042879af7adf4bf4440f5106bb5e2b77a2f61cbf3e808f89b0fc72c118794b85",
               "ranked": [
                 "loc-24",
+                "loc-84",
+                "loc-44",
                 "loc-28",
-                "loc-4",
-                "loc-22",
                 "pref-24"
               ],
               "hit_at_5": 1.0,
@@ -1586,15 +1586,15 @@
               ],
               "query_sha256": "cc7e7247a53a67c2606790dc3ae8bb63aef7ffcf382d96793727a048146dd2b4",
               "ranked": [
-                "pref-8",
-                "pref-11",
+                "pref-72",
                 "loc-17",
-                "pref-71",
-                "pref-72"
+                "pref-11",
+                "pref-17",
+                "pref-8"
               ],
-              "hit_at_5": 0.0,
-              "recall_at_5": 0.0,
-              "mrr_at_5": 0.0
+              "hit_at_5": 1.0,
+              "recall_at_5": 1.0,
+              "mrr_at_5": 0.25
             },
             {
               "group": "synthetic",
@@ -1605,10 +1605,10 @@
               "query_sha256": "64654a90cb662d4e5fa6c622622731ce6d70f1af92e01032a3c4c4a42208c49f",
               "ranked": [
                 "loc-33",
-                "loc-13",
-                "loc-30",
-                "loc-38",
-                "loc-53"
+                "loc-3",
+                "loc-93",
+                "pref-33",
+                "loc-13"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1623,10 +1623,10 @@
               "query_sha256": "de515f5bfa92b05d28d1782f7ab6f975de5ab731150fd1d93c03b2ca5981e800",
               "ranked": [
                 "loc-68",
+                "loc-61",
+                "loc-60",
                 "loc-18",
-                "pref-68",
-                "loc-48",
-                "loc-28"
+                "pref-68"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1641,10 +1641,10 @@
               "query_sha256": "e99fad5223db5d82c23868eb30267fad06f3e861ebb2bdf7d9371d77b3053e90",
               "ranked": [
                 "loc-38",
+                "loc-34",
                 "loc-18",
-                "loc-30",
                 "pref-38",
-                "loc-37"
+                "loc-39"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1659,10 +1659,10 @@
               "query_sha256": "48f5dbd47ae1a800f6bbb25bf272ef6a58d4df8df35fb910c70b74eda6131bb7",
               "ranked": [
                 "loc-76",
-                "loc-75",
-                "loc-77",
-                "loc-13",
-                "loc-46"
+                "loc-61",
+                "loc-70",
+                "loc-72",
+                "loc-16"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1677,10 +1677,10 @@
               "query_sha256": "50185db89d57fafc16207d498c89d24d41a055a6dcc6131b4f8d2a29ad6498bf",
               "ranked": [
                 "loc-64",
-                "loc-4",
-                "pref-64",
+                "loc-44",
+                "loc-61",
                 "loc-60",
-                "loc-68"
+                "loc-84"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1696,9 +1696,9 @@
               "ranked": [
                 "pref-25",
                 "pref-35",
+                "pref-72",
                 "loc-25",
-                "pref-8",
-                "pref-72"
+                "pref-2"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1713,10 +1713,10 @@
               "query_sha256": "3f1b57932fe076c2aa799044d3102e6a413b1c6d479785d8da645aba9391dd7a",
               "ranked": [
                 "pref-15",
-                "pref-8",
-                "pref-11",
+                "pref-35",
                 "loc-15",
-                "pref-35"
+                "pref-51",
+                "pref-11"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1731,10 +1731,10 @@
               "query_sha256": "1c822029c5d74d4f002c91163491b7158d91438c6bcad7c858b690be1cf6e808",
               "ranked": [
                 "loc-22",
-                "loc-12",
+                "loc-52",
                 "loc-28",
                 "pref-22",
-                "loc-13"
+                "loc-84"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1750,9 +1750,9 @@
               "ranked": [
                 "loc-20",
                 "loc-28",
-                "loc-22",
-                "loc-12",
-                "loc-13"
+                "loc-60",
+                "loc-84",
+                "loc-22"
               ],
               "hit_at_5": 1.0,
               "recall_at_5": 1.0,
@@ -1776,9 +1776,9 @@
           "hit_at_5": 1.0,
           "recall_at_5": 0.9166666666666666,
           "mrr_at_5": 1.0,
-          "latency_p50_ms": 4753.483499499964,
-          "latency_p95_ms": 5763.296584750009,
-          "ingest_ops_sec": 9.78551512921171,
+          "latency_p50_ms": 3395.6364309999854,
+          "latency_p95_ms": 4037.65338674998,
+          "ingest_ops_sec": 13.588550452933365,
           "unmapped_hits": 0,
           "returned_hits": 30,
           "evidence": [
@@ -1906,10 +1906,10 @@
       "embedding_revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
       "sentence_transformers": "5.7.0",
       "python": "3.11.18",
-      "cpu": "AMD EPYC 9V74 80-Core Processor",
-      "platform": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
-      "commit": "a3761be668f5c215c884b45d689f4da126024b97",
-      "run_id": "51974313122",
+      "cpu": "Intel(R) Xeon(R) 6975P-C",
+      "platform": "Linux-7.0.0-1021-aws-x86_64-with-glibc2.43",
+      "commit": "057266cd8c8e49c1be7fb1c4d26c1f97f09b739b",
+      "run_id": "52027899633",
       "dataset_sha256": {
         "longmemeval": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
       },
@@ -1921,9 +1921,9 @@
           "hit_at_5": 0.7604166666666666,
           "recall_at_5": 0.7604166666666666,
           "mrr_at_5": 0.6144097222222222,
-          "latency_p50_ms": 19.692776500008335,
-          "latency_p95_ms": 25.769697999990626,
-          "ingest_ops_sec": 35.114193770412435,
+          "latency_p50_ms": 11.622483499991176,
+          "latency_p95_ms": 18.32437999998149,
+          "ingest_ops_sec": 86.02749253524571,
           "unmapped_hits": 0,
           "returned_hits": 480,
           "evidence": [
@@ -3664,9 +3664,9 @@
           "hit_at_5": 0.8333333333333334,
           "recall_at_5": 0.75,
           "mrr_at_5": 0.8333333333333334,
-          "latency_p50_ms": 21.450785999974187,
-          "latency_p95_ms": 28.497197250004547,
-          "ingest_ops_sec": 10.36291320098885,
+          "latency_p50_ms": 16.4296689999901,
+          "latency_p95_ms": 17.404960000021674,
+          "ingest_ops_sec": 23.160354497553065,
           "unmapped_hits": 0,
           "returned_hits": 30,
           "evidence": [
@@ -3794,10 +3794,10 @@
       "embedding_revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
       "sentence_transformers": "5.7.0",
       "python": "3.11.18",
-      "cpu": "AMD EPYC 9V45 96-Core Processor",
+      "cpu": "AMD EPYC 9V74 80-Core Processor",
       "platform": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
-      "commit": "a3761be668f5c215c884b45d689f4da126024b97",
-      "run_id": "51974313122",
+      "commit": "057266cd8c8e49c1be7fb1c4d26c1f97f09b739b",
+      "run_id": "52027899633",
       "dataset_sha256": {
         "longmemeval": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
       },
@@ -3809,9 +3809,9 @@
           "hit_at_5": 0.7604166666666666,
           "recall_at_5": 0.7604166666666666,
           "mrr_at_5": 0.6144097222222222,
-          "latency_p50_ms": 16.733063000003767,
-          "latency_p95_ms": 17.827995499992255,
-          "ingest_ops_sec": 79.2370328614985,
+          "latency_p50_ms": 19.495232999986456,
+          "latency_p95_ms": 20.08175674999535,
+          "ingest_ops_sec": 64.38303988519812,
           "unmapped_hits": 0,
           "returned_hits": 480,
           "evidence": [
@@ -5552,9 +5552,9 @@
           "hit_at_5": 0.8333333333333334,
           "recall_at_5": 0.75,
           "mrr_at_5": 0.8333333333333334,
-          "latency_p50_ms": 25.095311000001175,
-          "latency_p95_ms": 40.08714099998656,
-          "ingest_ops_sec": 17.911331163795502,
+          "latency_p50_ms": 30.235848999978998,
+          "latency_p95_ms": 36.21336399999109,
+          "ingest_ops_sec": 16.136736408613025,
           "unmapped_hits": 0,
           "returned_hits": 30,
           "evidence": [
@@ -5682,10 +5682,10 @@
       "embedding_revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
       "sentence_transformers": "5.7.0",
       "python": "3.11.18",
-      "cpu": "AMD EPYC 9V74 80-Core Processor",
+      "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
       "platform": "Linux-7.0.0-1024-azure-x86_64-with-glibc2.43",
-      "commit": "a3761be668f5c215c884b45d689f4da126024b97",
-      "run_id": "51974313122",
+      "commit": "057266cd8c8e49c1be7fb1c4d26c1f97f09b739b",
+      "run_id": "52027899633",
       "dataset_sha256": {
         "longmemeval": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
       },
@@ -5697,9 +5697,9 @@
           "hit_at_5": 1.0,
           "recall_at_5": 1.0,
           "mrr_at_5": 0.694444444444445,
-          "latency_p50_ms": 12.044706500006441,
-          "latency_p95_ms": 22.192639499976963,
-          "ingest_ops_sec": 39.77659650254594,
+          "latency_p50_ms": 9.46810400000686,
+          "latency_p95_ms": 20.096005750019685,
+          "ingest_ops_sec": 28.870031096845832,
           "unmapped_hits": 0,
           "returned_hits": 480,
           "evidence": [
@@ -7440,9 +7440,9 @@
           "hit_at_5": 1.0,
           "recall_at_5": 0.9166666666666666,
           "mrr_at_5": 0.8666666666666667,
-          "latency_p50_ms": 44.96945700000765,
-          "latency_p95_ms": 162.53485299999682,
-          "ingest_ops_sec": 63.459926833237766,
+          "latency_p50_ms": 44.51928449998377,
+          "latency_p95_ms": 101.10154350002176,
+          "ingest_ops_sec": 48.09903186531183,
           "unmapped_hits": 0,
           "returned_hits": 30,
           "evidence": [

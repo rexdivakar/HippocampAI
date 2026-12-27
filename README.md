@@ -1,8 +1,8 @@
 <!-- HIPPOCAMPAI_COMPARISON_PUBLISHER -->
 # HippocampAI memory retrieval comparison
 
-Profile: **research** | Generated: 2026-12-26T16:31:30.868495+00:00 | Commit: `a3761be668f5c215c884b45d689f4da126024b97`
-[GitHub Actions run 51974313122](https://github.com/rexdivakar/HippocampAI/actions/runs/51974313122)
+Profile: **research** | Generated: 2026-12-27T00:04:10.955497+00:00 | Commit: `057266cd8c8e49c1be7fb1c4d26c1f97f09b739b`
+[GitHub Actions run 52027899633](https://github.com/rexdivakar/HippocampAI/actions/runs/52027899633)
 
 ![Evidence recall and latency comparison](comparison.svg)
 
@@ -14,28 +14,28 @@ The LoCoMo and LongMemEval-S rows are fixed **evidence-retrieval subsets**, not 
 
 | Backend | Records | Questions | Hit@5 ↑ | Recall@5 ↑ | MRR@5 ↑ | P50 ms ↓ | P95 ms ↓ | Adds/s ↑ | Unmapped hits |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| HippocampAI | 288 | 96 | 86.5% | 86.5% | 0.775 | 391.67 | 633.93 | 22.37 | 0/480 |
-| Mem0 OSS | 288 | 96 | 76.0% | 76.0% | 0.614 | 19.69 | 25.77 | 35.11 | 0/480 |
-| LangGraph InMemoryStore | 288 | 96 | 76.0% | 76.0% | 0.614 | 16.73 | 17.83 | 79.24 | 0/480 |
-| Zep/Graphiti OSS (Neo4j) | 288 | 96 | 100.0% | 100.0% | 0.694 | 12.04 | 22.19 | 39.78 | 0/480 |
+| HippocampAI | 288 | 96 | 86.5% | 86.5% | 0.762 | 291.40 | 402.20 | 33.53 | 0/480 |
+| Mem0 OSS | 288 | 96 | 76.0% | 76.0% | 0.614 | 11.62 | 18.32 | 86.03 | 0/480 |
+| LangGraph InMemoryStore | 288 | 96 | 76.0% | 76.0% | 0.614 | 19.50 | 20.08 | 64.38 | 0/480 |
+| Zep/Graphiti OSS (Neo4j) | 288 | 96 | 100.0% | 100.0% | 0.694 | 9.47 | 20.10 | 28.87 | 0/480 |
 
 ## longmemeval
 
 | Backend | Records | Questions | Hit@5 ↑ | Recall@5 ↑ | MRR@5 ↑ | P50 ms ↓ | P95 ms ↓ | Adds/s ↑ | Unmapped hits |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| HippocampAI | 4125 | 6 | 100.0% | 91.7% | 1.000 | 4753.48 | 5763.30 | 9.79 | 0/30 |
-| Mem0 OSS | 4125 | 6 | 83.3% | 75.0% | 0.833 | 21.45 | 28.50 | 10.36 | 0/30 |
-| LangGraph InMemoryStore | 4125 | 6 | 83.3% | 75.0% | 0.833 | 25.10 | 40.09 | 17.91 | 0/30 |
-| Zep/Graphiti OSS (Neo4j) | 4125 | 6 | 100.0% | 91.7% | 0.867 | 44.97 | 162.53 | 63.46 | 0/30 |
+| HippocampAI | 4125 | 6 | 100.0% | 91.7% | 1.000 | 3395.64 | 4037.65 | 13.59 | 0/30 |
+| Mem0 OSS | 4125 | 6 | 83.3% | 75.0% | 0.833 | 16.43 | 17.40 | 23.16 | 0/30 |
+| LangGraph InMemoryStore | 4125 | 6 | 83.3% | 75.0% | 0.833 | 30.24 | 36.21 | 16.14 | 0/30 |
+| Zep/Graphiti OSS (Neo4j) | 4125 | 6 | 100.0% | 91.7% | 0.867 | 44.52 | 101.10 | 48.10 | 0/30 |
 
 Zep Cloud is not shown in this run because the repository `ZEP_API_KEY` secret is not configured; Zep/Graphiti OSS is included above.
 
 ## Environment
 
-- **HippocampAI 0.6.1** — AMD EPYC 7763 64-Core Processor; Python 3.11.18; sentence-transformers 5.7.0.
-- **Mem0 OSS 2.2.1** — AMD EPYC 9V74 80-Core Processor; Python 3.11.18; sentence-transformers 5.7.0.
-- **LangGraph InMemoryStore 4.4.2** — AMD EPYC 9V45 96-Core Processor; Python 3.11.18; sentence-transformers 5.7.0.
-- **Zep/Graphiti OSS (Neo4j) 1.0.1** — AMD EPYC 9V74 80-Core Processor; Python 3.11.18; sentence-transformers 5.7.0.
+- **HippocampAI 0.6.1** — AMD EPYC 9V45 96-Core Processor; Python 3.11.18; sentence-transformers 5.7.0.
+- **Mem0 OSS 2.2.1** — Intel(R) Xeon(R) 6975P-C; Python 3.11.18; sentence-transformers 5.7.0.
+- **LangGraph InMemoryStore 4.4.2** — AMD EPYC 9V74 80-Core Processor; Python 3.11.18; sentence-transformers 5.7.0.
+- **Zep/Graphiti OSS (Neo4j) 1.0.1** — Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz; Python 3.11.18; sentence-transformers 5.7.0.
 
 Embedding: `BAAI/bge-small-en-v1.5@5c38ec7c405ec4b44b94cc5a9bb96e735b38267a`.
 

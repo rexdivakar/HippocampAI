@@ -2,7 +2,7 @@
 <title>Memory retrieval comparison: measured Recall@5 and P95 latency</title>
 <rect width="1050" height="745" rx="14" fill="#101827"/>
 <text x="25" y="33" font-family="Arial,sans-serif" font-size="25" fill="#e2e8f0">HippocampAI | Memory retrieval benchmark</text>
-<text x="25" y="60" font-family="Arial,sans-serif" font-size="15" fill="#e2e8f0">RESEARCH • 2026-12-26 UTC • commit a3761be668 • top 5 • no-LLM mode</text>
+<text x="25" y="60" font-family="Arial,sans-serif" font-size="15" fill="#e2e8f0">RESEARCH • 2026-12-27 UTC • commit 057266cd8c • top 5 • no-LLM mode</text>
 <text x="25" y="85" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">Separate hosted runners; HippocampAI/Mem0 use Qdrant, LangGraph volatile memory, Zep/Graphiti Neo4j.</text>
 <text x="250" y="117" font-family="Arial,sans-serif" font-size="16" fill="#e2e8f0">Evidence recall@5  ↑</text>
 <text x="670" y="117" font-family="Arial,sans-serif" font-size="16" fill="#e2e8f0">Recall latency P95 (ms)  ↓</text>
@@ -11,43 +11,43 @@
 <rect x="250" y="167" width="242.08" height="22" rx="3" fill="#38bdf8"/>
 <text x="500.08333333333337" y="184" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">86.5%</text>
 <rect x="670" y="167" width="260.00" height="22" rx="3" fill="#38bdf8"/>
-<text x="938.0" y="184" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">633.9 ms</text>
+<text x="938.0" y="184" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">402.2 ms</text>
 <text x="25" y="225" font-family="Arial,sans-serif" font-size="14" fill="#a78bfa">Mem0 OSS</text>
 <rect x="250" y="207" width="212.92" height="22" rx="3" fill="#a78bfa"/>
 <text x="470.91666666666663" y="224" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">76.0%</text>
-<rect x="670" y="207" width="10.57" height="22" rx="3" fill="#a78bfa"/>
-<text x="688.5692350908489" y="224" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">25.8 ms</text>
+<rect x="670" y="207" width="11.85" height="22" rx="3" fill="#a78bfa"/>
+<text x="689.845789516763" y="224" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">18.3 ms</text>
 <text x="25" y="265" font-family="Arial,sans-serif" font-size="14" fill="#34d399">LangGraph InMemoryStore</text>
 <rect x="250" y="247" width="212.92" height="22" rx="3" fill="#34d399"/>
 <text x="470.91666666666663" y="264" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">76.0%</text>
-<rect x="670" y="247" width="7.31" height="22" rx="3" fill="#34d399"/>
-<text x="685.3120094631331" y="264" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">17.8 ms</text>
+<rect x="670" y="247" width="12.98" height="22" rx="3" fill="#34d399"/>
+<text x="690.981845147695" y="264" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">20.1 ms</text>
 <text x="25" y="305" font-family="Arial,sans-serif" font-size="14" fill="#fb923c">Zep/Graphiti OSS (Neo4j)</text>
 <rect x="250" y="287" width="280.00" height="22" rx="3" fill="#fb923c"/>
 <text x="538.0" y="304" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">100.0%</text>
-<rect x="670" y="287" width="9.10" height="22" rx="3" fill="#fb923c"/>
-<text x="687.102133217153" y="304" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">22.2 ms</text>
+<rect x="670" y="287" width="12.99" height="22" rx="3" fill="#fb923c"/>
+<text x="690.9910564091464" y="304" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">20.1 ms</text>
 <text x="25" y="413" font-family="Arial,sans-serif" font-size="13" fill="#e2e8f0">Recall = fraction of labeled supporting evidence; not answer accuracy.</text>
 <text x="25" y="435" font-family="Arial,sans-serif" font-size="19" fill="#e2e8f0">longmemeval (6 questions)</text>
 <text x="25" y="475" font-family="Arial,sans-serif" font-size="14" fill="#38bdf8">HippocampAI</text>
 <rect x="250" y="457" width="256.67" height="22" rx="3" fill="#38bdf8"/>
 <text x="514.6666666666666" y="474" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">91.7%</text>
 <rect x="670" y="457" width="260.00" height="22" rx="3" fill="#38bdf8"/>
-<text x="938.0" y="474" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">5763.3 ms</text>
+<text x="938.0" y="474" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">4037.7 ms</text>
 <text x="25" y="515" font-family="Arial,sans-serif" font-size="14" fill="#a78bfa">Mem0 OSS</text>
 <rect x="250" y="497" width="210.00" height="22" rx="3" fill="#a78bfa"/>
 <text x="468.0" y="514" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">75.0%</text>
-<rect x="670" y="497" width="1.29" height="22" rx="3" fill="#a78bfa"/>
-<text x="679.2855960431755" y="514" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">28.5 ms</text>
+<rect x="670" y="497" width="1.12" height="22" rx="3" fill="#a78bfa"/>
+<text x="679.1207721828862" y="514" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">17.4 ms</text>
 <text x="25" y="555" font-family="Arial,sans-serif" font-size="14" fill="#34d399">LangGraph InMemoryStore</text>
 <rect x="250" y="537" width="210.00" height="22" rx="3" fill="#34d399"/>
 <text x="468.0" y="554" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">75.0%</text>
-<rect x="670" y="537" width="1.81" height="22" rx="3" fill="#34d399"/>
-<text x="679.8084539823225" y="554" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">40.1 ms</text>
+<rect x="670" y="537" width="2.33" height="22" rx="3" fill="#34d399"/>
+<text x="680.3319175120122" y="554" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">36.2 ms</text>
 <text x="25" y="595" font-family="Arial,sans-serif" font-size="14" fill="#fb923c">Zep/Graphiti OSS (Neo4j)</text>
 <rect x="250" y="577" width="256.67" height="22" rx="3" fill="#fb923c"/>
 <text x="514.6666666666666" y="594" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">91.7%</text>
-<rect x="670" y="577" width="7.33" height="22" rx="3" fill="#fb923c"/>
-<text x="685.3324461371325" y="594" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">162.5 ms</text>
+<rect x="670" y="577" width="6.51" height="22" rx="3" fill="#fb923c"/>
+<text x="684.510316461603" y="594" font-family="Arial,sans-serif" font-size="14" fill="#e2e8f0">101.1 ms</text>
 <text x="25" y="703" font-family="Arial,sans-serif" font-size="13" fill="#e2e8f0">Recall = fraction of labeled supporting evidence; not answer accuracy.</text>
 </svg>
