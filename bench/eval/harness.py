@@ -515,6 +515,7 @@ class EvalHarness:
         source_messages_total = 0
         unique_memory_ids = 0
         cuts = tuple(sorted(set(config.cutoffs) | {config.k}))
+        retrieval_k = max(cuts)
 
         for sample in dataset.load():
             if config.max_samples is not None and num_samples >= config.max_samples:
@@ -570,7 +571,7 @@ class EvalHarness:
             for q in selected_questions:
                 def _retrieve(q: EvalQuestion = q) -> Any:
                     return self.client.recall(
-                        query=q.question, user_id=user_id, k=config.k
+                        query=q.question, user_id=user_id, k=retrieval_k
                     )
 
                 retrieved, latency_ms, retrieval_error = _call_with_timeout(

@@ -594,3 +594,30 @@ def test_ingest_batch_and_session_grouping_modes():
     with pytest.raises(ValueError):
         EvalHarness(sequential)._ingest(sample, "user", "fact", ingest_mode="invalid")
 
+def test_cutoff_larger_than_k_retrieves_up_to_max_cutoff():
+    class RecordingClient(_FakeClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.requested_k: list[int] = []
+
+        def recall(self, query: str, user_id: str, k: int):
+            self.requested_k.append(k)
+            return super().recall(query, user_id, k)
+
+    sample = EvalSample(
+        "large-cutoff",
+        [EvalSession("s1", [EvalMessage("alice", "fact", "m1")])],
+        [EvalQuestion("q", "query", "fact", "single_hop", ["m1"], evidence_sessions=["s1"])],
+    )
+    client = RecordingClient()
+    report = EvalHarness(client, engine_name="fake").run(
+        _Dataset(sample),
+        EvalConfig(k=5, do_qa=False, cutoffs=(1, 5, 20), stats_samples=5),
+    )
+    assert client.requested_k == [20]
+    assert report.k == 5
+    assert report.cuts == [1, 5, 20]
+    assert report.overall["recall_at_20"] == pytest.approx(1.0)
+    assert report.overall["recall_at_k"] == pytest.approx(1.0)
+    assert len(report.results[0].retrieved_ids or []) == 1  # only one stored record
+

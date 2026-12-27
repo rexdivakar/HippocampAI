@@ -142,6 +142,7 @@ def run_beir(
         ingest_mode="document",
     )
     cuts = tuple(sorted(set(cutoffs) | {k}))
+    retrieval_k = max(cuts)
     failures: list[dict[str, Any]] = []
     results: list[QuestionResult] = []
     doc_to_mem: dict[str, str] = {}
@@ -179,7 +180,7 @@ def run_beir(
         query_text = queries[query_id]
 
         def _retrieve(q: str = query_text) -> Any:
-            return engine.recall(query=q, user_id="beir-corpus", k=k)
+            return engine.recall(query=q, user_id="beir-corpus", k=retrieval_k)
 
         retrieved, latency_ms, error = _call_with_timeout(
             _retrieve,
