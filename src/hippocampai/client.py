@@ -1,8 +1,11 @@
 """Main MemoryClient - public API."""
 
+import hashlib
+import json
 import logging
 import os
 import socket
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 from uuid import uuid4
@@ -22,7 +25,7 @@ from hippocampai.consistency import (
 )
 from hippocampai.consistency.errors import StaleOperationError
 from hippocampai.consistency.forgetting import scrub_registered_exports
-from hippocampai.core.contracts import create_engine_repositories
+from hippocampai.core.contracts import create_engine_repositories, resolve_lexical_db_path
 from hippocampai.embed.embedder import get_embedder
 from hippocampai.graph import RelationType
 from hippocampai.graph.knowledge_graph import KnowledgeGraph
@@ -275,6 +278,11 @@ class MemoryClient:
             batch_size=getattr(self.config, "rerank_batch_size", 32),
             concurrency=getattr(self.config, "rerank_concurrency", 1),
             device=getattr(self.config, "rerank_device", None),
+            queue_timeout_ms=getattr(self.config, "rerank_queue_timeout_ms", 50.0),
+            max_pair_tokens=getattr(self.config, "rerank_max_pair_tokens", 128),
+            preload=bool(getattr(self.config, "rerank_preload", False)),
+            backend=getattr(self.config, "rerank_backend", "torch"),
+            int8=bool(getattr(self.config, "rerank_int8", False)),
         )
 
         self.retriever = HybridRetriever(
@@ -292,12 +300,27 @@ class MemoryClient:
             bm25_max_tenants=self.config.bm25_max_tenants,
             bm25_rebuild_page_size=self.config.bm25_rebuild_page_size,
             search_workers=self.config.retrieval_search_workers,
-            bm25_backend=getattr(self.config, "bm25_backend", "rank-bm25"),
+            bm25_backend=getattr(self.config, "bm25_backend", "auto"),
             bm25_max_bytes=getattr(self.config, "bm25_max_bytes", 64 * 1024 * 1024),
             bm25_max_documents=getattr(self.config, "bm25_max_documents", 200000),
             profile=getattr(self.config, "retrieval_profile", "balanced"),
+            lexical_db_path=resolve_lexical_db_path(self.config),
+            lexical_cache_kib=int(getattr(self.config, "lexical_cache_kib", 32768)),
+            rerank_gating=bool(getattr(self.config, "rerank_gating", True)),
+            rerank_exact_bypass=bool(getattr(self.config, "rerank_exact_bypass", True)),
+            rerank_deadline_ms=float(getattr(self.config, "rerank_deadline_ms", 150.0)),
+            rerank_queue_timeout_ms=float(
+                getattr(self.config, "rerank_queue_timeout_ms", 50.0)
+            ),
+            rerank_max_pair_tokens=int(getattr(self.config, "rerank_max_pair_tokens", 256)),
+            rerank_pre_confidence_threshold=getattr(
+                self.config, "rerank_pre_confidence_threshold", None
+            ),
             # graph_retriever and feedback_manager are wired after their initialization below
         )
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None:
+            self.retriever.configure_lexical_sync(coordinator.store)
 
         # LLM (optional)
         self.llm = _initialize_llm(self.config)
@@ -867,6 +890,7 @@ class MemoryClient:
                     mark_version={
                         "memory_id": memory.id,
                         "user_id": memory.user_id,
+                        "collection": collection,
                         "create": True,
                         "deleted": False,
                     },
@@ -1388,9 +1412,12 @@ class MemoryClient:
                 self.telemetry.add_event(trace_id, "bm25_rebuild", status="success")
 
             self.telemetry.add_event(trace_id, "hybrid_retrieval", status="in_progress")
+            profile_name = getattr(self.retriever, "profile", "balanced")
             search_mode = (
                 SearchMode.GRAPH_HYBRID
-                if self.config.enable_graph_retrieval and self.graph_retriever is not None
+                if profile_name == "deep"
+                and self.config.enable_graph_retrieval
+                and self.graph_retriever is not None
                 else SearchMode.HYBRID
             )
             visibility_filter = lambda pairs: self._visibility_excluded_ids(  # noqa: E731
@@ -1982,6 +2009,7 @@ class MemoryClient:
                         mark_version={
                             "memory_id": memory.id,
                             "user_id": memory.user_id,
+                            "collection": collection,
                             "create": False,
                             "deleted": False,
                         },
@@ -2454,6 +2482,7 @@ class MemoryClient:
                                 mark_version={
                                     "memory_id": memory_id,
                                     "user_id": delete_owner,
+                                    "collection": coll,
                                     "deleted": True,
                                     "create": False,
                                 },
@@ -3473,43 +3502,317 @@ class MemoryClient:
         user_id: str,
         session_id: Optional[str] = None,
     ) -> list[Memory]:
-        """Batch add multiple memories at once.
+        """Batch add multiple memories using batched embedding and bulk upsert.
 
-        Args:
-            memories: List of memory dictionaries with keys: text, type, importance, tags, ttl_days
-            user_id: User ID
-            session_id: Optional session ID
-
-        Returns:
-            List of created Memory objects
+        Preserves the single-record semantics (categorization, validation,
+        exact-duplicate skipping, durable mutation reservations/versions,
+        graph/TMS hooks and telemetry) while embedding the whole request once,
+        performing one batched ANN duplicate lookup per collection, and writing
+        all points in bounded bulk upserts. Use this path instead of repeated
+        ``remember`` calls for ingestion workloads.
         """
+        if not memories:
+            return []
         trace_id = self.telemetry.start_trace(
             operation=OperationType.REMEMBER,
             user_id=user_id,
             session_id=session_id,
             batch_size=len(memories),
         )
-
-        created_memories = []
-
         try:
-            for mem_data in memories:
-                memory = self.remember(
+            prepared: list[tuple[int, Memory, dict[str, Any]]] = []
+            for idx, mem_data in enumerate(memories):
+                item_user = str(mem_data.get("user_id") or user_id)
+                memory = self._create_initial_memory(
                     text=mem_data.get("text", ""),
-                    user_id=user_id,
-                    session_id=session_id,
+                    user_id=item_user,
+                    session_id=mem_data.get("session_id", session_id),
                     type=mem_data.get("type", "fact"),
                     importance=mem_data.get("importance"),
-                    tags=mem_data.get("tags", []),
+                    tags=mem_data.get("tags"),
                     ttl_days=mem_data.get("ttl_days"),
+                    agent_id=mem_data.get("agent_id"),
+                    run_id=mem_data.get("run_id"),
+                    visibility=mem_data.get("visibility"),
+                    metadata=mem_data.get("metadata"),
+                    confidence=mem_data.get("confidence"),
                 )
-                created_memories.append(memory)
+                prepared.append((idx, memory, mem_data))
+
+            memory_objects = [memory for _idx, memory, _data in prepared]
+            vectors = self.embedder.encode([memory.text for memory in memory_objects])
+            vector_list = [np.asarray(vector) for vector in vectors]
+            if len(vector_list) != len(memory_objects):
+                raise RuntimeError("Batch embedder returned unexpected vector count")
+
+            dup_map: dict[str, tuple[str, list[str]]] = {}
+            if hasattr(self.deduplicator, "check_duplicates_batch"):
+                try:
+                    dup_map = self.deduplicator.check_duplicates_batch(
+                        memory_objects, vector_list
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Batch duplicate detection fell back to per-item: %s", exc)
+                    dup_map = {}
+
+            results: list[Optional[Memory]] = [None] * len(memories)
+            seen_identity: dict[str, Memory] = {}
+            pending: list[dict[str, Any]] = []
+            coordinator = getattr(self, "mutation_coordinator", None)
+            lease_seconds = float(
+                getattr(getattr(self, "config", None), "mutation_lease_seconds", 60.0)
+            )
+            for (idx, memory, mem_data) in prepared:
+                if memory.expires_at is None:
+                    snapshot = memory.model_dump(mode="json")
+                    identity_fields = {
+                        field: snapshot.get(field)
+                        for field in (
+                            "text",
+                            "user_id",
+                            "type",
+                            "session_id",
+                            "agent_id",
+                            "run_id",
+                            "visibility",
+                            "tags",
+                            "metadata",
+                            "importance",
+                        )
+                    }
+                    identity_key = hashlib.sha256(
+                        json.dumps(identity_fields, sort_keys=True, default=str).encode()
+                    ).hexdigest()
+                    existing_in_batch = seen_identity.get(identity_key)
+                    if existing_in_batch is not None:
+                        results[idx] = existing_in_batch
+                        continue
+                    seen_identity[identity_key] = memory
+
+                matched = dup_map.get(memory.id)
+                if matched is None:
+                    try:
+                        matched = self.deduplicator.check_duplicate(
+                            memory, memory.user_id, vector_list[idx]
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("Duplicate check failed for %s: %s", memory.id, exc)
+                        matched = ("store", [])
+                action, duplicate_ids = matched
+                if action in ("skip", "update") and duplicate_ids:
+                    candidate_id = duplicate_ids[0]
+                    if coordinator is not None and coordinator.is_tombstoned(candidate_id):
+                        duplicate_of = None
+                    else:
+                        duplicate_of = self.get_memory(candidate_id, raise_on_error=True)
+                    if duplicate_of is not None and same_memory_identity(
+                        memory, duplicate_of.model_dump(mode="json")
+                    ):
+                        results[idx] = duplicate_of
+                        continue
+
+                collection = memory.collection_name(
+                    self.config.collection_facts, self.config.collection_prefs
+                )
+                durable_id: Optional[str] = None
+                fencing_token: Optional[int] = None
+                owner = self._mutation_owner("batch")
+                if coordinator is not None:
+                    try:
+                        coordinator.ensure_not_tombstoned(memory.id)
+                        payload = {
+                            "memory": memory.model_dump(mode="json"),
+                            "collection": collection,
+                        }
+                        record, _ = coordinator.begin(
+                            user_id=memory.user_id,
+                            memory_id=memory.id,
+                            operation="create",
+                            payload=payload,
+                            request_digest=request_hash({"op": "create", **payload}),
+                            claim_owner=owner,
+                            lease_seconds=lease_seconds,
+                        )
+                        durable_id = record.operation_id
+                        fencing_token = record.fencing_token
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("Batch operation reservation failed for %s: %s", memory.id, exc)
+                        raise
+                pending.append(
+                    {
+                        "slot": idx,
+                        "memory": memory,
+                        "vector": vector_list[idx],
+                        "collection": collection,
+                        "owner": owner,
+                        "durable_id": durable_id,
+                        "fencing_token": fencing_token,
+                        "importance_arg": mem_data.get("importance"),
+                    }
+                )
+
+            users = {item["memory"].user_id for item in pending}
+            succeeded: list[dict[str, Any]] = []
+            if pending:
+                with ExitStack() as stack:
+                    for lock_user in sorted(users):
+                        stack.enter_context(self.write_lock(lock_user))
+                    by_collection: dict[str, list[dict[str, Any]]] = {}
+                    for item in pending:
+                        by_collection.setdefault(item["collection"], []).append(item)
+                    failed_items: list[tuple[dict[str, Any], Exception]] = []
+                    for collection, items in by_collection.items():
+                        payloads: list[dict[str, Any]] = []
+                        for item in items:
+                            item_payload = item["memory"].model_dump(mode="json")
+                            item_payload["embed_model"] = self.config.embed_model
+                            payloads.append(item_payload)
+                        bulk_failed: Optional[Exception] = None
+                        try:
+                            self.qdrant.bulk_upsert(
+                                collection_name=collection,
+                                ids=[item["memory"].id for item in items],
+                                vectors=[item["vector"] for item in items],
+                                payloads=payloads,
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            bulk_failed = exc
+                        if bulk_failed is None:
+                            succeeded.extend(items)
+                        else:
+                            logger.warning(
+                                "Batch bulk upsert failed for %s (%s); retrying items individually",
+                                collection,
+                                type(bulk_failed).__name__,
+                            )
+                            for item in items:
+                                try:
+                                    self.qdrant.upsert(
+                                        collection_name=collection,
+                                        id=item["memory"].id,
+                                        vector=item["vector"],
+                                        payload=item["memory"].model_dump(mode="json"),
+                                    )
+                                    succeeded.append(item)
+                                except Exception as item_error:  # noqa: BLE001
+                                    failed_items.append((item, item_error))
+                    if failed_items:
+                        for item, failed_exc in failed_items:
+                            if coordinator is not None and item["durable_id"] is not None:
+                                try:
+                                    coordinator.fail(
+                                        item["durable_id"],
+                                        str(failed_exc),
+                                        retryable=True,
+                                        fencing_token=item["fencing_token"],
+                                        owner=item["owner"],
+                                    )
+                                except StaleOperationError:
+                                    pass
+                        raise failed_items[0][1]
+
+                    for item in succeeded:
+                        memory = item["memory"]
+                        collection = item["collection"]
+                        if coordinator is not None and item["durable_id"] is not None:
+                            try:
+                                coordinator.complete(
+                                    item["durable_id"],
+                                    result=memory.model_dump(mode="json"),
+                                    mark_version={
+                                        "memory_id": memory.id,
+                                        "user_id": memory.user_id,
+                                        "collection": collection,
+                                        "create": True,
+                                        "deleted": False,
+                                    },
+                                    fencing_token=item["fencing_token"],
+                                    owner=item["owner"],
+                                )
+                            except StaleOperationError:
+                                self._restore_latest_committed_sync(
+                                    memory.id, collection, memory.user_id, coordinator
+                                )
+                                raise
+                        results[item["slot"]] = memory
+
+            created_memories: list[Memory] = [
+                memory for memory in results if memory is not None
+            ]
+            if succeeded:
+                self.retriever.add_many_to_corpus(
+                    [
+                        (
+                            item["memory"].id,
+                            item["memory"].text,
+                            item["collection"],
+                            item["memory"].user_id,
+                        )
+                        for item in succeeded
+                    ]
+                )
+                for item in succeeded:
+                    memory = item["memory"]
+                    # New UUID memories without lineage references need no
+                    # provenance record/read; only link-bearing writes update
+                    # the reverse-reference index.
+                    metadata = getattr(memory, "metadata", None)
+                    if isinstance(metadata, dict):
+                        try:
+                            refs = self._get_provenance_index().referenced_ids(
+                                memory.id, metadata
+                            )
+                        except Exception:  # noqa: BLE001
+                            refs = set()
+                        if refs:
+                            self._index_provenance_references(memory)
+                    if self.config.enable_realtime_graph:
+                        self._update_knowledge_graph(memory, item["vector"])
+                    if self.truth_maintenance:
+                        try:
+                            importance_arg = item["importance_arg"]
+                            self.truth_maintenance.evaluate_belief(
+                                memory_id=memory.id,
+                                text=memory.text,
+                                user_id=memory.user_id,
+                                confidence=(
+                                    importance_arg / 10.0 if importance_arg is not None else 0.5
+                                ),
+                                justification_type="direct_observation",
+                            )
+                        except Exception as tms_err:  # noqa: BLE001
+                            logger.warning(f"TMS belief evaluation failed: {tms_err}")
+                    self._track_memory_creation(
+                        memory, memory.user_id, session_id, memory.tags, False
+                    )
+                    self._track_prometheus_metrics(memory)
+                    if self.config.enable_triggers:
+                        try:
+                            from hippocampai.triggers.trigger_manager import TriggerEvent
+
+                            self.trigger_manager.evaluate_triggers(
+                                event=TriggerEvent.ON_REMEMBER,
+                                memory_data=memory.model_dump(mode="json"),
+                                user_id=memory.user_id,
+                            )
+                        except Exception as trigger_err:  # noqa: BLE001
+                            logger.warning(f"Trigger evaluation failed: {trigger_err}")
+            else:
+                # Persisted duplicates are still returned to the caller.
+                for _idx, memory, _data in prepared:
+                    if results[_idx] is None:
+                        results[_idx] = memory
+                created_memories = [memory for memory in results if memory is not None]
 
             self.telemetry.end_trace(
-                trace_id, status="success", result={"created": len(created_memories)}
+                trace_id,
+                status="success",
+                result={
+                    "created": len(succeeded),
+                    "returned": len(created_memories),
+                },
             )
             return created_memories
-
         except Exception as e:
             self.telemetry.end_trace(trace_id, status="error", result={"error": str(e)})
             raise

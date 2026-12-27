@@ -112,6 +112,8 @@ class PostgresMutationStore(_PostgresPoolMixin, MutationStore):
             "memory_tombstones": set(),
             "memory_entity_versions": {"committed_result"},
             "memory_batches": set(),
+            "memory_tenant_versions": set(),
+            "memory_change_log": set(),
         }
         with self._pg_cursor(write=False) as cur:
             for table, columns in required.items():
@@ -459,6 +461,76 @@ class PostgresMutationStore(_PostgresPoolMixin, MutationStore):
             row = cur.fetchone()
             return self._operation_from_row(row) if row else None
 
+    @staticmethod
+    def _record_tenant_change(
+        cur: Any,
+        *,
+        now: datetime,
+        user_id: str,
+        memory_id: str,
+        collection: Optional[str],
+        operation: str,
+        deleted: bool,
+    ) -> tuple[int, int]:
+        cur.execute(
+            """
+            INSERT INTO memory_tenant_versions (user_id, version, updated_at)
+            VALUES (%s, 1, %s)
+            ON CONFLICT(user_id) DO UPDATE SET
+                version = memory_tenant_versions.version + 1,
+                updated_at = EXCLUDED.updated_at
+            RETURNING version
+            """,
+            (user_id, now),
+        )
+        tenant_version = int(cur.fetchone()["version"])
+        cur.execute(
+            """
+            INSERT INTO memory_change_log
+                (user_id, memory_id, collection, operation, deleted, version, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            RETURNING seq
+            """,
+            (user_id, memory_id, collection, operation, bool(deleted), tenant_version, now),
+        )
+        change_seq = int(cur.fetchone()["seq"])
+        return tenant_version, change_seq
+
+    def get_change_events_since(
+        self, user_id: str, after_version: int = 0, limit: int = 1000
+    ) -> list[dict[str, Any]]:
+        with self._pg_cursor() as cur:
+            cur.execute(
+                """
+                SELECT seq, memory_id, collection, operation, deleted, version, created_at
+                FROM memory_change_log
+                WHERE user_id = %s AND version > %s
+                ORDER BY version ASC, seq ASC
+                LIMIT %s
+                """,
+                (user_id, int(after_version), max(1, min(int(limit), 5000))),
+            )
+            return [
+                {
+                    "seq": int(row["seq"]),
+                    "memory_id": str(row["memory_id"]),
+                    "collection": row.get("collection"),
+                    "operation": row.get("operation"),
+                    "deleted": bool(row.get("deleted")),
+                    "version": int(row["version"]),
+                    "created_at": row["created_at"],
+                }
+                for row in cur.fetchall()
+            ]
+
+    def get_max_change_version(self, user_id: str) -> int:
+        with self._pg_cursor() as cur:
+            cur.execute(
+                "SELECT version FROM memory_tenant_versions WHERE user_id = %s", (user_id,)
+            )
+            row = cur.fetchone()
+            return int(row["version"]) if row is not None else 0
+
     def complete_operation(
         self,
         operation_id: str,
@@ -558,6 +630,18 @@ class PostgresMutationStore(_PostgresPoolMixin, MutationStore):
                             committed_result=result_json,
                         )
                 if stale_reason is None:
+                    tenant_version: Optional[int] = None
+                    change_seq: Optional[int] = None
+                    if mark_version is not None:
+                        tenant_version, change_seq = self._record_tenant_change(
+                            cur,
+                            now=now,
+                            user_id=str(mark_version.get("user_id", record.user_id)),
+                            memory_id=str(mark_version.get("memory_id", record.memory_id)),
+                            collection=mark_version.get("collection"),
+                            operation=str(record.operation),
+                            deleted=bool(mark_version.get("deleted", False)),
+                        )
                     cur.execute(
                         """
                         UPDATE memory_mutations
@@ -570,6 +654,9 @@ class PostgresMutationStore(_PostgresPoolMixin, MutationStore):
                         (result_json, now, now, operation_id),
                     )
                     completed = self._operation_from_row(cur.fetchone())
+                    if completed is not None:
+                        completed.tenant_version = tenant_version
+                        completed.change_seq = change_seq
         if lease_owner_conflict is not None:
             raise OperationLeaseError(operation_id, lease_owner_conflict)
         if lease_reason is not None:
@@ -961,12 +1048,10 @@ class PostgresMutationStore(_PostgresPoolMixin, MutationStore):
     def get_user_write_version(self, user_id: str) -> float:
         with self._pg_cursor() as cur:
             cur.execute(
-                "SELECT MAX(updated_at) AS latest FROM memory_mutations WHERE user_id = %s",
-                (user_id,),
+                "SELECT version FROM memory_tenant_versions WHERE user_id = %s", (user_id,)
             )
             row = cur.fetchone()
-            latest = _parse_dt(row["latest"]) if row and row.get("latest") else None
-            return latest.timestamp() * 1_000_000 if latest is not None else 0.0
+            return float(row["version"]) if row is not None else 0.0
 
     def get_tombstoned_ids_among(
         self, memory_ids: list[str], user_id: Optional[str] = None

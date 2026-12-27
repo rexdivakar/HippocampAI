@@ -78,27 +78,27 @@ def pg_config(tmp_path):
 
 def _migrate(config: SimpleNamespace) -> None:
     result = migrate_metadata(config)
-    assert result["current"] == "0004"
+    assert result["current"] == "0005"
 
 
 def test_postgres_metadata_migration_status_rollback_roundtrip(pg_config):
     assert migration_status(pg_config)["initialized"] is False
     dry = migrate_metadata(pg_config, dry_run=True)
-    assert dry["would_apply"] == ["0001", "0002", "0003", "0004"]
+    assert dry["would_apply"] == ["0001", "0002", "0003", "0004", "0005"]
 
     applied = migrate_metadata(pg_config)
-    assert applied["applied_now"] == ["0001", "0002", "0003", "0004"]
+    assert applied["applied_now"] == ["0001", "0002", "0003", "0004", "0005"]
     assert applied["initialized"] is True
-    assert migration_status(pg_config)["current"] == "0004"
+    assert migration_status(pg_config)["current"] == "0005"
     again = migrate_metadata(pg_config)
     assert again["applied_now"] == []
 
     rolled = rollback_metadata(pg_config, target="0003", allow_destructive=True)
-    assert rolled["rolled_back"] == ["0004"]
+    assert rolled["rolled_back"] == ["0005", "0004"]
     assert migration_status(pg_config)["current"] == "0003"
     replayed = migrate_metadata(pg_config)
-    assert replayed["applied_now"] == ["0004"]
-    assert migration_status(pg_config)["current"] == "0004"
+    assert replayed["applied_now"] == ["0004", "0005"]
+    assert migration_status(pg_config)["current"] == "0005"
 
 
 def test_postgres_mutation_and_lifecycle_stores_with_retention(pg_config):
@@ -242,7 +242,7 @@ def test_postgres_to_sqlite_migration_dry_run_apply_overwrite(pg_config, tmp_pat
     assert not target.exists()
 
     result = migrate_postgres_to_sqlite(pg_config, target_path=target)
-    assert result["schema_version"] == "0004"
+    assert result["schema_version"] == "0005"
     assert result["copied"]["users"] == 1
     sqlite = sqlite3.connect(target)
     try:

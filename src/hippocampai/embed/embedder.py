@@ -11,7 +11,7 @@ from weakref import WeakValueDictionary
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
-from hippocampai.utils.model_loading import load_model_local_first
+from hippocampai.utils.model_loading import configure_torch_threads, load_model_local_first
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,7 @@ class Embedder:
         self.model_name = model_name
         self.batch_size = batch_size
         self.dimension = dimension
+        configure_torch_threads()
 
         # Load model. Prefer the local snapshot when already cached; this
         # avoids repeated Hub metadata requests on sentence-transformers 5.x.

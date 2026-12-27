@@ -134,7 +134,11 @@ class Config(BaseSettings):
     )
 
     # Lexical retrieval / adaptive retrieval / reranker execution controls
-    bm25_backend: str = Field(default="rank-bm25", validation_alias="BM25_BACKEND")
+    bm25_backend: str = Field(default="auto", validation_alias="BM25_BACKEND")
+    lexical_db_path: Optional[str] = Field(default=None, validation_alias="LEXICAL_DB_PATH")
+    lexical_cache_kib: int = Field(
+        default=32768, ge=64, le=262144, validation_alias="LEXICAL_CACHE_KIB"
+    )
     bm25_max_bytes: int = Field(
         default=64 * 1024 * 1024, ge=1024, validation_alias="BM25_MAX_BYTES"
     )
@@ -149,6 +153,25 @@ class Config(BaseSettings):
     rerank_batch_size: int = Field(default=32, ge=1, validation_alias="RERANK_BATCH_SIZE")
     rerank_concurrency: int = Field(default=1, ge=1, le=32, validation_alias="RERANK_CONCURRENCY")
     rerank_device: Optional[str] = Field(default=None, validation_alias="RERANK_DEVICE")
+    rerank_preload: bool = Field(default=False, validation_alias="RERANK_PRELOAD")
+    rerank_gating: bool = Field(default=True, validation_alias="RERANK_GATING")
+    rerank_exact_bypass: bool = Field(default=True, validation_alias="RERANK_EXACT_BYPASS")
+    rerank_deadline_ms: float = Field(
+        default=150.0, ge=1.0, validation_alias="RERANK_DEADLINE_MS"
+    )
+    rerank_queue_timeout_ms: float = Field(
+        default=50.0, ge=0.0, validation_alias="RERANK_QUEUE_TIMEOUT_MS"
+    )
+    rerank_max_pair_tokens: int = Field(
+        default=128, ge=16, le=2048, validation_alias="RERANK_MAX_PAIR_TOKENS"
+    )
+    rerank_pre_confidence_threshold: Optional[float] = Field(
+        default=None, ge=0.0, le=1.0, validation_alias="RERANK_PRE_CONFIDENCE_THRESHOLD"
+    )
+    rerank_backend: Literal["torch", "onnx", "openvino"] = Field(
+        default="torch", validation_alias="RERANK_BACKEND"
+    )
+    rerank_int8: bool = Field(default=False, validation_alias="RERANK_INT8")
 
     # LLM
     llm_provider: str = Field(default="ollama", validation_alias="LLM_PROVIDER")

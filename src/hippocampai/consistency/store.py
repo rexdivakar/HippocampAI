@@ -101,6 +101,25 @@ CREATE TABLE IF NOT EXISTS memory_batches (
 );
 CREATE INDEX IF NOT EXISTS idx_memory_batches_user
     ON memory_batches(user_id);
+CREATE TABLE IF NOT EXISTS memory_tenant_versions (
+    user_id TEXT PRIMARY KEY,
+    version INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memory_change_log (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    memory_id TEXT NOT NULL,
+    collection TEXT,
+    operation TEXT,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_change_log_user_version
+    ON memory_change_log(user_id, version);
+CREATE INDEX IF NOT EXISTS idx_memory_change_log_memory
+    ON memory_change_log(memory_id);
 """
 
 _SQLITE_ADDED_COLUMNS = {
@@ -195,6 +214,8 @@ class MutationRecord:
     lease_expires_at: Optional[datetime] = None
     fencing_token: int = 0
     batch_id: Optional[str] = None
+    tenant_version: Optional[int] = None
+    change_seq: Optional[int] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -218,6 +239,8 @@ class MutationRecord:
             "lease_expires_at": (_iso(self.lease_expires_at) if self.lease_expires_at else None),
             "fencing_token": self.fencing_token,
             "batch_id": self.batch_id,
+            "tenant_version": self.tenant_version,
+            "change_seq": self.change_seq,
         }
 
 
@@ -278,7 +301,10 @@ class MutationStore:
             conn.execute("PRAGMA busy_timeout=5000")
             conn.execute("PRAGMA foreign_keys=ON")
             if write:
-                conn.execute("PRAGMA journal_mode=WAL")
+                # WAL mode is persistent and configured once in _ensure_schema;
+                # NORMAL sync keeps commits durable for process crashes without
+                # an fsync per per-item batch mutation transaction.
+                conn.execute("PRAGMA synchronous=NORMAL")
             yield conn
             if write:
                 conn.commit()
@@ -295,6 +321,7 @@ class MutationStore:
             parent.mkdir(parents=True, exist_ok=True)
         existed = Path(self.db_path).exists()
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA_SQL)
             for table, columns in _SQLITE_ADDED_COLUMNS.items():
                 existing = {str(row["name"]) for row in conn.execute(f"PRAGMA table_info({table})")}
@@ -651,6 +678,85 @@ class MutationStore:
             ).fetchone()
             return self._row_to_operation(row) if row is not None else None
 
+    @staticmethod
+    def _record_tenant_change_unlocked(
+        conn: sqlite3.Connection,
+        *,
+        now_iso: str,
+        user_id: str,
+        memory_id: str,
+        collection: Optional[str],
+        operation: str,
+        deleted: bool,
+    ) -> tuple[int, int]:
+        """Advance the per-tenant monotonic version and append a change event."""
+        conn.execute(
+            """
+            INSERT INTO memory_tenant_versions (user_id, version, updated_at)
+            VALUES (?, 1, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                version = memory_tenant_versions.version + 1,
+                updated_at = excluded.updated_at
+            """,
+            (user_id, now_iso),
+        )
+        version_row = conn.execute(
+            "SELECT version FROM memory_tenant_versions WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        tenant_version = int(version_row["version"])
+        cursor = conn.execute(
+            """
+            INSERT INTO memory_change_log
+                (user_id, memory_id, collection, operation, deleted, version, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user_id,
+                memory_id,
+                collection,
+                operation,
+                1 if deleted else 0,
+                tenant_version,
+                now_iso,
+            ),
+        )
+        return tenant_version, int(cursor.lastrowid or 0)
+
+    def get_change_events_since(
+        self, user_id: str, after_version: int = 0, limit: int = 1000
+    ) -> list[dict[str, Any]]:
+        """Return committed change events after *after_version* (bounded, ordered)."""
+        with self._connect(write=False) as conn:
+            rows = conn.execute(
+                """
+                SELECT seq, memory_id, collection, operation, deleted, version, created_at
+                FROM memory_change_log
+                WHERE user_id = ? AND version > ?
+                ORDER BY version ASC, seq ASC
+                LIMIT ?
+                """,
+                (user_id, int(after_version), max(1, min(int(limit), 5000))),
+            ).fetchall()
+            return [
+                {
+                    "seq": int(row["seq"]),
+                    "memory_id": str(row["memory_id"]),
+                    "collection": row["collection"],
+                    "operation": row["operation"],
+                    "deleted": bool(row["deleted"]),
+                    "version": int(row["version"]),
+                    "created_at": row["created_at"],
+                }
+                for row in rows
+            ]
+
+    def get_max_change_version(self, user_id: str) -> int:
+        with self._connect(write=False) as conn:
+            row = conn.execute(
+                "SELECT version FROM memory_tenant_versions WHERE user_id = ?", (user_id,)
+            ).fetchone()
+            return int(row["version"]) if row is not None else 0
+
     def complete_operation(
         self,
         operation_id: str,
@@ -770,6 +876,21 @@ class MutationStore:
                             committed_result=result_json,
                         )
                 if stale_reason is None:
+                    tenant_version: Optional[int] = None
+                    change_seq: Optional[int] = None
+                    if mark_version is not None:
+                        user_for_event = str(
+                            mark_version.get("user_id", record.user_id)
+                        )
+                        tenant_version, change_seq = self._record_tenant_change_unlocked(
+                            conn,
+                            now_iso=now_iso,
+                            user_id=user_for_event,
+                            memory_id=str(mark_version.get("memory_id", record.memory_id)),
+                            collection=mark_version.get("collection"),
+                            operation=str(record.operation),
+                            deleted=bool(mark_version.get("deleted", False)),
+                        )
                     conn.execute(
                         """
                         UPDATE memory_mutations
@@ -783,8 +904,11 @@ class MutationStore:
                     row = conn.execute(
                         "SELECT * FROM memory_mutations WHERE operation_id = ?", (operation_id,)
                     ).fetchone()
+                    completed_record = self._row_to_operation(row)
+                    completed_record.tenant_version = tenant_version
+                    completed_record.change_seq = change_seq
                     conn.commit()
-                    return self._row_to_operation(row)
+                    return completed_record
         if lease_owner_conflict is not None:
             raise OperationLeaseError(operation_id, lease_owner_conflict)
         if lease_reason is not None:
@@ -1196,14 +1320,12 @@ class MutationStore:
             return {str(row["memory_id"]) for row in rows}
 
     def get_user_write_version(self, user_id: str) -> float:
-        """Return the latest durable mutation timestamp (microseconds) for cache coherence."""
+        """Return the transactional monotonic per-tenant version for cache/lexical coherence."""
         with self._connect(write=False) as conn:
             row = conn.execute(
-                "SELECT MAX(updated_at) AS latest FROM memory_mutations WHERE user_id = ?",
-                (user_id,),
+                "SELECT version FROM memory_tenant_versions WHERE user_id = ?", (user_id,)
             ).fetchone()
-            latest = _parse_dt(row["latest"]) if row is not None else None
-            return latest.timestamp() * 1_000_000 if latest is not None else 0.0
+            return float(row["version"]) if row is not None else 0.0
 
     def get_tombstoned_ids_among(
         self, memory_ids: list[str], user_id: Optional[str] = None

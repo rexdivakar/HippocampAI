@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-import time
 
 import networkx as nx
 import numpy as np
@@ -210,11 +209,11 @@ def test_lexical_cache_is_bounded_by_bytes_and_document_counts():
     assert len(retriever2._bm25_cache) == 1
 
 
-def test_adaptive_profiles_bound_and_escalate_rerank_candidates():
+def test_adaptive_profiles_bound_rerank_single_pass_and_fast_skips():
     qdrant = _FakeQdrant()
     for i in range(30):
         qdrant.add(f"m{i}", _payload(f"m{i}", "alice", f"memory document {i}"))
-    reranker = _RecordingReranker(score=-5.0)  # low confidence triggers escalation
+    reranker = _RecordingReranker(score=-5.0)
     retriever = HybridRetriever(
         qdrant_store=qdrant,
         embedder=_StubEmbedder(),
@@ -222,11 +221,15 @@ def test_adaptive_profiles_bound_and_escalate_rerank_candidates():
         top_k_qdrant=30,
         rerank_max_candidates=20,
         profile="balanced",
+        rerank_gating=False,
     )
     results = retriever.retrieve("memory", "alice", k=5)
     assert len(results) == 5
-    assert [len(batch) for batch in reranker.batches] == [10, 10]
+    # Balanced performs one bounded rerank pass over top 3*k candidates.
+    assert [len(batch) for batch in reranker.batches] == [15]
     assert results[0].breakdown["profile"] == "balanced"
+    assert results[0].breakdown["rerank_calls"] == 1
+    assert results[0].breakdown["rerank_pairs"] == 15
 
     qdrant_deep = _FakeQdrant()
     for i in range(30):
@@ -239,6 +242,7 @@ def test_adaptive_profiles_bound_and_escalate_rerank_candidates():
         top_k_qdrant=30,
         rerank_max_candidates=20,
         profile="deep",
+        rerank_gating=False,
     )
     deep.retrieve("memory", "alice", k=5)
     assert [len(batch) for batch in deep_reranker.batches] == [20]
@@ -255,8 +259,9 @@ def test_adaptive_profiles_bound_and_escalate_rerank_candidates():
         rerank_max_candidates=20,
         profile="fast",
     )
-    fast.retrieve("memory", "alice", k=5)
-    assert [len(batch) for batch in fast_reranker.batches] == [10]
+    fast_results = fast.retrieve("memory", "alice", k=5)
+    assert fast_reranker.batches == []
+    assert fast_results[0].breakdown["rerank_skipped"] == "fast_profile"
 
 
 def test_graph_retriever_tenant_filters_before_expansion_and_enforces_budgets():
@@ -532,19 +537,35 @@ def test_reranker_is_lazy_batched_and_concurrency_bounded(monkeypatch):
 
     # With concurrency=1 a concurrent call waits for the active prediction.
     monkeypatch.setattr(rerank_module, "get_cache", lambda ttl=0: _NoCache())
-    runner = Reranker(model_name="fake-model-2", cache_ttl=0, batch_size=2, concurrency=1)
+    runner = Reranker(
+        model_name="fake-model-2",
+        cache_ttl=0,
+        batch_size=2,
+        concurrency=1,
+        queue_timeout_ms=30.0,
+    )
     t1 = threading.Thread(target=lambda: runner.rerank("q", [("a", "one", 1.0)]))
-    t2 = threading.Thread(target=lambda: runner.rerank("q", [("b", "two", 1.0)]))
+    second_errors: list[BaseException] = []
+
+    def second_call() -> None:
+        try:
+            runner.rerank("q", [("b", "two", 1.0)])
+        except BaseException as exc:  # noqa: BLE001
+            second_errors.append(exc)
+
+    t2 = threading.Thread(target=second_call)
     predict_calls.clear()
     t1.start()
     assert started.wait(timeout=2.0)
     t2.start()
-    time.sleep(0.05)
-    assert state["max_active"] == 1
-    release.set()
-    t1.join(timeout=2.0)
     t2.join(timeout=2.0)
     assert state["max_active"] == 1
+    assert len(second_errors) == 1
+    assert isinstance(second_errors[0], TimeoutError)
+    release.set()
+    t1.join(timeout=2.0)
+    assert state["max_active"] == 1
+    assert runner.stats()["timeouts"] >= 1
 
 
 class _NoCache:

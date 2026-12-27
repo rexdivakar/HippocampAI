@@ -4,9 +4,16 @@ This file is the persistent resume point for multi-session modernization work.
 Update it after each completed phase, PR, or blocker. Never mark work verified
 without running the referenced tests/checks.
 
-- **Baseline:** `main` at `057266c` (Phases 1–24 merged through PRs #64–#93; no open PRs).
-- **Current phase:** Phase 24 complete/merged; next external/roadmap gaps are tracked in `docs/GAP_REGISTER.md` and `docs/RELEASE_CHECKLIST.md`.
-- **Last updated:** 2026-12-26
+- **Baseline:** `main` at `c943a7d` (Phases 1–24 merged through PR #94); PR #95 branch `phase25-29-modernization` carries Phases 25–31 plus Phase A–F review follow-up on top of `14e1a75`.
+- **Current phase:** PR #95 Phase A–F optimization/evidence committed and pushed for CI review; merge blocked until all CI/security/migration gates pass (see `docs/PHASE_A_F_EVIDENCE.md`, `docs/GAP_REGISTER.md`, `docs/RELEASE_CHECKLIST.md`).
+- **Last updated:** 2026-12-27
+
+## PR #95 Phase A–F continuation snapshot
+
+- **CI baseline fixes:** mypy clean (250 source files), portable migration schema head validation, PostgreSQL tombstone retention prune fix, linear bounded identifier extraction with pathological-input tests.
+- **Performance/quality:** persistent FTS5 lexical store + migration `0005` monotonic tenant versions/change log, incremental sync (zero steady-state full-corpus scrolls), bounded cache/payload paging/recovery/compaction; routed single-collection search with fallback/empty skip; balanced profile budgets (top 3*k rerank bounded 15 at k=5, configured pair-token budget 128) + calibrated confidence gating/exact-identifier bypass requiring fused top exact + stronger exact boost; soft one-per-session diversification with overflow backfill; batched SDK `add_memories` and REST batch route.
+- **Evidence (local matched before/after, baseline `ac72bca`):** smoke SDK/REST P50 ~11–13 ms/P95 ~17 ms, Recall@5 100%/MRR@5 1.0; synthetic-research/held-out synthetic 100% Recall/MRR 1.0 with P95 ~22–30 ms; LongMemEval-S fixed 6-question (non-official) SDK P95 ~64 ms, Recall@5 100%/Hit@5 100% (before P95 ~122 ms/83.3% recall); REST P95 ~76 ms, Recall@5 100%/Hit@5 100% (before P95 ~97 ms/83.3%); batch ingestion 111–254 records/s (SDK) and 127–334 records/s (REST), zero scrolls/query; 1K/10K scale and concurrency 1/8/32/64 artifacts recorded; cache-hit passes reported separately.
+- **Validation pending:** final PR #95 CI matrix/security/CodeQL/PG/comparison/migration gates; Docker/Compose, official licensed datasets, answer-LLM track, and unavailable competitor packages remain external blockers; 100K/1M scale tiers require a dedicated host.
 
 ## Phase status
 

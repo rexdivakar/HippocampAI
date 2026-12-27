@@ -208,12 +208,20 @@ class MemoryManagementService:
         enable_graph_retrieval: bool = False,
         graph_retrieval_max_depth: int = 2,
         query_cache_ttl: int = 60,
-        bm25_backend: str = "rank-bm25",
+        bm25_backend: str = "auto",
         bm25_max_bytes: int = 64 * 1024 * 1024,
         bm25_max_documents: int = 200000,
         profile: str = "balanced",
         enable_reranking: bool = True,
         max_concurrent_ingestions: int = 64,
+        lexical_db_path: Optional[str] = None,
+        lexical_cache_kib: int = 32768,
+        rerank_gating: bool = True,
+        rerank_exact_bypass: bool = True,
+        rerank_deadline_ms: float = 150.0,
+        rerank_queue_timeout_ms: float = 50.0,
+        rerank_max_pair_tokens: int = 128,
+        rerank_pre_confidence_threshold: Optional[float] = None,
     ):
         """
         Initialize memory management service.
@@ -284,9 +292,20 @@ class MemoryManagementService:
             bm25_max_documents=bm25_max_documents,
             profile=profile,
             graph_retriever=self.graph_retriever,
+            lexical_db_path=lexical_db_path,
+            lexical_cache_kib=lexical_cache_kib,
+            rerank_gating=rerank_gating,
+            rerank_exact_bypass=rerank_exact_bypass,
+            rerank_deadline_ms=rerank_deadline_ms,
+            rerank_queue_timeout_ms=rerank_queue_timeout_ms,
+            rerank_max_pair_tokens=rerank_max_pair_tokens,
+            rerank_pre_confidence_threshold=rerank_pre_confidence_threshold,
         )
         self.enable_reranking = bool(enable_reranking)
         self._ingestion_semaphore = asyncio.Semaphore(max(1, int(max_concurrent_ingestions)))
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None:
+            self.retriever.configure_lexical_sync(coordinator.store)
 
         # Initialize deduplicator
         self.deduplicator = MemoryDeduplicator(
@@ -872,6 +891,7 @@ class MemoryManagementService:
                         mark_version={
                             "memory_id": stored.id,
                             "user_id": stored.user_id,
+                            "collection": collection,
                             "create": True,
                         },
                         fencing_token=fencing_token,
@@ -1310,6 +1330,7 @@ class MemoryManagementService:
                     mark_version={
                         "memory_id": memory.id,
                         "user_id": memory.user_id,
+                        "collection": collection,
                         "deleted": False,
                         "create": False,
                     },
@@ -1510,6 +1531,7 @@ class MemoryManagementService:
                         mark_version={
                             "memory_id": memory_id,
                             "user_id": memory.user_id,
+                            "collection": collection,
                             "deleted": True,
                             "create": False,
                         },
@@ -2931,6 +2953,7 @@ class MemoryManagementService:
                             mark_version={
                                 "memory_id": memory.id,
                                 "user_id": memory.user_id,
+                                "collection": collection,
                                 "create": True,
                                 "deleted": False,
                             },
@@ -3148,9 +3171,11 @@ class MemoryManagementService:
                 f"BM25 rebuilt for user {user_id} (write_version={last_write_version:.0f})"
             )
 
+        profile_name = getattr(self.retriever, "profile", "balanced")
         search_mode = (
             SearchMode.GRAPH_HYBRID
-            if getattr(self, "enable_graph_retrieval", False)
+            if profile_name == "deep"
+            and getattr(self, "enable_graph_retrieval", False)
             and self.retriever.graph_retriever is not None
             else SearchMode.HYBRID
         )
@@ -3545,6 +3570,7 @@ JSON:"""
                         mark_version={
                             "memory_id": memory.id,
                             "user_id": memory.user_id,
+                            "collection": payload.get("collection"),
                             "deleted": False,
                             "create": is_new,
                         },
@@ -3570,6 +3596,7 @@ JSON:"""
                         mark_version={
                             "memory_id": record.memory_id,
                             "user_id": record.user_id,
+                            "collection": payload.get("collection"),
                             "deleted": True,
                             "create": False,
                         },

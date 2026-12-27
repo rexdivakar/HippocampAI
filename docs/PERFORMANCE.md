@@ -16,6 +16,32 @@ The category chart shows where retrieval fails. Smaller subsets are not definiti
 The research profile does not include LoCoMo; the opt-in non-commercial LoCoMo
 profile is not automatically published.
 
+## Phase A–F matched local evidence (PR #95 continuation)
+
+See [`docs/PHASE_A_F_EVIDENCE.md`](PHASE_A_F_EVIDENCE.md) for the generated
+before/after tables from measured `perf.json` artifacts on the same local
+hardware, models, corpus and disposable Qdrant collections (baseline detached
+worktree `ac72bca` vs PR #95 branch). Key points:
+
+- `bench/perf_benchmark.py` measures public SDK and REST recall/ingestion paths,
+  clears reranker/service query caches before and between warm-unique repeats,
+  and reports the repeated/cache-hit pass separately.
+- Smoke SDK/REST, synthetic research, held-out synthetic, LongMemEval-S fixed
+  6-question subset (explicitly non-official/statistically limited), mixed
+  fact/preference workloads, 1K/10K scale tiers and concurrency 1/8/32/64 are
+  recorded. 100K/1M scale tiers are supported by the harness but require a
+  dedicated long-running benchmark host; no local claim is made for them.
+- Persistent FTS5 lexical state is derived from Qdrant with durable tenant
+  versions/change log (migration `0005`); steady-state recall performs zero
+  full-corpus scrolls. Migration/rollback/recovery steps are in
+  [`docs/MIGRATIONS.md`](MIGRATIONS.md).
+- Optional ONNX/OpenVINO/INT8 reranker backends were evaluated with recorded
+  fallbacks (`docs/benchmarks/phaseF-after-model-backends/`); torch fallback is
+  not claimed as an ONNX/OpenVINO/INT8 speedup.
+- `py-spy` sampling on macOS requires root (blocked without elevation); cProfile
+  hotspot reports and cProfile-derived icicle SVGs are published under
+  `docs/benchmarks/phaseF-after-profiles/`.
+
 ## Profiling and the optional Rust experiment
 
 On pull requests and manual smoke runs, a separate job with fresh local Qdrant

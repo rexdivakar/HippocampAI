@@ -44,6 +44,7 @@ class QdrantStore:
         hnsw_m: int = 48,
         ef_construction: int = 256,
         ef_search: int = 128,
+        indexing_threshold: int = 1000,
     ):
         import os
 
@@ -60,8 +61,10 @@ class QdrantStore:
         self.hnsw_m = hnsw_m
         self.ef_construction = ef_construction
         self.ef_search = ef_search
+        self.indexing_threshold = max(0, int(indexing_threshold))
         self.collection_locks = f"{collection_facts}_locks"
         self._locks_ready = False
+        self._collection_nonempty_cache: dict[str, tuple[bool, float]] = {}
         self._schema_lock = threading.RLock()
         self._ready_collections: set[str] = set()
 
@@ -122,7 +125,7 @@ class QdrantStore:
                 collection_name=collection_name,
                 vectors_config=VectorParams(size=dimension, distance=dist_metric),
                 hnsw_config=HnswConfigDiff(m=self.hnsw_m, ef_construct=self.ef_construction),
-                optimizers_config=OptimizersConfigDiff(indexing_threshold=20000),
+                optimizers_config=OptimizersConfigDiff(indexing_threshold=self.indexing_threshold),
                 wal_config=WalConfigDiff(wal_capacity_mb=32),
             )
             logger.info(f"Created collection '{collection_name}'")
@@ -172,12 +175,44 @@ class QdrantStore:
             f"Collection {collection_name} may not be fully ready after {max_attempts} attempts"
         )
 
+    def mark_collection_nonempty(self, collection_name: str) -> None:
+        import time
+
+        self._collection_nonempty_cache[collection_name] = (True, time.monotonic())
+
+    def is_collection_empty(self, collection_name: str, *, ttl_seconds: float = 30.0) -> bool:
+        """Best-effort cached emptiness check used to avoid empty-collection fanout."""
+        import time
+
+        now = time.monotonic()
+        cached = getattr(self, "_collection_nonempty_cache", {}).get(collection_name)
+        if cached is not None and now - cached[1] < ttl_seconds:
+            return not cached[0]
+        client = getattr(self, "client", None)
+        if client is None:
+            return False
+        try:
+            if hasattr(client, "collection_exists") and not client.collection_exists(
+                collection_name
+            ):
+                self._collection_nonempty_cache[collection_name] = (False, now)
+                return True
+            if hasattr(client, "count"):
+                result = client.count(collection_name=collection_name, exact=False)
+                count = int(getattr(result, "count", 0) or 0)
+                self._collection_nonempty_cache[collection_name] = (count > 0, now)
+                return count == 0
+        except Exception:  # noqa: BLE001
+            return False
+        return False
+
     @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
     def upsert(
         self, collection_name: str, id: str, vector: np.ndarray, payload: dict[str, Any]
     ) -> None:
         """Insert or update a point (with automatic retry on transient failures)."""
         self._ensure_for_write(collection_name)
+        self.mark_collection_nonempty(collection_name)
 
         self.client.upsert(
             collection_name=collection_name,
@@ -214,6 +249,8 @@ class QdrantStore:
             raise ValueError("ids, vectors, and payloads must have the same length")
 
         self._ensure_for_write(collection_name)
+        if ids:
+            self.mark_collection_nonempty(collection_name)
         points = [
             PointStruct(
                 id=id_val,
@@ -235,6 +272,7 @@ class QdrantStore:
         filters: Optional[dict[str, Any]] = None,
         ef: Optional[int] = None,
         include_deleted: bool = False,
+        with_payload: bool = True,
     ) -> list[dict[str, Any]]:
         """Vector similarity search (with automatic retry on transient failures)."""
         must_conditions = []
@@ -246,8 +284,15 @@ class QdrantStore:
                 FieldCondition(key="is_deleted", match=MatchValue(value=True))
             )
 
-        must_not_conditions.append(
-            FieldCondition(key="is_archived", match=MatchValue(value=True))
+        must_not_conditions.extend(
+            [
+                FieldCondition(key="is_archived", match=MatchValue(value=True)),
+                FieldCondition(key="metadata.retracted", match=MatchValue(value=True)),
+                FieldCondition(key="metadata.quarantined", match=MatchValue(value=True)),
+                FieldCondition(key="metadata.trust.quarantined", match=MatchValue(value=True)),
+                FieldCondition(key="metadata.lineage_invalid", match=MatchValue(value=True)),
+                FieldCondition(key="metadata.lineage_status", match=MatchValue(value="invalid")),
+            ]
         )
 
         if filters:
@@ -290,9 +335,12 @@ class QdrantStore:
                 limit=limit,
                 query_filter=query_filter,
                 search_params=search_params,
-                with_payload=True,
+                with_payload=with_payload,
             ).points
-            return [{"id": str(r.id), "score": r.score, "payload": r.payload} for r in results]
+            return [
+                {"id": str(r.id), "score": r.score, "payload": r.payload if with_payload else None}
+                for r in results
+            ]
         except UnexpectedResponse as e:
             # Handle the specific case where the collection does not exist
             if e.status_code == 404:
@@ -318,6 +366,11 @@ class QdrantStore:
         must_not_conditions = [
             FieldCondition(key="is_deleted", match=MatchValue(value=True)),
             FieldCondition(key="is_archived", match=MatchValue(value=True)),
+            FieldCondition(key="metadata.retracted", match=MatchValue(value=True)),
+            FieldCondition(key="metadata.quarantined", match=MatchValue(value=True)),
+            FieldCondition(key="metadata.trust.quarantined", match=MatchValue(value=True)),
+            FieldCondition(key="metadata.lineage_invalid", match=MatchValue(value=True)),
+            FieldCondition(key="metadata.lineage_status", match=MatchValue(value="invalid")),
         ]
         if filters:
             if "user_id" in filters:
@@ -526,6 +579,7 @@ class QdrantStore:
     @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
     def delete(self, collection_name: str, ids: list[str]) -> None:
         """Delete points by IDs (with automatic retry on transient failures)."""
+        self._collection_nonempty_cache.pop(collection_name, None)
         # If collection doesn't exist, nothing to delete
         if not self.client.collection_exists(collection_name):
             logger.warning(f"Collection {collection_name} does not exist. Skipping delete.")

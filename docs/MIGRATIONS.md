@@ -18,6 +18,9 @@ Current shipped revisions:
 - `0001` baseline users/API keys/sessions/audit/organization schema
 - `0002` durable memory mutation outbox, tombstones, and entity versions
 - `0003` persistent lifecycle state (feedback, TMS, retention policies)
+- `0004` durable mutation leases and fencing tokens
+- `0005` per-tenant monotonic write versions and incremental lexical change log
+  (`memory_tenant_versions`, `memory_change_log`; SQLite and PostgreSQL parity)
 
 `DEPLOYMENT_PROFILE=distributed` requires `DB_TYPE=postgres`; the Compose API
 entrypoint runs `python -m hippocampai.deployment migrate` before serving.
@@ -25,7 +28,7 @@ entrypoint runs `python -m hippocampai.deployment migrate` before serving.
 ## Adding an incremental migration
 
 1. Add dialect-specific up/down SQL under `src/hippocampai/auth/migrations/`.
-2. Register a new `Migration("0004", ...)` entry in
+2. Register the new `Migration("0005", ...)` entry in
    `src/hippocampai/deployment/metadata.py` with SQLite and PostgreSQL paths and
    rollback SQL.
 3. Add a test in `tests/test_deployment_metadata.py` for SQLite and a live
@@ -33,6 +36,66 @@ entrypoint runs `python -m hippocampai.deployment migrate` before serving.
    disposable `postgres:17-alpine` service).
 4. Run `migrate --dry-run`, `migrate`, idempotent re-apply, and a rollback/re-apply
    drill against disposable data.
+
+## Migration 0005 — lexical change tracking (rollback and recovery)
+
+Migration `0005` adds two metadata tables only:
+
+- `memory_tenant_versions` — one monotonic durable write version per tenant.
+- `memory_change_log` — bounded per-memory change events (memory id, collection,
+  operation, deleted flag, tenant version) used to catch the persistent FTS5
+  lexical store up incrementally. Qdrant remains the authoritative memory store.
+
+Apply/verify on a copy first:
+
+```bash
+hippocampai-metadata --json status
+hippocampai-metadata --json migrate --dry-run
+hippocampai-metadata --json migrate
+```
+
+The migration is additive and safe to apply while old code is running; old
+releases ignore the new tables. Take a metadata backup before upgrading and
+before any destructive rollback drill (`hippocampai-metadata --json backup --output ...`).
+
+### Rollback 0005 → 0004
+
+1. Stop recall/ingest writers (or drain them) so no process depends on the
+   lexical change log during the rollback window.
+2. Back up metadata using the commands above.
+3. Run the runner's destructive rollback with explicit opt-in confirmation for
+   `0005`; the down scripts are
+   `0005_lexical_change_tracking_down.sqlite.sql` and
+   `0005_lexical_change_tracking_down.postgres.sql` and drop only
+   `memory_change_log` and `memory_tenant_versions`.
+4. The separate persistent lexical index file (`LEXICAL_DB_PATH`, default
+   derived beside the metadata SQLite file) is a rebuildable cache, not
+   authoritative memory data. Previous releases do not read it; operators may
+   leave it in place, delete it, or set `BM25_BACKEND=rank-bm25`/legacy cache.
+   Do **not** delete or flush Qdrant collections or memory metadata during
+   rollback.
+5. Re-apply `0005` when rolling forward again. Existing memories remain intact;
+   the lexical store bootstraps once from Qdrant (one bounded scroll per
+   collection) and then catches up via the durable change log.
+
+### Lexical index recovery (no metadata rollback required)
+
+If the lexical SQLite file is lost, corrupted, or deliberately removed, recall
+automatically bootstraps a fresh file-backed FTS5 index from Qdrant on the next
+query and records the tenant's current durable write version. Steady-state
+queries then read changed document IDs from `memory_change_log` only; they never
+scan the full Qdrant corpus. In-place corruption should be treated as a cache
+eviction: stop using the file, move it aside for diagnosis, and allow one
+bootstrap. Admin/benchmark helpers can clear one tenant or a disposable lexical
+database without touching Qdrant or tenant metadata.
+
+### Migration verification evidence
+
+Local validation in this branch: migration head `0005` verified by
+`tests/test_deployment_metadata.py` and `tests/test_postgres_integration.py`
+against SQLite and the local PostgreSQL instance, including idempotent re-apply,
+status/head validation and rollback/re-apply drills. CI's PostgreSQL service
+must confirm the same on the PR before merge.
 
 ## PostgreSQL metadata backup and restore
 

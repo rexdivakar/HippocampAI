@@ -1,0 +1,37 @@
+{
+  "coefficients": [
+    0.025893659458460894,
+    0.47973140718540164,
+    1.134697271181335,
+    1.9877240150140034,
+    0.3782320454946877
+  ],
+  "feature_names": [
+    "top_score",
+    "margin",
+    "exact_match",
+    "query_coverage",
+    "identifier_presence"
+  ],
+  "intercept": 0.3984521341365987,
+  "provenance": {
+    "dataset": "synthetic calibration split (disjoint from quality_eval held-out)",
+    "generated_at": "2026-12-27T03:07:58.263085+00:00",
+    "label": "top-1 pre-rerank fused candidate is annotated relevant",
+    "note": "Retrieval confidence features calibrated before reranking; raw reranker logits are not used for the gate.",
+    "platform": "macOS-15.8.4-arm64-arm-64bit-Mach-O",
+    "python": "3.13.17",
+    "seed": 73021,
+    "train_samples": 109,
+    "validation_samples": 35
+  },
+  "threshold": 0.87,
+  "validation": {
+    "accuracy": 0.8857142857142857,
+    "brier": 0.06863606785619357,
+    "count": 35.0,
+    "ece": 0.15236772217797223,
+    "mean_prediction": 0.8372958865301515,
+    "positive_rate": 0.8857142857142857
+  }
+}

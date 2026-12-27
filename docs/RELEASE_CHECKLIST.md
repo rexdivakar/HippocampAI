@@ -40,6 +40,10 @@ items complete unless the referenced command/run actually produced evidence.
       migrate-to-sqlite --dry-run` reviewed before apply/overwrite.
 - [ ] PostgreSQL migration/backup/outbox/lifecycle validation on disposable PG
       before distributed production release (blocked in environments without PG).
+- [ ] Migration `0005_lexical_change_tracking` status/dry-run/apply/rollback/
+      re-apply drill verified on SQLite and disposable PostgreSQL; lexical index
+      recovery drill documented in `docs/MIGRATIONS.md` (never delete Qdrant or
+      tenant metadata during rollback).
 
 ## 4. Configuration and security review
 - [ ] No default secrets in deployed environment (`POSTGRES_PASSWORD`,
@@ -75,6 +79,10 @@ items complete unless the referenced command/run actually produced evidence.
       (`--engine`) checked when benchmark datasets are available.
 - [ ] Licensed LongMemEval/LoCoMo/MemoryAgentBench runs remain scheduled/blocked
       until datasets and environment are available.
+- [ ] Phase A–F evidence regenerated from measured artifacts with
+      `bench/phasef_report.py`; cache-hit pass excluded from warm-unique claims;
+      smoke/LongMemEval/mixed/scale/concurrency before/after rows and blocker
+      labels reviewed (`docs/PHASE_A_F_EVIDENCE.md`).
 
 ## 6. Publishing (requires explicit approval)
 - [ ] Build wheel/sdist and inspect metadata;

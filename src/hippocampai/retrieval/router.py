@@ -23,6 +23,11 @@ class QueryRouter:
         "never",
         "habit",
         "routine",
+        "favorite",
+        "favourite",
+        "suggest",
+        "advice",
+        "advise",
     }
 
     FACT_KEYWORDS = {
@@ -49,7 +54,11 @@ class QueryRouter:
         "working"→"work", "lived"→"live", etc.
         """
         for word in words:
+            if len(word) < 2:
+                continue
             for kw in keywords:
+                if len(kw) < 2:
+                    continue
                 if word == kw or word.startswith(kw) or kw.startswith(word):
                     return True
         return False
@@ -71,4 +80,8 @@ class QueryRouter:
             return "prefs"
         if has_fact and not has_pref:
             return "facts"
-        return "both"
+        if has_pref and has_fact:
+            return "both"
+        # Default to the broad factual collection; callers fall back to the
+        # preference collection when the routed primary is empty or sparse.
+        return "facts"

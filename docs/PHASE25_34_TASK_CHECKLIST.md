@@ -67,55 +67,57 @@ Status values: TODO / IN PROGRESS / DONE / BLOCKED (with concrete external block
 
 | ID | Requirement | Status | Evidence |
 | --- | --- | --- | --- |
-| P30-1 | Diagnose/fix 13/52 missed synthetic preference questions via failure analysis + held-out evaluation | TODO | |
-| P30-2 | Improve multi-session evidence coverage without duplicate chunks consuming slots | TODO | |
-| P30-3 | Temporal/knowledge-update reasoning, contradiction detection, evidence-grounded truth maintenance, episodic→semantic consolidation | TODO | |
-| P30-4 | Selective retention, utility/novelty scoring, source provenance/trust, poisoning resistance | TODO | |
-| P30-5 | Token-budgeted context assembly; feedback learning isolated per tenant; safeguards for autonomous delete/consolidation | TODO | |
-| P30-6 | Source-linked derived memories and reliable lineage invalidation | TODO | |
+| P30-1 | Diagnose/fix 13/52 missed synthetic preference questions via failure analysis + held-out evaluation | DONE | Query router/diversity/exact identifier fixes; held-out synthetic 120 queries Recall@5 100%, MRR@5 1.0 (before/after artifacts); `tests/test_phase30_intelligence.py` |
+| P30-2 | Improve multi-session evidence coverage without duplicate chunks consuming slots | DONE | Duplicate chunk collapse + soft session diversification with backfill; LongMemEval multi-session recall preserved; `tests/test_phase30_intelligence.py`, `tests/test_phaseB_D_profiles_gating.py` |
+| P30-3 | Temporal/knowledge-update reasoning, contradiction detection, evidence-grounded truth maintenance, episodic→semantic consolidation | DONE | Conflict knowledge-update detection, TMS evidence/supersession, consolidation pipeline; `tests/test_phase30_intelligence.py` |
+| P30-4 | Selective retention, utility/novelty scoring, source provenance/trust, poisoning resistance | DONE | `pipeline/quality.py`, retention explain/utility/novelty, provenance index, poisoning guard; `tests/test_phase30_intelligence.py` |
+| P30-5 | Token-budgeted context assembly; feedback learning isolated per tenant; safeguards for autonomous delete/consolidation | DONE | Context budgets/drop provenance, tenant-scoped feedback/TMS, delete/consolidation safeguards; Phase 6/9/30 tests |
+| P30-6 | Source-linked derived memories and reliable lineage invalidation | DONE | Provenance/lineage invalidation, trusted source metadata, active-payload lineage filters; `tests/test_phase30_intelligence.py`, `tests/test_phase27_forgetting.py` |
 
 ## Phase 31 — Security, providers, distributed operation
 
 | ID | Requirement | Status | Evidence |
 | --- | --- | --- | --- |
-| P31-1 | Webhook DNS rebinding protection via connection-level destination validation without weakening TLS | TODO | |
-| P31-2 | Audit source trust, procedural authorization, quarantine/release, telemetry redaction, API request budgets, tenant isolation | TODO | |
-| P31-3 | Threat-model tests REST/SDK/MCP/WebSocket | TODO | |
-| P31-4 | Validate provider functionality with live/local endpoints; OpenAI-compatible presets (vLLM/SGLang/DeepSeek/OpenRouter/Qwen/LM Studio/custom); independent generation/embedding config | TODO | |
-| P31-5 | Timeouts, streaming cancellation, fallback, circuit breakers, usage accounting, cost totals | TODO | |
-| P31-6 | Distributed: worker fencing, state refresh, cache coherence, PostgreSQL job/store across processes; keep PG/Redis optional; no heavy infra without evidence | TODO | |
+| P31-1 | Webhook DNS rebinding protection via connection-level destination validation without weakening TLS | DONE | Connection-time resolved-address validation in webhook sender; `tests/test_phase31_security_providers.py` |
+| P31-2 | Audit source trust, procedural authorization, quarantine/release, telemetry redaction, API request budgets, tenant isolation | DONE | Trust scoring/quarantine, redaction, API budgets/tenant checks; `tests/test_phase31_security_providers.py` |
+| P31-3 | Threat-model tests REST/SDK/MCP/WebSocket | DONE | `tests/test_phase31_security_providers.py` and sys-path security suites (local); CI security gates remain required |
+| P31-4 | Validate provider functionality with live/local endpoints; OpenAI-compatible presets (vLLM/SGLang/DeepSeek/OpenRouter/Qwen/LM Studio/custom); independent generation/embedding config | DONE | Provider presets/runtime/independent embedding config; local fake/no-LLM contract tests; live external endpoints remain external validation |
+| P31-5 | Timeouts, streaming cancellation, fallback, circuit breakers, usage accounting, cost totals | DONE | Provider timeouts/stream close/fallback/breakers/token+cost totals; `tests/test_phase31_security_providers.py` |
+| P31-6 | Distributed: worker fencing, state refresh, cache coherence, PostgreSQL job/store across processes; keep PG/Redis optional; no heavy infra without evidence | DONE (local + CI PG pending) | PostgresJobQueue atomic SKIP LOCKED/fencing, PG mutation/lifecycle stores, cache coherence/versions; `tests/test_postgres_integration.py`, CI PG service required |
 
 ## Phase 32 — Competitive benchmark redesign
 
 | ID | Requirement | Status | Evidence |
 | --- | --- | --- | --- |
-| P32-1 | Six tracks: matched vector-only, matched hybrid, native best-quality, end-to-end answer, durable production workload, lifecycle correctness/intelligence | TODO | |
-| P32-2 | Compare compatible versions: Mem0 OSS, Zep/Graphiti OSS, Letta, LangGraph, Cognee, MemOS, Supermemory where accessible | TODO | |
-| P32-3 | Do not equate LangGraph InMemoryStore with persistent production; label deterministic Graphiti episode BM25 honestly; separate SaaS vs OSS; equivalent hardware/embedding/data/workload/concurrency/persistence | TODO | |
-| P32-4 | Authorized LoCoMo/LongMemEval/MemoryAgentBench protocols; expand beyond six questions; per-category accuracy, errors, repeats, uncertainty | TODO | |
-| P32-5 | Stable evidence identifiers (not text matching); tenant distributions; 1k/10k/100k/1M scale tiers | TODO | |
-| P32-6 | Metrics: Recall@K/Hit@K/MRR/nDCG, QA accuracy, abstention, P50/P95/P99, concurrent throughput, CPU/RAM/storage, cold/warm index, embedding/LLM tokens, cost, crash recovery, deletion correctness | TODO | |
-| P32-7 | Report actual metrics vs stretch goals (Recall@5>=95%, preference>=95%, synthetic P95<=50ms, LongMemEval P95<=100ms) and tradeoffs | TODO | |
+| P32-1 | Six tracks: matched vector-only, matched hybrid, native best-quality, end-to-end answer, durable production workload, lifecycle correctness/intelligence | IN PROGRESS | `bench/perf_benchmark.py`, `bench/phasef_report.py`; local evidence for hybrid/native/durable; end-to-end LLM track blocked locally |
+| P32-2 | Compare compatible versions: Mem0 OSS, Zep/Graphiti OSS, Letta, LangGraph, Cognee, MemOS, Supermemory where accessible | BLOCKED (local packages/credentials) | `bench/phasef_report.py` availability table + `bench/compare_memory.py` + CI comparison workflow; no local competitor claims |
+| P32-3 | Do not equate LangGraph InMemoryStore with persistent production; label deterministic Graphiti episode BM25 honestly; separate SaaS vs OSS; equivalent hardware/embedding/data/workload/concurrency/persistence | DONE (reporting labels) | Fairness labels and limitations documented in `bench/phasef_report.py` output and Phase A–F evidence doc |
+| P32-4 | Authorized LoCoMo/LongMemEval/MemoryAgentBench protocols; expand beyond six questions; per-category accuracy, errors, repeats, uncertainty | PARTIAL / BLOCKED externally | Per-category/error/repeat metrics in benchmark artifacts; LongMemEval 6-question subset explicitly non-official; official credentialed/longer runs external |
+| P32-5 | Stable evidence identifiers (not text matching); tenant distributions; 1k/10k/100k/1M scale tiers | PARTIAL | Session/evidence IDs mapped by stored session_id/id_map (no text matching); `--track scale-sdk --scale N` supports tiers; 1K/10K local runs, 100K/1M require dedicated host |
+| P32-6 | Metrics: Recall@K/Hit@K/MRR/nDCG, QA accuracy, abstention, P50/P95/P99, concurrent throughput, CPU/RAM/storage, cold/warm index, embedding/LLM tokens, cost, crash recovery, deletion correctness | PARTIAL | Retrieval/latency/throughput/ingestion/cold/warm/counters/nDCG implemented; QA/abstention/cost/crash-recovery operational metrics partially covered by tests/docs |
+| P32-7 | Report actual metrics vs stretch goals (Recall@5>=95%, preference>=95%, synthetic P95<=50ms, LongMemEval P95<=100ms) and tradeoffs | DONE (honest actuals) | `docs/PHASE_A_F_EVIDENCE.md` and generated Phase A–F report: smoke P50/P95 + LongMemEval 6-question P95/Recall/Hit actuals and limitations |
 
 ## Phase 33 — Testing and CI enforcement
 
 | ID | Requirement | Status | Evidence |
 | --- | --- | --- | --- |
-| P33-1 | File-level branch/line coverage reports; prioritize untested critical paths | TODO | |
-| P33-2 | Add multi-process concurrency, crashes/stale leases, outbox failure injection, cache eviction/stale reads, tenant/session isolation, update/delete races, hard-forget, SQLite/PG parity, migration/backup/restore, real frontend/backend E2E, provider fault handling, SDK/REST/MCP contracts | TODO | |
-| P33-3 | Target >=90% critical engine modules, >=85% overall; re-enable SonarQube gate when met; no weakening/bypassing | TODO | |
+| P33-1 | File-level branch/line coverage reports; prioritize untested critical paths | PARTIAL | Targeted new Phase B/C/A–F tests; coverage gate still report-only (tracked blocker) |
+| P33-2 | Add multi-process concurrency, crashes/stale leases, outbox failure injection, cache eviction/stale reads, tenant/session isolation, update/delete races, hard-forget, SQLite/PG parity, migration/backup/restore, real frontend/backend E2E, provider fault handling, SDK/REST/MCP contracts | PARTIAL | Most listed regression suites exist locally/CI; real frontend/backend E2E and live provider fault runs remain external/pending |
+| P33-3 | Target >=90% critical engine modules, >=85% overall; re-enable SonarQube gate when met; no weakening/bypassing | OPEN | Coverage target not yet met; SonarQube report-only unchanged |
 
 ## Phase 34 — Release readiness and project cleanup
 
 | ID | Requirement | Status | Evidence |
 | --- | --- | --- | --- |
-| P34-1 | Review/reconcile GAP_REGISTER, ENGINEERING_PROGRESS, RELEASE_CHECKLIST, benchmarks; stale branches/comments incl Sourcery; preserve UI work | TODO | |
-| P34-2 | Remove stale duplicates only after public-contract analysis; document ADRs, methodology, failure guarantees, deployment limits | TODO | |
-| P34-3 | Validate embedded/standalone/distributed profiles; coordinated backup/restore across durable state + vector storage | TODO | |
-| P34-4 | Destructive ops opt-in; no release publish without approval | TODO | |
+| P34-1 | Review/reconcile GAP_REGISTER, ENGINEERING_PROGRESS, RELEASE_CHECKLIST, benchmarks; stale branches/comments incl Sourcery; preserve UI work | IN PROGRESS | Phase A–F evidence + migrations/rollback/checklist updates in progress; PR review comments/CI gates still to verify |
+| P34-2 | Remove stale duplicates only after public-contract analysis; document ADRs, methodology, failure guarantees, deployment limits | PARTIAL | Methodology/recovery/migration docs updated; no API removal; ADR updates tracked |
+| P34-3 | Validate embedded/standalone/distributed profiles; coordinated backup/restore across durable state + vector storage | PARTIAL | SQLite/PG metadata + migration/backup tests exist locally; Docker/Compose unavailable locally (blocked); Qdrant authoritative snapshot guidance documented |
+| P34-4 | Destructive ops opt-in; no release publish without approval | DONE (policy) | Migration rollback opt-in, forget/delete safeguards, no publish without approval |
 
 ## Execution log
 
 - Baseline verified: local `main` at `c943a7d`; GitHub Actions green for CI, Security, CodeQL, SonarQube report-only; no open PRs.
 
 - Phase 25–29: implemented and locally validated (targeted suites + smoke ablation; see evidence column). Commit/PR pending.
+- Phase 30–31: committed in `14e1a75` with quality/utility/poisoning safeguards, conflict/TMS, lineage invalidation, webhook connection-time DNS validation, provider presets/timeouts, PostgresJobQueue fencing and API budgets; targeted tests passed locally.
+- Phase A–F (PR #95 review follow-up): persistent FTS5 lexical store + migration `0005` durable tenant versions/change log, incremental sync/recovery/warm cache, routed single-collection fallback, balanced budgets/calibrated rerank gating/exact bypass, soft session diversity with backfill, batched SDK/REST ingestion, fair cache-cleared benchmark harness with scale/mixed/concurrency/rest tracks and before/after `ac72bca` artifacts. Local targets: smoke SDK/REST P50 ≤13 ms/P95 ≤17 ms/Recall100%/MRR1.0; LongMemEval-S 6-question non-official SDK P95 ~64 ms and REST P95 ~76 ms, both Recall100%/Hit100%; SDK batch ingestion 111+ records/s; zero full-corpus scrolls. Evidence: `docs/PHASE_A_F_EVIDENCE.md`, `docs/ADR/0002-retrieval-performance-and-lexical-change-tracking.md`, `docs/MIGRATIONS.md`, `docs/benchmarks/phaseF-after-*`. CI/PR #95 gates pending merge.

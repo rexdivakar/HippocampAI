@@ -1,26 +1,35 @@
-"""CrossEncoder reranker with caching."""
+"""CrossEncoder reranker with caching, bounded concurrency and deadlines."""
+
+from __future__ import annotations
 
 import hashlib
+import inspect
 import logging
 import os
 import threading
-from typing import Optional
+import time
+from typing import Any, Optional
 
 from sentence_transformers import CrossEncoder
 
 from hippocampai.utils.cache import get_cache
-from hippocampai.utils.model_loading import load_model_local_first
+from hippocampai.utils.model_loading import configure_torch_threads, load_model_local_first
 
 logger = logging.getLogger(__name__)
+
+
+class RerankTimeoutError(TimeoutError):
+    """Raised when a rerank request cannot complete within its deadline."""
 
 
 class Reranker:
     """Lazy, bounded-concurrency cross-encoder reranker.
 
-    The model is loaded on first use (so callers that disable reranking or only
-    ingest never pay model startup cost). Prediction is batched, optionally
-    device-aware (``RERANK_DEVICE``) and guarded by a bounded semaphore so
-    concurrent queries do not overload CPU/GPU memory.
+    The model is loaded on first use (or via explicit readiness preloading).
+    Prediction is batched, optionally device-aware (``RERANK_DEVICE``) and
+    guarded by a bounded semaphore so concurrent queries do not overload
+    CPU/GPU memory. Requests can be bounded by pair count, pair text length and
+    deadline; exhausted deadlines fall back to the caller's pre-rerank order.
     """
 
     def __init__(
@@ -31,6 +40,11 @@ class Reranker:
         batch_size: int = 32,
         concurrency: int = 1,
         device: Optional[str] = None,
+        queue_timeout_ms: float = 50.0,
+        max_pair_tokens: int = 128,
+        preload: bool = False,
+        backend: str = "torch",
+        int8: bool = False,
     ):
         self.model_name = model_name
         self._model = None
@@ -39,30 +53,186 @@ class Reranker:
         self.batch_size = max(1, int(batch_size))
         self.concurrency = max(1, int(concurrency))
         self.device = device or os.getenv("RERANK_DEVICE") or None
+        self.queue_timeout_ms = max(0.0, float(queue_timeout_ms))
+        self.max_pair_tokens = max(16, int(max_pair_tokens))
+        self.backend = str(backend or "torch").lower()
+        self.int8 = bool(int8)
         self._semaphore = threading.BoundedSemaphore(self.concurrency)
+        self._ready = False
+        self._load_ms: Optional[float] = None
+        self._stats_lock = threading.Lock()
+        self._stats: dict[str, Any] = {
+            "calls": 0,
+            "candidate_pairs": 0,
+            "predict_pairs": 0,
+            "cache_hits": 0,
+            "timeouts": 0,
+            "predict_ms": 0.0,
+            "load_ms": 0.0,
+            "max_observed_pairs": 0,
+        }
+        if preload:
+            self.preload()
         logger.info("Configured lazy reranker: %s", model_name)
+
+    @property
+    def is_ready(self) -> bool:
+        return bool(self._ready and self._model is not None)
 
     @property
     def model(self):
         if self._model is None:
+            started = time.perf_counter()
             with self._load_lock:
                 if self._model is None:
+                    configure_torch_threads()
                     kwargs = {"device": self.device} if self.device else {}
-                    self._model = load_model_local_first(CrossEncoder, self.model_name, **kwargs)
+                    if self.backend in {"onnx", "openvino"}:
+                        kwargs["backend"] = self.backend
+                    try:
+                        self._model = load_model_local_first(
+                            CrossEncoder, self.model_name, **kwargs
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        if self.backend != "torch":
+                            logger.warning(
+                                "Reranker backend %s unavailable (%s); falling back to torch",
+                                self.backend,
+                                type(exc).__name__,
+                            )
+                            torch_kwargs = {"device": self.device} if self.device else {}
+                            self._model = load_model_local_first(
+                                CrossEncoder, self.model_name, **torch_kwargs
+                            )
+                            self.backend = "torch"
+                        else:
+                            raise
+                    if self.int8:
+                        try:
+                            import torch
+
+                            inner = getattr(self._model, "model", None)
+                            if inner is not None:
+                                quantized = torch.ao.quantization.quantize_dynamic(
+                                    inner, {torch.nn.Linear}, dtype=torch.qint8
+                                )
+                                self._model.model = quantized
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning(
+                                "Reranker INT8 quantization unavailable (%s); using full precision",
+                                type(exc).__name__,
+                            )
+                            self.int8 = False
+                    self._load_ms = (time.perf_counter() - started) * 1000
+                    self._ready = True
+                    with self._stats_lock:
+                        self._stats["load_ms"] = float(self._load_ms)
                     logger.info("Loaded reranker: %s", self.model_name)
         return self._model
 
     @model.setter
     def model(self, value) -> None:
         self._model = value
+        self._ready = value is not None
 
-    def _predict(self, pairs: list[list[str]]) -> list[float]:
-        with self._semaphore:
+    def preload(self) -> bool:
+        """Eagerly load and warm the model for readiness probes/predictable latency."""
+        with self._load_lock:
+            already_loaded = self._model is not None
+            if already_loaded:
+                self._ready = True
+        model = self.model
+        if not already_loaded:
+            # Warm kernel/allocator paths so the first real query is not paying
+            # one-time device compilation cost (especially MPS/ONNXRuntime).
+            try:
+                warm_text = ("warmup document about retrieval and memory context " * 12)[:512]
+                warm_pairs = [["warmup query about memory retrieval", warm_text]] * max(
+                    2, min(self.batch_size, 16)
+                )
+                for _ in range(2):
+                    model.predict(
+                        warm_pairs,
+                        show_progress_bar=False,
+                        batch_size=min(self.batch_size, 16),
+                        convert_to_numpy=True,
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Reranker warmup skipped: %s", exc)
+        return self.is_ready
+
+    def stats(self) -> dict[str, Any]:
+        with self._stats_lock:
+            snapshot = dict(self._stats)
+        snapshot["ready"] = self.is_ready
+        snapshot["concurrency"] = self.concurrency
+        snapshot["batch_size"] = self.batch_size
+        snapshot["queue_timeout_ms"] = self.queue_timeout_ms
+        snapshot["max_pair_tokens"] = self.max_pair_tokens
+        snapshot["backend"] = self.backend
+        snapshot["int8"] = self.int8
+        model = self._model
+        device = getattr(model, "device", None)
+        snapshot["device"] = str(device) if device is not None else None
+        return snapshot
+
+    def reset_stats(self) -> None:
+        with self._stats_lock:
+            for key in ("calls", "candidate_pairs", "predict_pairs", "cache_hits", "timeouts"):
+                self._stats[key] = 0
+            for key in ("predict_ms",):
+                self._stats[key] = 0.0
+
+    def close(self) -> None:
+        """Release model references (best-effort; useful for shutdown/tests)."""
+        self._model = None
+        self._ready = False
+
+    @staticmethod
+    def _truncate_text(text: str, max_chars: int) -> str:
+        if max_chars <= 0 or len(text) <= max_chars:
+            return text
+        return text[:max_chars]
+
+    def _predict(
+        self,
+        pairs: list[list[str]],
+        *,
+        deadline: Optional[float] = None,
+        queue_timeout_ms: Optional[float] = None,
+    ) -> list[float]:
+        timeout_ms = self.queue_timeout_ms if queue_timeout_ms is None else float(queue_timeout_ms)
+        wait_seconds: Optional[float] = None
+        if deadline is not None:
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                raise RerankTimeoutError("rerank prediction deadline already exceeded")
+            wait_seconds = min(remaining, timeout_ms / 1000.0)
+        elif timeout_ms > 0:
+            wait_seconds = timeout_ms / 1000.0
+
+        acquired = False
+        if wait_seconds is not None:
+            acquired = self._semaphore.acquire(timeout=max(0.0, wait_seconds))
+            if not acquired:
+                with self._stats_lock:
+                    self._stats["timeouts"] += 1
+                raise RerankTimeoutError("rerank concurrency queue wait timed out")
+        else:
+            self._semaphore.acquire()
+            acquired = True
+        try:
+            if deadline is not None and time.perf_counter() >= deadline:
+                with self._stats_lock:
+                    self._stats["timeouts"] += 1
+                raise RerankTimeoutError("rerank deadline exceeded before model call")
             model = self.model
+            if deadline is not None and time.perf_counter() >= deadline:
+                with self._stats_lock:
+                    self._stats["timeouts"] += 1
+                raise RerankTimeoutError("rerank model load exceeded deadline")
             kwargs: dict[str, object] = {"show_progress_bar": False}
             try:
-                import inspect
-
                 signature = inspect.signature(model.predict)
                 if "batch_size" in signature.parameters:
                     kwargs["batch_size"] = self.batch_size
@@ -70,79 +240,141 @@ class Reranker:
                     kwargs["convert_to_numpy"] = True
             except (TypeError, ValueError):
                 pass
+            predict_started = time.perf_counter()
+            with self._stats_lock:
+                self._stats["predict_pairs"] += len(pairs)
+                self._stats["max_observed_pairs"] = max(
+                    int(self._stats["max_observed_pairs"]), len(pairs)
+                )
             scores = model.predict(pairs, **kwargs)
-        return [float(score) for score in scores]
+            elapsed_ms = (time.perf_counter() - predict_started) * 1000
+            with self._stats_lock:
+                self._stats["predict_ms"] += elapsed_ms
+            if deadline is not None and time.perf_counter() > deadline:
+                # The upstream call returned after the caller's deadline; report
+                # timeout so the retriever can fall back instead of stalling.
+                with self._stats_lock:
+                    self._stats["timeouts"] += 1
+                raise RerankTimeoutError("rerank prediction exceeded deadline")
+            return [float(score) for score in scores]
+        finally:
+            if acquired:
+                self._semaphore.release()
 
-    def rerank(
-        self, query: str, candidates: list[tuple[str, str, float]], top_k: int = 20
+    def _rerank_impl(
+        self,
+        query: str,
+        candidates: list[tuple[str, str, float]],
+        top_k: int,
+        *,
+        deadline: Optional[float] = None,
+        max_pairs: Optional[int] = None,
+        max_pair_tokens: Optional[int] = None,
+        queue_timeout_ms: Optional[float] = None,
     ) -> list[tuple[str, str, float, float]]:
-        """
-        Rerank candidates using CrossEncoder.
-
-        Args:
-            query: Search query
-            candidates: [(id, text, orig_score), ...]
-            top_k: Number of top results to return
-
-        Returns:
-            [(id, text, orig_score, rerank_score), ...]
-        """
         if not candidates:
             return []
+        bounded_candidates = candidates
+        if max_pairs is not None and max_pairs > 0 and len(bounded_candidates) > max_pairs:
+            bounded_candidates = bounded_candidates[:max_pairs]
+        pair_tokens = (
+            self.max_pair_tokens if max_pair_tokens is None else max(16, int(max_pair_tokens))
+        )
+        max_chars = max(64, pair_tokens * 4)
+        visible_texts = [self._truncate_text(text, max_chars) for _, text, _ in bounded_candidates]
+        with self._stats_lock:
+            self._stats["calls"] += 1
+            self._stats["candidate_pairs"] += len(bounded_candidates)
 
-        # Scope cache by model and document contents, not only ID. Text edits
-        # must invalidate the previous score and models must not share scores.
-        query_hash = hashlib.sha256((self.model_name + "\0" + query).encode()).hexdigest()
+        # Scope cache by model, truncation budget and document contents, not only
+        # ID. Text edits must invalidate the previous score and models must not
+        # share scores.
+        query_hash = hashlib.sha256(
+            (self.model_name + "\0" + str(max_chars) + "\0" + query).encode()
+        ).hexdigest()
         cache_keys = [
             f"rerank:{query_hash}:{hashlib.sha256(text.encode()).hexdigest()}"
-            for _, text, _ in candidates
+            for text in visible_texts
         ]
-        results = []
-
-        # Try cache first
-        cached_scores = {}
-        uncached_pairs = []
-        uncached_indices = []
-
-        for idx, (_doc_id, text, _orig_score) in enumerate(candidates):
-            cache_key = cache_keys[idx]
-            cached = self.cache.get(cache_key)
+        cached_scores: dict[int, float] = {}
+        uncached_pairs: list[list[str]] = []
+        uncached_indices: list[int] = []
+        for idx, text in enumerate(visible_texts):
+            cached = self.cache.get(cache_keys[idx])
             if cached is not None:
-                cached_scores[idx] = cached
+                cached_scores[idx] = float(cached)
             else:
                 uncached_pairs.append([query, text])
                 uncached_indices.append(idx)
+        if cached_scores:
+            with self._stats_lock:
+                self._stats["cache_hits"] += len(cached_scores)
 
-        # Compute uncached scores in one bounded batch
         if uncached_pairs:
-            scores = self._predict(uncached_pairs)
-            for i, score in enumerate(scores):
-                idx = uncached_indices[i]
-                cache_key = cache_keys[idx]
-                self.cache.set(cache_key, float(score))
-                cached_scores[idx] = float(score)
+            scores = self._predict(
+                uncached_pairs,
+                deadline=deadline,
+                queue_timeout_ms=queue_timeout_ms,
+            )
+            if len(scores) != len(uncached_indices):
+                raise RuntimeError("Reranker returned unexpected number of scores")
+            for index, score in zip(uncached_indices, scores):
+                self.cache.set(cache_keys[index], float(score))
+                cached_scores[index] = float(score)
 
-        # Build results
-        for idx, (doc_id, text, orig_score) in enumerate(candidates):
-            rerank_score = cached_scores[idx]
-            results.append((doc_id, text, orig_score, rerank_score))
-
-        # Sort by rerank score
-        results.sort(key=lambda x: x[3], reverse=True)
+        results = [
+            (doc_id, text, orig_score, cached_scores[idx])
+            for idx, (doc_id, text, orig_score) in enumerate(bounded_candidates)
+        ]
+        results.sort(key=lambda item: item[3], reverse=True)
         return results[:top_k]
 
+    def rerank(
+        self,
+        query: str,
+        candidates: list[tuple[str, str, float]],
+        top_k: int = 20,
+        *,
+        deadline: Optional[float] = None,
+        max_pairs: Optional[int] = None,
+        max_pair_tokens: Optional[int] = None,
+        queue_timeout_ms: Optional[float] = None,
+    ) -> list[tuple[str, str, float, float]]:
+        """Rerank candidates with caching, bounded pairs and optional deadline."""
+        return self._rerank_impl(
+            query,
+            candidates,
+            top_k,
+            deadline=deadline,
+            max_pairs=max_pairs,
+            max_pair_tokens=max_pair_tokens,
+            queue_timeout_ms=queue_timeout_ms,
+        )
+
+    def rerank_with_budget(
+        self,
+        query: str,
+        candidates: list[tuple[str, str, float]],
+        top_k: int = 20,
+        *,
+        deadline: Optional[float] = None,
+        max_pairs: Optional[int] = None,
+        max_pair_tokens: Optional[int] = None,
+        queue_timeout_ms: Optional[float] = None,
+    ) -> list[tuple[str, str, float, float]]:
+        """Explicit budgeted entrypoint used by adaptive retrieval profiles."""
+        return self._rerank_impl(
+            query,
+            candidates,
+            top_k,
+            deadline=deadline,
+            max_pairs=max_pairs,
+            max_pair_tokens=max_pair_tokens,
+            queue_timeout_ms=queue_timeout_ms,
+        )
+
     def rerank_single(self, text1: str, text2: str) -> float:
-        """
-        Compute similarity score between two texts using CrossEncoder.
-
-        Args:
-            text1: First text
-            text2: Second text
-
-        Returns:
-            Similarity score (higher is more similar)
-        """
-        # Create cache key from both texts
+        """Compute similarity score between two texts using CrossEncoder."""
         cache_key = (
             "rerank-single:"
             + hashlib.sha256(repr((self.model_name, text1, text2)).encode()).hexdigest()
@@ -150,8 +382,6 @@ class Reranker:
         cached = self.cache.get(cache_key)
         if cached is not None:
             return float(cached)
-
-        # Compute score
         score = float(self._predict([[text1, text2]])[0])
         self.cache.set(cache_key, score)
         return score

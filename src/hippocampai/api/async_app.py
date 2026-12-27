@@ -165,6 +165,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         batch_size=config.rerank_batch_size,
         concurrency=config.rerank_concurrency,
         device=config.rerank_device,
+        queue_timeout_ms=config.rerank_queue_timeout_ms,
+        max_pair_tokens=config.rerank_max_pair_tokens,
+        preload=bool(config.rerank_preload),
+        backend=config.rerank_backend,
+        int8=bool(config.rerank_int8),
     )
 
     _redis_store = await create_memory_kv_store(

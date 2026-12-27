@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from threading import RLock
 from typing import TYPE_CHECKING, Any, Callable, Optional, cast
 
@@ -16,13 +18,15 @@ from hippocampai.embed.embedder import Embedder
 from hippocampai.models.memory import Memory, RetrievalResult, is_active_payload
 from hippocampai.models.search import SearchMode
 from hippocampai.retrieval.bm25 import BM25Retriever
+from hippocampai.retrieval.calibration import default_pre_rerank_calibrator
 from hippocampai.retrieval.fts5 import SQLiteFTS5Retriever, fts5_available
 from hippocampai.retrieval.identifiers import (
     augment_ranking_with_identifiers,
     exact_identifier_score,
     extract_identifiers,
 )
-from hippocampai.retrieval.rerank import Reranker
+from hippocampai.retrieval.lexical_store import PersistentLexicalStore
+from hippocampai.retrieval.rerank import Reranker, RerankTimeoutError
 from hippocampai.retrieval.router import QueryRouter
 from hippocampai.retrieval.rrf import reciprocal_rank_fusion
 from hippocampai.utils.scoring import fuse_scores, recency_score
@@ -129,6 +133,8 @@ class _TenantBM25:
     version: float = 0.0
     bytes_estimate: int = 0
     doc_count: int = 0
+    identifier_index_facts: dict[str, set[str]] = dataclass_field(default_factory=dict)
+    identifier_index_prefs: dict[str, set[str]] = dataclass_field(default_factory=dict)
 
     def recompute_size(self) -> None:
         self.doc_count = len(self.corpus_facts) + len(self.corpus_prefs)
@@ -163,6 +169,15 @@ class HybridRetriever:
         bm25_max_bytes: int = 64 * 1024 * 1024,
         bm25_max_documents: int = 200000,
         profile: str = "balanced",
+        lexical_db_path: Optional[str] = None,
+        lexical_cache_kib: int = 32768,
+        rerank_gating: bool = True,
+        rerank_exact_bypass: bool = True,
+        rerank_deadline_ms: float = 150.0,
+        rerank_queue_timeout_ms: float = 50.0,
+        rerank_max_pair_tokens: int = 128,
+        rerank_pre_confidence_threshold: Optional[float] = None,
+        calibration_path: Optional[str] = None,
     ):
         self.qdrant = qdrant_store
         self.embedder = embedder
@@ -183,10 +198,45 @@ class HybridRetriever:
         self.bm25_max_bytes = max(1, int(bm25_max_bytes))
         self.bm25_max_documents = max(1, int(bm25_max_documents))
         self.profile = profile if profile in RETRIEVAL_PROFILES else "balanced"
+        self._mutation_store: Optional[Any] = None
+        self._lexical_store: Optional[PersistentLexicalStore] = None
+        self.rerank_gating = bool(rerank_gating)
+        self.rerank_exact_bypass = bool(rerank_exact_bypass)
+        self.rerank_deadline_ms = max(0.0, float(rerank_deadline_ms))
+        self.rerank_queue_timeout_ms = max(0.0, float(rerank_queue_timeout_ms))
+        self.rerank_max_pair_tokens = max(16, int(rerank_max_pair_tokens))
+        self.rerank_pre_confidence_threshold = rerank_pre_confidence_threshold
+        if calibration_path:
+            from hippocampai.retrieval.calibration import CalibrationArtifact, PreRerankCalibrator
+
+            artifact = CalibrationArtifact.load(calibration_path)
+            self._calibrator = PreRerankCalibrator(artifact)
+        else:
+            self._calibrator = default_pre_rerank_calibrator()
+        qdrant_client = getattr(getattr(qdrant_store, "client", None), "_client", None)
+        in_memory_qdrant = getattr(qdrant_client, "location", None) == ":memory:"
+        if (
+            lexical_db_path
+            and not in_memory_qdrant
+            and self.bm25_backend in {"auto", "fts5"}
+            and fts5_available()
+        ):
+            self._lexical_store = PersistentLexicalStore(
+                lexical_db_path,
+                max_documents=self.bm25_max_documents,
+                cache_kib=lexical_cache_kib,
+            )
+        self.last_lexical_sync: dict[str, Any] = {
+            "mode": "persistent" if self._lexical_store is not None else "in_memory",
+            "bootstrap_scrolls": 0,
+            "event_batches": 0,
+            "changed_ids": 0,
+        }
         # Optional bounded concurrency across independent collection searches.
         self.search_workers = max(1, int(search_workers))
         self._executor: Optional[ThreadPoolExecutor] = None
         self._executor_lock = RLock()
+        self._io_executor: Optional[ThreadPoolExecutor] = None
         self._intent_detector = QueryIntentDetector()
 
         self.weights = weights or {
@@ -222,6 +272,40 @@ class HybridRetriever:
         self._bm25_cache_bytes = 0
         self._bm25_cache_docs = 0
         self._bm25_lock = RLock()
+
+    @staticmethod
+    def _build_identifier_index(corpus: list[tuple[str, str]]) -> dict[str, set[str]]:
+        index: dict[str, set[str]] = {}
+        for doc_id, text in corpus:
+            for identifier in extract_identifiers(text):
+                index.setdefault(identifier, set()).add(doc_id)
+        return index
+
+    @staticmethod
+    def _update_identifier_index(
+        index: dict[str, set[str]], doc_id: str, text: Optional[str]
+    ) -> None:
+        # Remove prior postings for this doc by checking identifiers present in
+        # the doc's bounded extraction; callers pass old/new text via helpers.
+        if text is None:
+            return
+        for identifier in extract_identifiers(text):
+            index.setdefault(identifier, set()).add(doc_id)
+
+    def _remove_identifier_postings(
+        self, state: _TenantBM25, collection: str, doc_id: str, old_text: str
+    ) -> None:
+        index = (
+            state.identifier_index_facts
+            if collection == self.qdrant.collection_facts
+            else state.identifier_index_prefs
+        )
+        for identifier in extract_identifiers(old_text):
+            docs = index.get(identifier)
+            if docs is not None:
+                docs.discard(doc_id)
+                if not docs:
+                    index.pop(identifier, None)
 
     def _activate(self, user_id: str, state: _TenantBM25) -> None:
         """Expose a cached tenant state through the legacy active attributes."""
@@ -310,8 +394,196 @@ class HybridRetriever:
                 )
             return self._executor
 
+    def configure_lexical_sync(self, mutation_store: Optional[Any] = None) -> None:
+        """Attach the durable mutation store used for incremental lexical change sync."""
+        self._mutation_store = mutation_store
+
+    def close_lexical_store(self) -> None:
+        store = getattr(self, "_lexical_store", None)
+        if store is not None:
+            store.close()
+            self._lexical_store = None
+
+    def reset_persistent_lexical(self, user_id: Optional[str] = None) -> None:
+        """Clear persisted lexical state for a tenant (test/benchmark/rebuild helper)."""
+        store = self._lexical_store
+        if store is None:
+            return
+        if user_id is None:
+            # Used by disposable benchmark clients; safe only for dedicated DB files.
+            try:
+                store._conn.execute("BEGIN IMMEDIATE")
+                store._conn.execute("DELETE FROM lexical_fts")
+                store._conn.execute("DELETE FROM lexical_docs")
+                store._conn.execute("DELETE FROM lexical_identifiers")
+                store._conn.execute("DELETE FROM lexical_sync_state")
+                store._conn.execute("INSERT INTO lexical_fts(lexical_fts) VALUES('rebuild')")
+                store._conn.commit()
+            except Exception:  # noqa: BLE001
+                store._conn.rollback()
+        else:
+            store.delete_user(user_id)
+
+    def _fetch_points_for_lexical(
+        self, collections: list[str], ids: list[str]
+    ) -> dict[str, tuple[str, dict[str, Any]]]:
+        """Fetch changed points in bounded batches; returns doc_id -> (collection,payload)."""
+        found: dict[str, tuple[str, dict[str, Any]]] = {}
+        unique_ids = list(dict.fromkeys(str(item) for item in ids if item))
+        for start in range(0, len(unique_ids), 256):
+            chunk = unique_ids[start : start + 256]
+            for collection in collections:
+                try:
+                    results = self.qdrant.get_many(collection, chunk)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Lexical recovery fetch failed for %s: %s", collection, exc)
+                    continue
+                for result in results:
+                    doc_id = str(result.get("id") or "")
+                    payload = result.get("payload")
+                    if doc_id and isinstance(payload, dict):
+                        found[doc_id] = (collection, payload)
+        return found
+
+    def _bootstrap_persistent_lexical(self, user_id: str, current_version: int) -> bool:
+        collections = [self.qdrant.collection_facts, self.qdrant.collection_prefs]
+        docs_by_collection: dict[str, list[tuple[str, str, dict[str, Any]]]] = {
+            collection: [] for collection in collections
+        }
+        for collection in collections:
+            try:
+                points = self._scroll_for_rebuild(collection, user_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Lexical bootstrap failed for %s: %s", collection, exc)
+                return False
+            self.last_lexical_sync["bootstrap_scrolls"] += 1
+            for point in points:
+                payload = point.get("payload") or {}
+                if payload.get("user_id") != user_id or not is_active_payload(payload):
+                    continue
+                text = payload.get("text")
+                doc_id = str(point.get("id") or payload.get("id") or "")
+                if doc_id and isinstance(text, str):
+                    docs_by_collection[collection].append((doc_id, text, payload))
+        store = self._lexical_store
+        assert store is not None
+        try:
+            for collection, docs in docs_by_collection.items():
+                store.replace_corpus(user_id, collection, docs)
+            store.mark_synced(user_id, applied_version=current_version, initialized=True)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Persistent lexical bootstrap apply failed for %s: %s", user_id, exc)
+            return False
+
+    def _sync_persistent_lexical(self, user_id: str) -> None:
+        """Bring the persistent lexical index up to date incrementally (no corpus scans)."""
+        store = self._lexical_store
+        if store is None:
+            return
+        durable = self._mutation_store
+        try:
+            state = store.get_sync_state(user_id)
+            if not state["initialized"]:
+                current = 0
+                if durable is not None and hasattr(durable, "get_user_write_version"):
+                    try:
+                        current = int(durable.get_user_write_version(user_id))
+                    except Exception:  # noqa: BLE001
+                        current = 0
+                self._bootstrap_persistent_lexical(user_id, current)
+                store.warm()
+                return
+            store.warm()
+            if durable is None or not hasattr(durable, "get_change_events_since"):
+                return
+            current = int(durable.get_user_write_version(user_id))
+            applied = int(state["applied_version"])
+            if current <= applied:
+                return
+            collections = [self.qdrant.collection_facts, self.qdrant.collection_prefs]
+            batches = 0
+            while applied < current and batches < 64:
+                events = durable.get_change_events_since(user_id, applied, limit=1000)
+                if not events:
+                    if not self._bootstrap_persistent_lexical(user_id, current):
+                        return
+                    return
+                first_version = int(events[0]["version"])
+                if first_version != applied + 1:
+                    # A gap means earlier events were pruned/legacy data exists;
+                    # fall back to one explicit bootstrap snapshot.
+                    self._bootstrap_persistent_lexical(user_id, current)
+                    return
+                deleted: list[tuple[str, Optional[str]]] = []
+                # Group changed memory IDs by their recorded collection so recovery
+                # fetches one bounded batch per collection instead of both blindly.
+                changed_by_collection: dict[Optional[str], list[str]] = {}
+                last_version = applied
+                for event in events:
+                    event_version = int(event["version"])
+                    if event_version <= last_version:
+                        continue
+                    last_version = event_version
+                    memory_id = str(event["memory_id"])
+                    collection = event.get("collection")
+                    if event.get("deleted"):
+                        deleted.append((memory_id, collection))
+                    else:
+                        bucket = changed_by_collection.setdefault(collection, [])
+                        if memory_id not in bucket:
+                            bucket.append(memory_id)
+                upserts: dict[str, list[tuple[str, str, dict[str, Any]]]] = {}
+                changed_count = 0
+                for event_collection, changed_ids in changed_by_collection.items():
+                    fetch_collections = (
+                        [event_collection] if event_collection else collections
+                    )
+                    found = self._fetch_points_for_lexical(fetch_collections, changed_ids)
+                    changed_count += len(changed_ids)
+                    for memory_id in changed_ids:
+                        point = found.get(memory_id)
+                        if point is None:
+                            deleted.append((memory_id, event_collection))
+                            continue
+                        collection_name, payload = point
+                        if not is_active_payload(payload) or payload.get("user_id") != user_id:
+                            deleted.append((memory_id, collection_name))
+                            continue
+                        text = payload.get("text")
+                        if not isinstance(text, str):
+                            deleted.append((memory_id, collection_name))
+                            continue
+                        bucket_docs = upserts.setdefault(collection_name, [])
+                        if not any(existing_id == memory_id for existing_id, _, _ in bucket_docs):
+                            bucket_docs.append((memory_id, text, payload))
+                self.last_lexical_sync["event_batches"] += 1
+                self.last_lexical_sync["changed_ids"] += changed_count
+                store.apply_changes(
+                    user_id,
+                    deletes=deleted,
+                    upserts=upserts,
+                    applied_version=last_version,
+                )
+                applied = last_version
+                batches += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Persistent lexical sync failed for %s: %s", user_id, exc)
+
+    def search_lexical_stats(self, user_id: Optional[str] = None) -> dict[str, Any]:
+        store = self._lexical_store
+        if store is None:
+            return {"backend": self.bm25_backend, "persistent": False}
+        stats = store.stats()
+        if user_id:
+            stats.update(store.get_sync_state(user_id))
+        return stats
+
     def rebuild_bm25(self, user_id: str, write_version: Optional[float] = None) -> None:
-        """Rebuild and cache BM25 indices for *user_id* from Qdrant."""
+        """Rebuild/catch up lexical state for *user_id* (persistent: incremental)."""
+        if self._lexical_store is not None:
+            self._sync_persistent_lexical(user_id)
+            return
         with self._bm25_lock:
             facts_data = self._scroll_for_rebuild(self.qdrant.collection_facts, user_id)
             prefs_data = self._scroll_for_rebuild(self.qdrant.collection_prefs, user_id)
@@ -334,11 +606,35 @@ class HybridRetriever:
                 version=float(write_version) if write_version is not None else 0.0,
                 bytes_estimate=0,
                 doc_count=0,
+                identifier_index_facts=self._build_identifier_index(corpus_facts),
+                identifier_index_prefs=self._build_identifier_index(corpus_prefs),
             )
             self._store_tenant(user_id, state)
             logger.info(
                 f"Rebuilt BM25: user={user_id} facts={len(corpus_facts)}, prefs={len(corpus_prefs)}"
             )
+
+    def add_many_to_corpus(
+        self,
+        items: list[tuple[str, str, str, Optional[str]]],
+    ) -> None:
+        """Append many newly stored memories, batching persistent lexical writes."""
+        if not items:
+            return
+        if self._lexical_store is not None:
+            grouped: dict[tuple[str, str], list[tuple[str, str, Optional[dict[str, Any]]]]] = {}
+            for memory_id, text, collection, user_id in items:
+                if user_id is None:
+                    continue
+                grouped.setdefault((user_id, collection), []).append((memory_id, text, None))
+            for (user_id, collection), docs in grouped.items():
+                for start in range(0, len(docs), 500):
+                    self._lexical_store.upsert_many(
+                        user_id, collection, docs[start : start + 500]
+                    )
+            return
+        for memory_id, text, collection, user_id in items:
+            self.add_to_corpus(memory_id, text, collection, user_id=user_id)
 
     def add_to_corpus(
         self, memory_id: str, text: str, collection: str, user_id: Optional[str] = None
@@ -349,6 +645,9 @@ class HybridRetriever:
         updated; other owners' writes are picked up from Qdrant on their next
         recall. Legacy unscoped calls target the active legacy attributes.
         """
+        if self._lexical_store is not None and user_id is not None:
+            self._lexical_store.upsert(user_id, collection, memory_id, text, None)
+            return
         with self._bm25_lock:
             if user_id is not None:
                 state = self._bm25_cache.get(user_id)
@@ -369,6 +668,12 @@ class HybridRetriever:
                 )
                 if not any(mid == memory_id for mid, _ in corpus):
                     corpus.append((memory_id, text))
+                    ident_index = (
+                        state.identifier_index_facts
+                        if collection == self.qdrant.collection_facts
+                        else state.identifier_index_prefs
+                    )
+                    self._update_identifier_index(ident_index, memory_id, text)
                     if index is not None and self._supports_incremental(index):
                         index.add_document(memory_id, text)
                     else:
@@ -400,6 +705,9 @@ class HybridRetriever:
         user_id: Optional[str] = None,
     ) -> None:
         """Replace a memory's text in the BM25 corpus after it changed in Qdrant."""
+        if self._lexical_store is not None and user_id is not None:
+            self._lexical_store.upsert(user_id, collection, memory_id, text, None)
+            return
         with self._bm25_lock:
             state, legacy = self._write_target(user_id)
             if state is None and not legacy:
@@ -413,10 +721,17 @@ class HybridRetriever:
                 if state is not None
                 else self._corpus_for(collection)
             )
-            for idx, (mid, _) in enumerate(corpus):
+            for idx, (mid, old_text) in enumerate(corpus):
                 if mid == memory_id:
                     corpus[idx] = (memory_id, text)
                     if state is not None:
+                        self._remove_identifier_postings(state, collection, memory_id, old_text)
+                        ident_index = (
+                            state.identifier_index_facts
+                            if collection == self.qdrant.collection_facts
+                            else state.identifier_index_prefs
+                        )
+                        self._update_identifier_index(ident_index, memory_id, text)
                         index = (
                             state.bm25_facts
                             if collection == self.qdrant.collection_facts
@@ -438,6 +753,10 @@ class HybridRetriever:
         user_id: Optional[str] = None,
     ) -> None:
         """Drop memories from the BM25 corpus after they were deleted from Qdrant."""
+        if self._lexical_store is not None and user_id is not None:
+            for memory_id in memory_ids:
+                self._lexical_store.delete(user_id, memory_id, collection)
+            return
         with self._bm25_lock:
             state, legacy = self._write_target(user_id)
             if state is None and not legacy:
@@ -455,6 +774,9 @@ class HybridRetriever:
             remaining = [entry for entry in corpus if entry[0] not in removed]
             if len(remaining) != len(corpus):
                 if state is not None:
+                    for mid, old_text in corpus:
+                        if mid in removed:
+                            self._remove_identifier_postings(state, collection, mid, old_text)
                     index = (
                         state.bm25_facts
                         if collection == self.qdrant.collection_facts
@@ -480,10 +802,12 @@ class HybridRetriever:
         """Rebuild one cached tenant's lexical index for a collection."""
         if collection == self.qdrant.collection_facts:
             state.bm25_facts = self._build_lexical_index(state.corpus_facts)
+            state.identifier_index_facts = self._build_identifier_index(state.corpus_facts)
             if state is self._active_state():
                 self.bm25_facts = state.bm25_facts
         else:
             state.bm25_prefs = self._build_lexical_index(state.corpus_prefs)
+            state.identifier_index_prefs = self._build_identifier_index(state.corpus_prefs)
             if state is self._active_state():
                 self.bm25_prefs = state.bm25_prefs
         self._refresh_cached_size(state)
@@ -508,6 +832,8 @@ class HybridRetriever:
         write version (typically from ``hippocampai:bm25_write_version:{user_id}``)
         is newer than the version the cached index was built from.
         """
+        if self._lexical_store is not None:
+            return False
         with self._bm25_lock:
             state = self._bm25_cache.get(user_id)
             if state is None:
@@ -515,9 +841,19 @@ class HybridRetriever:
             return last_write_ts > state.version
 
     def _route_to_collections(self, query: str) -> list[str]:
-        """Use routing as an ordering hint, not a hard recall boundary."""
+        """Route to the primary collection(s); ambiguous queries search both."""
         facts, prefs = self.qdrant.collection_facts, self.qdrant.collection_prefs
-        return [prefs, facts] if self.router.route(query) == "prefs" else [facts, prefs]
+        route = self.router.route(query)
+        if route == "prefs":
+            return [prefs]
+        if route == "facts":
+            return [facts]
+        return [facts, prefs]
+
+    def _unsearched_collections(self, query: str, searched: list[str]) -> list[str]:
+        """Return remaining collections to try only when primary recall is sparse."""
+        all_collections = [self.qdrant.collection_facts, self.qdrant.collection_prefs]
+        return [collection for collection in all_collections if collection not in searched]
 
     def _perform_bm25_search(
         self,
@@ -529,6 +865,13 @@ class HybridRetriever:
     ) -> list[tuple[str, float]]:
         """Search the cached lexical index for *user_id* with exact identifier matching."""
         limit = max(1, int(top_k or self.top_k_qdrant))
+        if self._lexical_store is not None:
+            if identifiers is None:
+                identifiers = extract_identifiers(query)
+            rows = self._lexical_store.search(
+                user_id, collection, query, top_k=limit, identifiers=identifiers
+            )
+            return [(row["doc_id"], float(row["score"])) for row in rows]
         with self._bm25_lock:
             state = self._bm25_cache.get(user_id)
             if state is None:
@@ -557,7 +900,37 @@ class HybridRetriever:
             if identifiers is None:
                 identifiers = extract_identifiers(query)
             if identifiers:
-                ranking = augment_ranking_with_identifiers(ranking, corpus, identifiers, limit)
+                ident_index = (
+                    state.identifier_index_facts
+                    if collection == self.qdrant.collection_facts
+                    else state.identifier_index_prefs
+                )
+                matched_counts: dict[str, int] = {}
+                for identifier in identifiers:
+                    for doc_id in ident_index.get(identifier, set()):
+                        matched_counts[doc_id] = matched_counts.get(doc_id, 0) + 1
+                if matched_counts:
+                    existing_scores = dict(ranking)
+                    exact_rows = sorted(
+                        (
+                            (count / max(1, len(identifiers)), doc_id, existing_scores.get(doc_id, 0.0))
+                            for doc_id, count in matched_counts.items()
+                        ),
+                        key=lambda item: (-item[0], -item[2], item[1]),
+                    )
+                    exact_ids = {doc_id for _, doc_id, _ in exact_rows}
+                    boosted = [
+                        (doc_id, max(base, exact) + exact)
+                        for exact, doc_id, base in exact_rows
+                    ]
+                    remainder = [
+                        (doc_id, score) for doc_id, score in ranking if doc_id not in exact_ids
+                    ]
+                    ranking = boosted + remainder
+                else:
+                    ranking = augment_ranking_with_identifiers(
+                        ranking, corpus, identifiers, limit
+                    )
             return ranking[:limit]
 
     @staticmethod
@@ -677,8 +1050,47 @@ class HybridRetriever:
             feedback=feedback_score,
         )
         if exact_score > 0:
-            final_score = min(1.0, final_score + 0.15 * min(1.0, exact_score))
+            # Exact identifiers/quoted phrases are a high-precision signal and
+            # must be able to override a semantically similar decoy that lacks
+            # the identifier.
+            final_score = min(1.0, final_score + 0.35 * min(1.0, exact_score))
         return final_score, rerank_norm, recency, importance_norm, feedback_score
+
+    def _get_io_executor(self) -> ThreadPoolExecutor:
+        with self._executor_lock:
+            if self._io_executor is None:
+                self._io_executor = ThreadPoolExecutor(
+                    max_workers=max(1, self.search_workers),
+                    thread_name_prefix="retrieval-vector",
+                )
+            return self._io_executor
+
+    def _vector_only_search(
+        self,
+        collection: str,
+        query_vector: list[float],
+        limit: int,
+        final_filters: dict,
+        include_payload: bool = True,
+    ) -> list[dict]:
+        vector_arr = np.array(query_vector) if isinstance(query_vector, list) else query_vector
+        if not include_payload:
+            try:
+                return self.qdrant.search(
+                    collection_name=collection,
+                    vector=vector_arr,
+                    limit=limit,
+                    filters=final_filters,
+                    with_payload=False,
+                )
+            except TypeError:
+                pass
+        return self.qdrant.search(
+            collection_name=collection,
+            vector=vector_arr,
+            limit=limit,
+            filters=final_filters,
+        )
 
     def _search_collection(
         self,
@@ -694,39 +1106,111 @@ class HybridRetriever:
         limit = max(1, int(candidate_limit or self.top_k_qdrant))
         vector_results: list[dict] = []
         vector_ranking: list[tuple[str, float]] = []
-        if (
+        needs_vector = (
             search_mode in [SearchMode.HYBRID, SearchMode.VECTOR_ONLY, SearchMode.GRAPH_HYBRID]
             and query_vector is not None
-        ):
+        )
+        needs_lexical = search_mode in [
+            SearchMode.HYBRID,
+            SearchMode.KEYWORD_ONLY,
+            SearchMode.GRAPH_HYBRID,
+        ]
+        # Vector ANN runs synchronously on this collection's worker. Overlapping
+        # it with SQLite FTS lookup via extra threads increased tail latency via
+        # GIL/HTTP contention; collection-level parallelism (when multiple
+        # routed collections are searched) still uses the bounded executor.
+        if needs_vector and query_vector is not None:
             stage_start = time.perf_counter()
-            vector_arr = np.array(query_vector) if isinstance(query_vector, list) else query_vector
-            vector_results = self.qdrant.search(
-                collection_name=collection,
-                vector=vector_arr,
-                limit=limit,
-                filters=final_filters,
-            )
+            try:
+                vector_results = self._vector_only_search(
+                    collection,
+                    query_vector,
+                    limit,
+                    final_filters,
+                    self._lexical_store is not None,
+                )
+            finally:
+                _observe_retrieval_stage("vector_search", stage_start)
             vector_ranking = [(r["id"], r["score"]) for r in vector_results]
-            _observe_retrieval_stage("vector_search", stage_start)
 
         bm25_ranking: list[tuple[str, float]] = []
-        if search_mode in [SearchMode.HYBRID, SearchMode.KEYWORD_ONLY, SearchMode.GRAPH_HYBRID]:
+        lexical_payload_by_id: dict[str, dict] = {}
+        if needs_lexical:
             stage_start = time.perf_counter()
-            bm25_ranking = self._perform_bm25_search(
-                collection,
-                query,
-                final_filters["user_id"],
-                top_k=limit,
-                identifiers=identifiers,
-            )
+            if self._lexical_store is not None:
+                if identifiers is None:
+                    identifiers = extract_identifiers(query)
+                lexical_rows = self._lexical_store.search(
+                    final_filters["user_id"],
+                    collection,
+                    query,
+                    top_k=limit,
+                    identifiers=identifiers,
+                )
+                for row in lexical_rows:
+                    doc_id = str(row["doc_id"])
+                    payload = row.get("payload")
+                    if isinstance(payload, dict) and self._matches_filters(payload, final_filters):
+                        bm25_ranking.append((doc_id, float(row["score"])))
+                        lexical_payload_by_id[doc_id] = payload
+                    elif not isinstance(payload, dict):
+                        # Snapshot unavailable (legacy/edge mutation); hydrate below.
+                        bm25_ranking.append((doc_id, float(row["score"])))
+            else:
+                bm25_ranking = self._perform_bm25_search(
+                    collection,
+                    query,
+                    final_filters["user_id"],
+                    top_k=limit,
+                    identifiers=identifiers,
+                )
             _observe_retrieval_stage("bm25_search", stage_start)
 
-        # Hydrate lexical-only hits in one round trip, not one request per candidate.
+        # Hydrate candidates from the persistent lexical snapshot (vector ANN is
+        # requested without payloads to cut network/JSON overhead), falling back
+        # to one bounded Qdrant get_many only for missing snapshots.
         stage_start = time.perf_counter()
-        id_to_result = {
-            r["id"]: r for r in vector_results if self._matches_filters(r["payload"], final_filters)
-        }
-        missing = [doc_id for doc_id, _ in bm25_ranking if doc_id not in id_to_result]
+        id_to_result: dict[str, dict] = {}
+        lexical_snapshot_by_id = dict(lexical_payload_by_id)
+        if self._lexical_store is not None and vector_results:
+            vector_ids = [
+                str(r["id"])
+                for r in vector_results
+                if not isinstance(r.get("payload"), dict)
+            ]
+            if vector_ids:
+                lexical_snapshot_by_id.update(
+                    self._lexical_store.get_payload_many(
+                        final_filters["user_id"], collection, vector_ids
+                    )
+                )
+        for result in vector_results:
+            payload = result.get("payload")
+            if isinstance(payload, dict) and self._matches_filters(payload, final_filters):
+                id_to_result[str(result["id"])] = {**result, "payload": payload}
+        for doc_id, payload in lexical_snapshot_by_id.items():
+            if doc_id not in id_to_result and self._matches_filters(payload, final_filters):
+                id_to_result[doc_id] = {
+                    "id": doc_id,
+                    "payload": payload,
+                    "score": 0.0,
+                }
+        vector_without_payload = [
+            str(r["id"])
+            for r in vector_results
+            if not isinstance(r.get("payload"), dict)
+            and str(r["id"]) not in lexical_snapshot_by_id
+        ]
+        missing = list(
+            dict.fromkeys(
+                vector_without_payload
+                + [
+                    doc_id
+                    for doc_id, _ in bm25_ranking
+                    if doc_id not in id_to_result and doc_id not in lexical_snapshot_by_id
+                ]
+            )
+        )
         if missing:
             for result in self.qdrant.get_many(collection, missing):
                 if self._matches_filters(result["payload"], final_filters):
@@ -798,27 +1282,27 @@ class HybridRetriever:
     def _profile_budget(self, k: int, profile: Optional[str] = None) -> tuple[int, int, int]:
         """Return (candidate_limit, initial_rerank_cap, escalation_cap).
 
-        ``0`` for a rerank cap means no cap (legacy configuration). Profiles:
-        fast = cheap top-k, balanced = bounded initial rerank with escalation,
-        deep = full configured candidate/rerank budgets.
+        Fast is a low-fanout dense/exact path that skips graph/rerank work;
+        balanced performs adaptive hybrid retrieval with confidence-gated,
+        single-pass reranking; deep keeps the configured quality budgets and
+        bounded multihop/graph expansion. A cap of ``0`` means no cap.
         """
         selected = profile if profile in RETRIEVAL_PROFILES else self.profile
         configured_cap = self.rerank_max_candidates
         if selected == "fast":
-            candidate_limit = min(self.top_k_qdrant, max(20, k * 8))
-            cap = min(configured_cap, 10) if configured_cap > 0 else 10
-            initial = min(cap, max(5, k * 2))
-            escalation = min(configured_cap, 20) if configured_cap > 0 else 20
-            return max(1, candidate_limit), initial, escalation
+            candidate_limit = min(self.top_k_qdrant, max(10, k * 4))
+            return max(1, candidate_limit), 0, 0
         if selected == "deep":
             cap = configured_cap
             initial = cap if cap > 0 else 0
-            return max(1, self.top_k_qdrant), initial, cap
-        # balanced
+            return max(1, self.top_k_qdrant), initial, 0
+        # balanced: bounded hybrid budget. Keep the configured candidate depth
+        # for recall safety and rerank the top 3*k (minimum 10) candidates in
+        # one confidence-gated pass.
         candidate_limit = max(1, self.top_k_qdrant)
-        cap = min(configured_cap, 20) if configured_cap > 0 else 0
-        initial = min(cap, max(10, k * 2)) if cap > 0 else 0
-        return candidate_limit, initial, cap
+        cap = min(configured_cap, 25) if configured_cap > 0 else 0
+        initial = min(cap, max(10, k * 3)) if cap > 0 else 0
+        return candidate_limit, initial, 0
 
     @staticmethod
     def _is_multi_session_query(query: str) -> bool:
@@ -846,6 +1330,41 @@ class HybridRetriever:
         margin = (top - second) / 20.0
         return confidence < 0.6 or margin < 0.05
 
+    @staticmethod
+    def _pre_rerank_features(
+        query: str,
+        identifiers: list[str],
+        ordered: list[tuple[str, str, float]],
+    ) -> dict[str, float]:
+        if not ordered:
+            return {
+                name: 0.0
+                for name in (
+                    "top_score",
+                    "margin",
+                    "exact_match",
+                    "query_coverage",
+                    "identifier_presence",
+                )
+            }
+        top_id, top_text, top_score_raw = ordered[0]
+        top_score = max(0.0, min(1.0, float(top_score_raw)))
+        second_score = max(0.0, min(1.0, float(ordered[1][2]))) if len(ordered) > 1 else 0.0
+        margin = max(0.0, min(1.0, top_score - second_score))
+        exact_match = exact_identifier_score(identifiers, top_text)
+        query_tokens = {
+            token for token in re.findall(r"[a-z0-9]+", (query or "").casefold()) if len(token) >= 3
+        }
+        text_tokens = set(re.findall(r"[a-z0-9]+", (top_text or "").casefold()))
+        coverage = len(query_tokens & text_tokens) / len(query_tokens) if query_tokens else 0.0
+        return {
+            "top_score": round(top_score, 6),
+            "margin": round(margin, 6),
+            "exact_match": round(float(exact_match), 6),
+            "query_coverage": round(float(coverage), 6),
+            "identifier_presence": round(min(1.0, len(identifiers) / 3.0), 6),
+        }
+
     def retrieve(
         self,
         query: str,
@@ -866,7 +1385,34 @@ class HybridRetriever:
         """Hybrid retrieval with adaptive profiles, bounded rerank and replenishment."""
         if k <= 0:
             return []
-        collections = self._route_to_collections(query)
+        effective_profile = profile if profile in RETRIEVAL_PROFILES else self.profile
+        rerank_was_requested = enable_reranking
+        primary_collections = self._route_to_collections(query)
+        fallback_collections = self._unsearched_collections(query, primary_collections)
+        empty_check = getattr(self.qdrant, "is_collection_empty", None)
+        if callable(empty_check) and (primary_collections or fallback_collections):
+            # TTL-cached emptiness check prevents per-query fanout into empty
+            # typed collections while still allowing fallback when the routed
+            # primary has no data yet.
+            primary_collections = [
+                collection for collection in primary_collections if not empty_check(collection)
+            ]
+            fallback_collections = [
+                collection
+                for collection in self._unsearched_collections(query, primary_collections)
+                if not empty_check(collection)
+            ]
+            if not primary_collections and fallback_collections:
+                primary_collections = fallback_collections[:1]
+                fallback_collections = self._unsearched_collections(
+                    query, primary_collections
+                )
+            if not primary_collections and not fallback_collections:
+                return []
+        if effective_profile == "fast":
+            # Fast path skips graph and cross-encoder; keep dense retrieval plus
+            # exact lexical identifiers for low-latency lookups.
+            enable_reranking = False
 
         base_weights = {**self.weights, **(weight_overrides or {})}
         intent_adjustments = self._intent_detector.detect(query)
@@ -888,12 +1434,18 @@ class HybridRetriever:
             _observe_retrieval_stage("embedding", stage_start)
 
         graph_scores: dict[str, float] = {}
-        if search_mode == SearchMode.GRAPH_HYBRID and self.graph_retriever is not None:
+        graph_top_k = min(candidate_limit, max(k * 4, 20))
+        if (
+            search_mode == SearchMode.GRAPH_HYBRID
+            and self.graph_retriever is not None
+            and effective_profile != "fast"
+            and graph_top_k > 0
+        ):
             stage_start = time.perf_counter()
             graph_results = self.graph_retriever.search(
                 query=query,
                 user_id=user_id,
-                top_k=max(candidate_limit, self.top_k_qdrant),
+                top_k=graph_top_k,
             )
             graph_scores = dict(graph_results)
             _observe_retrieval_stage("graph_search", stage_start)
@@ -906,12 +1458,16 @@ class HybridRetriever:
             query_vector.tolist() if query_vector is not None else None
         )
 
+        if self._lexical_store is not None:
+            stage_start = time.perf_counter()
+            self._sync_persistent_lexical(user_id)
+            _observe_retrieval_stage("lexical_sync", stage_start)
         max_replenish_budget = min(max(self.top_k_qdrant * 4, candidate_limit), 2000)
         all_candidates: list[tuple[str, dict]] = []
         replenish_rounds = 0
         while True:
             collection_results = self._search_collections(
-                collections,
+                primary_collections,
                 query,
                 vector_list,
                 final_filters,
@@ -920,18 +1476,46 @@ class HybridRetriever:
                 identifiers=identifiers,
             )
             all_candidates = []
+            searched_collections = list(primary_collections)
             for candidates in collection_results:
                 all_candidates.extend(
                     candidate
                     for candidate in candidates
                     if is_active_payload(candidate[1]["payload"])
                 )
+            # Search the secondary collection only when the routed primary was
+            # empty or returned only weak/sparse candidates (avoid unconditional
+            # dual fanout while retaining fallback when routing is wrong).
+            primary_top_score = max(
+                (float(candidate[1].get("score", 0.0)) for candidate in all_candidates),
+                default=0.0,
+            )
+            needs_fallback = not all_candidates or (
+                len(all_candidates) < k and primary_top_score < 0.2
+            )
+            if fallback_collections and needs_fallback:
+                fallback_results = self._search_collections(
+                    fallback_collections,
+                    query,
+                    vector_list,
+                    final_filters,
+                    search_mode,
+                    candidate_limit=max(candidate_limit, k),
+                    identifiers=identifiers,
+                )
+                searched_collections.extend(fallback_collections)
+                for candidates in fallback_results:
+                    all_candidates.extend(
+                        candidate
+                        for candidate in candidates
+                        if is_active_payload(candidate[1]["payload"])
+                    )
 
             if search_mode == SearchMode.GRAPH_HYBRID and graph_scores:
                 stage_start = time.perf_counter()
                 existing_ids = {candidate[0] for candidate in all_candidates}
                 missing_graph_ids = [mid for mid in graph_scores if mid not in existing_ids]
-                for collection in collections:
+                for collection in searched_collections:
                     if not missing_graph_ids:
                         break
                     found_ids: set[str] = set()
@@ -995,41 +1579,88 @@ class HybridRetriever:
             seen_text[norm] = len(rerank_input)
             rerank_input.append((cand[0], text, cand[1]["score"]))
 
-        if enable_reranking:
-            stage_start = time.perf_counter()
-            ordered = sorted(
-                rerank_input,
-                key=lambda item: (
-                    exact_identifier_score(identifiers, item[1]),
-                    item[2],
-                ),
-                reverse=True,
+        requested_reranking = rerank_was_requested
+        rerank_applied = False
+        rerank_calls = 0
+        rerank_pairs = 0
+        rerank_skipped: Optional[str] = None if requested_reranking else "disabled"
+        pre_rerank_confidence: Optional[float] = None
+        pre_rerank_features: dict[str, float] = {}
+        gate_threshold: Optional[float] = None
+        ordered = sorted(
+            rerank_input,
+            key=lambda item: (
+                exact_identifier_score(identifiers, item[1]),
+                item[2],
+            ),
+            reverse=True,
+        )
+        if requested_reranking and effective_profile == "fast":
+            rerank_skipped = "fast_profile"
+        elif requested_reranking and ordered:
+            pre_rerank_features = self._pre_rerank_features(query, identifiers, ordered)
+            pre_rerank_confidence = self._calibrator.predict(pre_rerank_features)
+            gate_threshold = (
+                self.rerank_pre_confidence_threshold
+                if self.rerank_pre_confidence_threshold is not None
+                else self._calibrator.threshold()
             )
-            selected_count = initial_rerank if initial_rerank > 0 else len(ordered)
-            selected_input = ordered[:selected_count]
-            reranked = (
-                self.reranker.rerank(query, selected_input, top_k=len(selected_input))
-                if selected_input
-                else []
+            top_fused_text = max(rerank_input, key=lambda item: item[2])[1]
+            fused_top_exact = (
+                exact_identifier_score(identifiers, top_fused_text) if identifiers else 0.0
             )
-            reranked = [tuple(item) for item in reranked]
-            if (
-                reranked
-                and escalation_cap > len(selected_input)
-                and len(selected_input) < len(ordered)
-                and self._should_escalate_rerank(reranked)
-            ):
-                extra_limit = min(escalation_cap, len(ordered))
-                extra_input = ordered[len(selected_input) : extra_limit]
-                if extra_input:
-                    extra_reranked = [
-                        tuple(item)
-                        for item in self.reranker.rerank(query, extra_input, top_k=len(extra_input))
-                    ]
-                    reranked.extend(extra_reranked)
-            _observe_retrieval_stage("rerank", stage_start)
-        else:
-            reranked = [(doc_id, text, score, 0.0) for doc_id, text, score in rerank_input]
+            if self.rerank_gating:
+                if (
+                    self.rerank_exact_bypass
+                    and fused_top_exact >= 1.0
+                    and pre_rerank_features.get("exact_match", 0.0) >= 1.0
+                    and (pre_rerank_confidence is None or pre_rerank_confidence >= 0.5)
+                ):
+                    rerank_skipped = "exact_match"
+                elif pre_rerank_confidence is not None and pre_rerank_confidence >= gate_threshold:
+                    rerank_skipped = "calibrated_confidence"
+            if rerank_skipped is None:
+                stage_start = time.perf_counter()
+                selected_count = initial_rerank if initial_rerank > 0 else len(ordered)
+                if self.rerank_max_candidates > 0:
+                    selected_count = min(selected_count, self.rerank_max_candidates)
+                selected_count = max(1, min(len(ordered), selected_count))
+                selected_input = ordered[:selected_count]
+                deadline = (
+                    time.perf_counter() + self.rerank_deadline_ms / 1000.0
+                    if self.rerank_deadline_ms > 0
+                    else None
+                )
+                try:
+                    rerank_calls = 1
+                    rerank_pairs = len(selected_input)
+                    budget_fn = getattr(self.reranker, "rerank_with_budget", None)
+                    pair_token_budget = self.rerank_max_pair_tokens
+                    if callable(budget_fn):
+                        raw_reranked = budget_fn(
+                            query,
+                            selected_input,
+                            top_k=len(selected_input),
+                            deadline=deadline,
+                            max_pairs=selected_count,
+                            max_pair_tokens=pair_token_budget,
+                            queue_timeout_ms=self.rerank_queue_timeout_ms,
+                        )
+                    else:
+                        raw_reranked = self.reranker.rerank(
+                            query, selected_input, top_k=len(selected_input)
+                        )
+                    reranked = [tuple(item) for item in raw_reranked]
+                    rerank_applied = True
+                except RerankTimeoutError:
+                    reranked = [(doc_id, text, score, 0.0) for doc_id, text, score in ordered]
+                    rerank_skipped = "deadline_timeout"
+                _observe_retrieval_stage("rerank", stage_start)
+                requested_reranking = rerank_applied
+        if not rerank_applied:
+            reranked = [(doc_id, text, score, 0.0) for doc_id, text, score in ordered]
+            if requested_reranking and rerank_skipped is None:
+                rerank_skipped = "disabled"
 
         results: list[RetrievalResult] = []
         stage_start = time.perf_counter()
@@ -1050,7 +1681,7 @@ class HybridRetriever:
                 payload,
                 sim_score,
                 rerank_score,
-                enable_reranking,
+                rerank_applied,
                 doc_id=doc_id,
                 graph_score=graph_scores.get(doc_id, 0.0),
                 effective_weights=effective_weights,
@@ -1080,7 +1711,7 @@ class HybridRetriever:
             if enable_score_breakdown:
                 breakdown = {
                     "sim": sim_score,
-                    "rerank": rerank_norm if enable_reranking else 0.0,
+                    "rerank": rerank_norm if rerank_applied else 0.0,
                     "recency": recency,
                     "importance": importance_norm,
                     "feedback": feedback_score,
@@ -1088,9 +1719,16 @@ class HybridRetriever:
                     "exact": exact_score,
                     "final": final_score,
                     "search_mode": search_mode.value,
-                    "reranking_enabled": enable_reranking,
+                    "reranking_enabled": rerank_applied,
+                    "reranking_requested": requested_reranking or rerank_skipped != "disabled",
+                    "rerank_skipped": rerank_skipped,
+                    "rerank_calls": rerank_calls,
+                    "rerank_pairs": rerank_pairs,
+                    "pre_rerank_confidence": pre_rerank_confidence,
+                    "pre_rerank_features": pre_rerank_features,
+                    "rerank_gate_threshold": gate_threshold,
                     "intent_adjustments": intent_adjustments,
-                    "profile": profile if profile in RETRIEVAL_PROFILES else self.profile,
+                    "profile": effective_profile,
                 }
                 if duplicate_ids_by_doc.get(doc_id):
                     breakdown["duplicate_ids"] = sorted(set(duplicate_ids_by_doc[doc_id]))
@@ -1103,18 +1741,26 @@ class HybridRetriever:
         _observe_retrieval_stage("scoring", stage_start)
 
         results.sort(key=lambda result: result.score, reverse=True)
+        final_limit = k if self.top_k_final <= 0 else min(k, self.top_k_final)
         session_cap = self.max_per_session if max_per_session is None else int(max_per_session)
-        if (
-            session_cap <= 0
-            and self._is_multi_session_query(query)
-            and len({result.memory.session_id for result in results}) > 1
-        ):
-            # Comparative/multi-session questions need evidence across sessions
-            # instead of several redundant chunks from one session.
-            session_cap = max(1, (k + 1) // 2)
+        distinct_sessions = {result.memory.session_id for result in results}
+        soft_diversify = (
+            max_per_session is None and self.max_per_session <= 0 and len(distinct_sessions) > 1
+        )
+        if soft_diversify:
+            # Soft session diversification keeps one best chunk per session by
+            # default (or ceil(k/2) for comparison queries) so duplicate chunks
+            # do not crowd out other evidence; overflow candidates backfill if
+            # there are not enough distinct sessions to fill the result page.
+            # Explicit max_per_session overrides (including 0) remain strict.
+            if self._is_multi_session_query(query):
+                session_cap = max(1, (k + 1) // 2)
+            elif k > 1:
+                session_cap = 1
         type_cap = self.max_per_type if max_per_type is None else int(max_per_type)
         if session_cap > 0 or type_cap > 0:
             diversified: list[RetrievalResult] = []
+            overflow: list[RetrievalResult] = []
             session_counts: dict[str, int] = {}
             type_counts: dict[str, int] = {}
             for result in results:
@@ -1125,12 +1771,25 @@ class HybridRetriever:
                     else str(result.memory.type)
                 )
                 if session_cap > 0 and session_counts.get(session_key, 0) >= session_cap:
+                    overflow.append(result)
                     continue
                 if type_cap > 0 and type_counts.get(type_key, 0) >= type_cap:
                     continue
                 diversified.append(result)
                 session_counts[session_key] = session_counts.get(session_key, 0) + 1
                 type_counts[type_key] = type_counts.get(type_key, 0) + 1
+            if soft_diversify and len(diversified) < final_limit:
+                for result in overflow:
+                    if len(diversified) >= final_limit:
+                        break
+                    type_key = (
+                        result.memory.type.value
+                        if hasattr(result.memory.type, "value")
+                        else str(result.memory.type)
+                    )
+                    if type_cap > 0 and type_counts.get(type_key, 0) >= type_cap:
+                        continue
+                    diversified.append(result)
+                    type_counts[type_key] = type_counts.get(type_key, 0) + 1
             results = diversified
-        final_limit = k if self.top_k_final <= 0 else min(k, self.top_k_final)
         return results[:final_limit]

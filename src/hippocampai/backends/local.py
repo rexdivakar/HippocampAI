@@ -270,12 +270,35 @@ class LocalBackend(BaseBackend):
 
     # Additional abstract methods from BaseBackend
     def batch_remember(self, memories: list[dict[str, Any]]) -> list[Memory]:
-        """Store multiple memories in batch."""
-        results = []
-        for memory_data in memories:
-            result = self.remember(**memory_data)
-            results.append(result)
-        return results
+        """Store multiple memories using the batched engine path.
+
+        Items are grouped by owner/session so each group uses one embedding
+        batch, one duplicate ANN batch and one bulk Qdrant upsert while the
+        returned list preserves the caller's input order.
+        """
+        if not memories:
+            return []
+        groups: dict[tuple[str, Optional[str]], list[tuple[int, dict[str, Any]]]] = {}
+        for idx, memory_data in enumerate(memories):
+            if "user_id" not in memory_data:
+                raise TypeError("batch_remember items require user_id")
+            item_user = str(memory_data["user_id"])
+            item_session = memory_data.get("session_id")
+            groups.setdefault((item_user, item_session), []).append((idx, memory_data))
+        ordered: list[Optional[Memory]] = [None] * len(memories)
+        for (item_user, item_session), indexed_items in groups.items():
+            payloads = []
+            for _idx, data in indexed_items:
+                item = dict(data)
+                item.pop("user_id", None)
+                item.pop("session_id", None)
+                payloads.append(item)
+            created = self._client.add_memories(
+                payloads, user_id=item_user, session_id=item_session
+            )
+            for (idx, _data), memory in zip(indexed_items, created):
+                ordered[idx] = memory
+        return [memory for memory in ordered if memory is not None]
 
     def batch_create_memories(self, memories: list[dict[str, Any]]) -> list[Memory]:
         """Store multiple memories via the local engine (alias for batch_remember)."""

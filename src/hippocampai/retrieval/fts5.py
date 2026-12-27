@@ -97,10 +97,14 @@ class SQLiteFTS5Retriever:
 
     def remove_document(self, doc_id: str) -> bool:
         with self._lock:
-            pos = self._positions.pop(doc_id, None)
+            pos = self._positions.get(doc_id)
             if pos is None:
                 return False
-            self.corpus[pos] = ""
+            del self.corpus[pos]
+            del self.doc_ids[pos]
+            self._positions.pop(doc_id, None)
+            # Keep the legacy position map aligned after compaction.
+            self._positions = {mid: idx for idx, mid in enumerate(self.doc_ids)}
             self._conn.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
             return True
 
