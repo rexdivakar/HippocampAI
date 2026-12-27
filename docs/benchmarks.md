@@ -2,6 +2,66 @@
 
 HippocampAI includes a reproducible benchmark suite for measuring performance.
 
+## Latest published benchmark results
+
+### CI performance microbenchmarks
+
+**Published for commit:** [`057266cd8c8e`](https://github.com/rexdivakar/HippocampAI/commit/057266cd8c8e49c1be7fb1c4d26c1f97f09b739b)
+
+**Workflow run:** [52027897375](https://github.com/rexdivakar/HippocampAI/actions/runs/52027897375)
+
+**Measured:** 2026-12-26 23:57 UTC — isolated GitHub-hosted runner with disposable local Qdrant and Redis, no external LLM processing. Synthetic workload; not a production-capacity guarantee.
+
+| Benchmark | Ops | Ops/sec | P50 ms | P95 ms | P99 ms | Errors |
+|---|---:|---:|---:|---:|---:|---:|
+| Rank fusion (1000 candidates) | 100 | 3162.60 | 0.31 | 0.33 | 0.33 | 0 |
+| Rank fusion (10000 candidates) | 100 | 261.16 | 3.82 | 3.93 | 4.02 | 0 |
+| Memory ingestion | 20 | 20.52 | 46.42 | 54.27 | 84.32 | 0 |
+| Memory recall | 20 | 22.56 | 43.47 | 48.52 | 50.32 | 0 |
+
+### Bounded per-tenant BM25 cache microbenchmark
+
+Same run: synthetic in-memory keyword retrieval with bounded per-tenant BM25 cache; **not** end-to-end Qdrant/vector/reranker results.
+
+| Tenants | Memories/tenant | Scroll passes | First-build P95 ms | Cached query P95 ms | Queries/sec | Rebuild reduction |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 500 | 8 | 5.80 | 2.09 | 516.2 | 83.3% |
+| 8 | 500 | 16 | 5.24 | 2.14 | 485.3 | 83.3% |
+| 16 | 500 | 32 | 6.00 | 2.50 | 425.2 | 83.3% |
+
+Corpus scaling (8 tenants): 250 memories/tenant → cached P95 1.89 ms, 547.3 q/s; 500 → 2.28 ms, 472.1 q/s; 1000 → 2.88 ms, 378.1 q/s; 2000 → 3.97 ms, 272.2 q/s.
+
+Published raw reports: [`benchmark-results` branch](https://github.com/rexdivakar/HippocampAI/tree/benchmark-results).
+
+### Multi-framework evidence-retrieval comparison
+
+**Published for commit:** [`057266cd8c8e`](https://github.com/rexdivakar/HippocampAI/commit/057266cd8c8e49c1be7fb1c4d26c1f97f09b739b)
+
+**Workflow run:** [52027899633](https://github.com/rexdivakar/HippocampAI/actions/runs/52027899633)
+
+**Generated:** 2026-12-27 00:04 UTC — research profile, same local BGE embedding checkpoint across all adapters, K=5, no answer-generation LLM (Mem0 inference disabled; Graphiti deterministic no-LLM extraction/episode BM25). Separate GitHub-hosted CPU runners; single-run timings after warmup. **Evidence-retrieval subsets, not official end-to-end QA leaderboard scores.** Zep Cloud absent because repository secret `ZEP_API_KEY` is not configured; Zep/Graphiti OSS (Neo4j) is shown.
+
+#### Synthetic workload
+
+| Backend | Records | Questions | Hit@5 ↑ | Recall@5 ↑ | MRR@5 ↑ | P50 ms ↓ | P95 ms ↓ | Adds/s ↑ | Unmapped |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| HippocampAI | 288 | 96 | 86.5% | 86.5% | 0.762 | 291.40 | 402.20 | 33.53 | 0/480 |
+| Mem0 OSS | 288 | 96 | 76.0% | 76.0% | 0.614 | 11.62 | 18.32 | 86.03 | 0/480 |
+| LangGraph InMemoryStore | 288 | 96 | 76.0% | 76.0% | 0.614 | 19.50 | 20.08 | 64.38 | 0/480 |
+| Zep/Graphiti OSS (Neo4j) | 288 | 96 | 100.0% | 100.0% | 0.694 | 9.47 | 20.10 | 28.87 | 0/480 |
+
+#### LongMemEval-S fixed retrieval subset
+
+| Backend | Records | Questions | Hit@5 ↑ | Recall@5 ↑ | MRR@5 ↑ | P50 ms ↓ | P95 ms ↓ | Adds/s ↑ | Unmapped |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| HippocampAI | 4125 | 6 | 100.0% | 91.7% | 1.000 | 3395.64 | 4037.65 | 13.59 | 0/30 |
+| Mem0 OSS | 4125 | 6 | 83.3% | 75.0% | 0.833 | 16.43 | 17.40 | 23.16 | 0/30 |
+| LangGraph InMemoryStore | 4125 | 6 | 83.3% | 75.0% | 0.833 | 30.24 | 36.21 | 16.14 | 0/30 |
+| Zep/Graphiti OSS (Neo4j) | 4125 | 6 | 100.0% | 91.7% | 0.867 | 44.52 | 101.10 | 48.10 | 0/30 |
+
+Dataset provenance: LongMemEval-S SHA-256 `d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442`; embedding `BAAI/bge-small-en-v1.5@5c38ec7c405ec4b44b94cc5a9bb96e735b38267a`. Raw tables, methodology and category breakdown: [`comparison-results` branch](https://github.com/rexdivakar/HippocampAI/tree/comparison-results).
+
+
 ## Quick Start
 
 Run benchmarks with a single command:
