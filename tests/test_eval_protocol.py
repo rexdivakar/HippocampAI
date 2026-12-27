@@ -621,3 +621,51 @@ def test_cutoff_larger_than_k_retrieves_up_to_max_cutoff():
     assert report.overall["recall_at_k"] == pytest.approx(1.0)
     assert len(report.results[0].retrieved_ids or []) == 1  # only one stored record
 
+def test_context_tokens_and_qa_context_use_configured_k_not_max_cutoff():
+    class ManyClient(_FakeClient):
+        def recall(self, query, user_id, k):
+            rows = self.rows.get(user_id, [])
+            return [SimpleNamespace(memory=memory, score=1.0) for memory in rows[:k]]
+
+    class ContextJudge:
+        def __init__(self) -> None:
+            self.contexts: list[str] = []
+
+        def answer_and_grade(self, question, gold, context):
+            self.contexts.append(context)
+            return "ok", True
+
+    sample = EvalSample(
+        "context-budget",
+        [
+            EvalSession(
+                "s1",
+                [EvalMessage("alice", f"record-{index:02d}", f"m{index}") for index in range(20)],
+            )
+        ],
+        [EvalQuestion("q", "query", "record-00", "single_hop", ["m0"])],
+    )
+    client = ManyClient()
+    judge = ContextJudge()
+    report = EvalHarness(client, judge=judge).run(  # type: ignore[arg-type]
+        _Dataset(sample),
+        EvalConfig(
+            k=5,
+            do_qa=True,
+            cutoffs=(1, 5, 20),
+            stats_samples=5,
+        ),
+    )
+    result = report.results[0]
+    expected_context = "\n".join(
+        f"- alice: record-{index:02d}" for index in range(5)
+    )
+    assert result.context_tokens == len(expected_context) // 4
+    assert judge.contexts == [expected_context]
+    assert result.cutoff_metrics["20"]["recall"] == pytest.approx(1.0)
+    # Cutoff@20 still sees the larger candidate pool for retrieval scoring.
+    assert len(result.retrieved_ids or []) == 20
+    assert len(expected_context) // 4 < len(
+        "\n".join(f"- alice: record-{index:02d}" for index in range(20))
+    ) // 4
+

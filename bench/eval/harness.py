@@ -617,7 +617,11 @@ class EvalHarness:
                     k=config.k,
                 )
                 qr.latency_ms = latency_ms
-                context = "\n".join(f"- {text}" for text in retrieved_texts)
+                # Answer context and token accounting use the configured top-k;
+                # larger cutoffs may retrieve extra candidates only for Recall@K
+                # scoring, not for answer/context budgeting.
+                context_texts = retrieved_texts[: config.k]
+                context = "\n".join(f"- {text}" for text in context_texts)
                 qr.context_tokens = len(context) // 4 if context else 0
 
                 if config.do_qa and self.judge is not None:
