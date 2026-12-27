@@ -2,6 +2,21 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-27 — Phase 34: durable per-user checkpoints for global maintenance jobs
+
+### Added
+- `GlobalJobCheckpoint` (`src/hippocampai/jobs/checkpoints.py`) persists global
+  maintenance job progress in the existing `lifecycle_state` store under
+  namespace `job_checkpoints` (SQLite/PostgreSQL).
+- Global deduplication, consolidation, TTL expiration and importance decay
+  tasks commit per-user progress, skip completed users on restart, retry
+  pending users after failures/hard aborts, and mark completion only after all
+  users finish; accumulated counters survive restarts.
+- Decay task uses coordinated `MemoryManagementService.update_memory` and
+  method/property-safe protection checks; TTL cleanup keeps legacy
+  `{"deleted": count}` result compatibility.
+- `tests/test_phase34_job_checkpoints.py` (5 tests) and ADR 0007.
+
 ## 2026-12-27 — Phase 33: canonical hierarchy metadata and span-first retrieval
 
 ### Added
