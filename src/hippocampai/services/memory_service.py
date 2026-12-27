@@ -200,6 +200,7 @@ class MemoryManagementService:
         retrieval_max_per_session: int = 0,
         retrieval_max_per_type: int = 0,
         rerank_max_candidates: int = 100,
+        rerank_balanced_max_candidates: int = 20,
         bm25_max_tenants: int = 32,
         bm25_rebuild_page_size: int = 1000,
         retrieval_search_workers: int = 2,
@@ -221,7 +222,7 @@ class MemoryManagementService:
         rerank_exact_bypass: bool = True,
         rerank_deadline_ms: float = 150.0,
         rerank_queue_timeout_ms: float = 50.0,
-        rerank_max_pair_tokens: int = 128,
+        rerank_max_pair_tokens: int = 64,
         rerank_pre_confidence_threshold: Optional[float] = None,
     ):
         """
@@ -285,6 +286,7 @@ class MemoryManagementService:
             max_per_session=retrieval_max_per_session,
             max_per_type=retrieval_max_per_type,
             rerank_max_candidates=rerank_max_candidates,
+            balanced_rerank_max_candidates=rerank_balanced_max_candidates,
             bm25_max_tenants=bm25_max_tenants,
             bm25_rebuild_page_size=bm25_rebuild_page_size,
             search_workers=retrieval_search_workers,

@@ -170,6 +170,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         preload=bool(config.rerank_preload),
         backend=config.rerank_backend,
         int8=bool(config.rerank_int8),
+        max_query_chars=int(getattr(config, "rerank_max_query_chars", 160)),
     )
 
     _redis_store = await create_memory_kv_store(

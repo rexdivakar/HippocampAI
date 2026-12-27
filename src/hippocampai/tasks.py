@@ -44,7 +44,11 @@ def get_service() -> MemoryManagementService:
             batch_size=config.embed_batch_size,
         )
 
-        reranker = Reranker(model_name=config.reranker_model)
+        reranker = Reranker(
+            model_name=config.reranker_model,
+            max_pair_tokens=getattr(config, "rerank_max_pair_tokens", 64),
+            max_query_chars=getattr(config, "rerank_max_query_chars", 160),
+        )
 
         # Note: Redis store is required for memory service
         redis_store: Optional[AsyncMemoryKVStore] = None
@@ -72,6 +76,9 @@ def get_service() -> MemoryManagementService:
             retrieval_max_per_session=config.retrieval_max_per_session,
             retrieval_max_per_type=config.retrieval_max_per_type,
             rerank_max_candidates=config.rerank_max_candidates,
+            rerank_balanced_max_candidates=getattr(
+                config, "rerank_balanced_max_candidates", 20
+            ),
             bm25_max_tenants=config.bm25_max_tenants,
             bm25_rebuild_page_size=config.bm25_rebuild_page_size,
             retrieval_search_workers=config.retrieval_search_workers,

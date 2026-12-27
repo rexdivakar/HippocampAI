@@ -277,3 +277,16 @@ be backfilled idempotently with `MemoryClient.backfill_hierarchy()` (paginated;
 dry-run supported). Evaluation evidence spans record exact character offsets in
 both source memory and returned excerpt, so returned-evidence metrics reflect
 the actual excerpt contents.
+### Phase 35 evaluation notes
+
+Retrieval latency profiling found inverted Qdrant payload hydration, duplicated
+raw text/hierarchy in lexical snapshots, cross-tenant FTS ranking and
+per-candidate excerpting. Harness reports now include per-question retrieval
+profile / rerank diagnostics (`mean_rerank_pairs`, `mean_rerank_calls`,
+`rerank_skipped_questions`) and provenance records `TOP_K_QDRANT`,
+`RERANK_BALANCED_MAX_CANDIDATES`, `RERANK_MAX_PAIR_TOKENS`,
+`RERANK_MAX_QUERY_CHARS`, `RERANK_DEADLINE_MS`, `RERANK_DEVICE`,
+`RERANK_GATING`, weights and `ENABLE_TELEMETRY`. Phase 35 preliminary full
+runs are stored under `docs/benchmarks/phase35-certification/` and summarized in
+`docs/PHASE35_RETRIEVAL_LATENCY_AND_PAYLOAD_OPTIMIZATION.md`, including the
+honest LoCoMo recall/latency tradeoff and returned-span evidence gaps.

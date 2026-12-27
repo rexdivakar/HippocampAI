@@ -206,3 +206,17 @@ Benchmark runs are isolated and disposable:
 - First run creates checkpoints automatically; rollback simply ignores the
   namespace. Corrupt checkpoint rows fall back to a fresh job run.
 
+### Phase 35 lexical schema v2 and retrieval defaults
+
+- `lexical_docs` gains `tenant_token`; `lexical_fts`/`lexical_fts_stem` rebuild
+  with `(text, tenant_token)` on first open (`PRAGMA user_version = 2`). This
+  is automatic and non-destructive; existing snapshots remain searchable.
+- Legacy snapshot payload JSON containing duplicated `text`/`hierarchy` is
+  stripped lazily on read and rewritten by `compact()` /
+  `migrate_snapshot_payloads()`. No Qdrant payload mutation is required.
+- Config default changes: `TOP_K_QDRANT=80` (rollback `200`),
+  `RERANK_MAX_PAIR_TOKENS=64` (rollback `128`), new
+  `RERANK_BALANCED_MAX_CANDIDATES=20` (rollback old balanced depth with `60`),
+  new `RERANK_MAX_QUERY_CHARS=160` (`0` disables query truncation), and
+  `ENABLE_TELEMETRY` is now read by `Config`.
+

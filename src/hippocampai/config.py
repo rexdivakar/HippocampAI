@@ -166,7 +166,10 @@ class Config(BaseSettings):
         default=50.0, ge=0.0, validation_alias="RERANK_QUEUE_TIMEOUT_MS"
     )
     rerank_max_pair_tokens: int = Field(
-        default=128, ge=16, le=2048, validation_alias="RERANK_MAX_PAIR_TOKENS"
+        default=64, ge=16, le=2048, validation_alias="RERANK_MAX_PAIR_TOKENS"
+    )
+    rerank_max_query_chars: int = Field(
+        default=160, ge=0, le=4096, validation_alias="RERANK_MAX_QUERY_CHARS"
     )
     rerank_pre_confidence_threshold: Optional[float] = Field(
         default=0.995, ge=0.0, le=1.0, validation_alias="RERANK_PRE_CONFIDENCE_THRESHOLD"
@@ -205,7 +208,7 @@ class Config(BaseSettings):
     )
 
     # Retrieval
-    top_k_qdrant: int = Field(default=200, validation_alias="TOP_K_QDRANT")
+    top_k_qdrant: int = Field(default=80, validation_alias="TOP_K_QDRANT")
     top_k_final: int = Field(default=20, validation_alias="TOP_K_FINAL")
     rrf_k: int = Field(default=60, validation_alias="RRF_K")
     retrieval_max_per_session: int = Field(
@@ -216,6 +219,9 @@ class Config(BaseSettings):
         default=1800, ge=0, validation_alias="RETRIEVAL_EXCERPT_MAX_CHARS"
     )
     rerank_max_candidates: int = Field(default=100, ge=0, validation_alias="RERANK_MAX_CANDIDATES")
+    rerank_balanced_max_candidates: int = Field(
+        default=20, ge=0, validation_alias="RERANK_BALANCED_MAX_CANDIDATES"
+    )
     bm25_max_tenants: int = Field(default=32, ge=1, validation_alias="BM25_MAX_TENANTS")
     bm25_rebuild_page_size: int = Field(
         default=1000, ge=1, validation_alias="BM25_REBUILD_PAGE_SIZE"
@@ -377,6 +383,7 @@ class Config(BaseSettings):
     half_life_procedural: int = Field(default=180, validation_alias="HALF_LIFE_PROCEDURAL")
 
     # Feature 7: Prospective Memory
+    enable_telemetry: bool = Field(default=True, validation_alias="ENABLE_TELEMETRY")
     enable_prospective_memory: bool = Field(
         default=False, validation_alias="ENABLE_PROSPECTIVE_MEMORY"
     )
