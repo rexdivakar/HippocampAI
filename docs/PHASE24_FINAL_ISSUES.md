@@ -99,6 +99,9 @@ contracts.
 - Frontend `npm run lint`, `npm test` (9 passed), `npm run build` passed.
 - Static checks: ruff, mypy (241 source files), frontend TypeScript,
   actionlint, `uv lock --check`.
+- PR #93 merged to `main` as `057266c`; all PR checks passed (Python
+  3.11/3.12, integration, core stack, security, CodeQL, Semgrep, frontend
+  Docker build, package build, framework comparison).
 - SonarQube workflow now uploads analysis/coverage in report-only mode
   (`qualitygate.wait=false`): the hosted quality gate was failing on pre-existing
   coverage below the >85% target (local Python 3.11 coverage artifact measured
@@ -106,8 +109,13 @@ contracts.
   not a claim of achieved coverage.
 - Full local unit suite with disposable local Qdrant 1.20.4 + Redis (port
   6399, DB15), SQLite-first env, remote services untouched: **1163 passed, 22
-  skipped, 62 deselected in 510.79s**; recorded in
+  skipped, 62 deselected in 490.60s** on the final code; recorded in
   `docs/ENGINEERING_PROGRESS.md`.
+
+## Published final benchmark for `057266c`
+
+- **Memory microbenchmarks** (run 52027897375, 2026-12-26 23:57 UTC): rank fusion 3162.60 ops/s @1k / 261.16 @10k; ingestion 20.52 ops/s P95 54.27 ms; recall 22.56 ops/s P95 48.52 ms; 0 errors. Scalable BM25 cache: 4/8/16 tenants -> cached query P95 2.09/2.14/2.50 ms, rebuild reduction 83.3%; 8-tenant corpus 250→2000 memories -> P95 1.89→3.97 ms.
+- **Framework evidence retrieval** (run 52027899633, 2026-12-27 00:04 UTC): synthetic Recall@5 HippocampAI 86.5%, Mem0 76.0%, LangGraph 76.0%, Zep/Graphiti OSS 100.0%; LongMemEval-S fixed subset Recall@5 HippocampAI 91.7%, Mem0 75.0%, LangGraph 75.0%, Graphiti 91.7%. Retrieval-only subsets, not official QA leaderboard scores; timings vary by runner and are not production capacity guarantees. Published to `benchmark-results` and `comparison-results` branches and summarized in `docs/benchmarks.md`.
 
 ## Remaining external/open gaps (unchanged by this phase)
 
