@@ -224,3 +224,42 @@ print(report.to_markdown())
 - [Benchmarks](benchmarks.md)
 - [Providers](PROVIDERS.md) — configuring the optional answer/judge LLM
 - [Gap register](GAP_REGISTER.md)
+
+### Phase 32 evidence accounting additions
+
+Each retrieval report now separates:
+
+- **Document recall** — expected memory/document IDs retrieved.
+- **Turn evidence recall** (`recall_at_k`/`turn_recall_at_k`) — gold source turns
+  mapped to retrieved documents.
+- **Returned-span evidence recall** (`returned_evidence_recall_at_k`,
+  `complete_returned_evidence_coverage_at_k`) — requires the exact gold source
+  text to appear inside the returned memory excerpt for that source's memory ID.
+  A retrieved document whose excerpt excluded gold evidence receives no
+  returned-span credit.
+- **Session recall/complete session coverage** — unchanged.
+- **Evidence coverage under answer token budgets** — `by_token_budget` and
+  per-question `token_budget_coverage` for the configured budgets (default
+  `512,1024,2048,4096,8192`, override with `--token-budgets`). Context is filled
+  greedily in rank order without exceeding the budget.
+- **QA accuracy/abstention** — remains separately reported (`qa_accuracy`,
+  `qa_answerable_accuracy`, `qa_abstention_accuracy`, `qa_mean_score`).
+
+Per-question `evidence_spans` records exact character offsets for source turns
+in the ingested memory text and in the returned excerpt (`offset_unit:
+character`, `offset_basis`, `in_retrieved_document`, `in_returned_excerpt`).
+
+Token accounting resolves `--answer-tokenizer-model` (explicit load/encode
+failure raises; no silent estimate), then the engine embedding tokenizer, then a
+declared `chars_div_4_estimate`. Provenance records
+`context_token_counting`, `context_tokenizer.method/model/estimated` and the
+configured environment knobs.
+
+### Phase 32 reranker deadlines
+
+`Reranker` executes model load/inference in a bounded worker pool and waits only
+until the request deadline/queue budget; timed-out CPU work keeps its concurrency
+slot until completion (bounded abandoned work), returns `RerankTimeoutError` to
+the caller, and retriever records `rerank_skipped=deadline_timeout` with
+calibrated pre-rerank fallback. `stats()` exposes `timeouts`, `abandoned` and
+`inflight`.
