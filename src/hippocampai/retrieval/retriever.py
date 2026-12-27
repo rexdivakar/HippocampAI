@@ -583,6 +583,22 @@ class HybridRetriever:
         """Rebuild/catch up lexical state for *user_id* (persistent: incremental)."""
         if self._lexical_store is not None:
             self._sync_persistent_lexical(user_id)
+            # Keep the legacy singular corpus attributes mirroring the active
+            # tenant for backward compatibility with callers/tests.
+            with self._bm25_lock:
+                store = self._lexical_store
+                self._bm25_owner = user_id
+                self.corpus_facts = (
+                    store.list_documents(user_id, self.qdrant.collection_facts)
+                    if store is not None
+                    else []
+                )
+                self.corpus_prefs = (
+                    store.list_documents(user_id, self.qdrant.collection_prefs)
+                    if store is not None
+                    else []
+                )
+                self._bm25_dirty = False
             return
         with self._bm25_lock:
             facts_data = self._scroll_for_rebuild(self.qdrant.collection_facts, user_id)
@@ -632,6 +648,12 @@ class HybridRetriever:
                     self._lexical_store.upsert_many(
                         user_id, collection, docs[start : start + 500]
                     )
+                if self._bm25_owner == user_id:
+                    corpus = self._corpus_for(collection)
+                    existing_ids = {doc_id for doc_id, _ in corpus}
+                    for memory_id, text, _payload in docs:
+                        if memory_id not in existing_ids:
+                            corpus.append((memory_id, text))
             return
         for memory_id, text, collection, user_id in items:
             self.add_to_corpus(memory_id, text, collection, user_id=user_id)
@@ -647,6 +669,11 @@ class HybridRetriever:
         """
         if self._lexical_store is not None and user_id is not None:
             self._lexical_store.upsert(user_id, collection, memory_id, text, None)
+            if self._bm25_owner == user_id:
+                with self._bm25_lock:
+                    corpus = self._corpus_for(collection)
+                    if not any(mid == memory_id for mid, _ in corpus):
+                        corpus.append((memory_id, text))
             return
         with self._bm25_lock:
             if user_id is not None:
@@ -707,6 +734,13 @@ class HybridRetriever:
         """Replace a memory's text in the BM25 corpus after it changed in Qdrant."""
         if self._lexical_store is not None and user_id is not None:
             self._lexical_store.upsert(user_id, collection, memory_id, text, None)
+            if self._bm25_owner == user_id:
+                with self._bm25_lock:
+                    corpus = self._corpus_for(collection)
+                    for idx, (mid, _old) in enumerate(corpus):
+                        if mid == memory_id:
+                            corpus[idx] = (memory_id, text)
+                            break
             return
         with self._bm25_lock:
             state, legacy = self._write_target(user_id)
@@ -756,6 +790,11 @@ class HybridRetriever:
         if self._lexical_store is not None and user_id is not None:
             for memory_id in memory_ids:
                 self._lexical_store.delete(user_id, memory_id, collection)
+            if self._bm25_owner == user_id:
+                with self._bm25_lock:
+                    corpus = self._corpus_for(collection)
+                    removed_ids = set(memory_ids)
+                    corpus[:] = [entry for entry in corpus if entry[0] not in removed_ids]
             return
         with self._bm25_lock:
             state, legacy = self._write_target(user_id)

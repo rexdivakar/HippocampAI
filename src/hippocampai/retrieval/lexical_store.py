@@ -371,6 +371,18 @@ class PersistentLexicalStore:
             except sqlite3.Error:
                 return False
 
+    def list_documents(
+        self, user_id: str, collection: str
+    ) -> list[tuple[str, str]]:
+        """Return (doc_id, text) pairs for one tenant/collection (bounded SQLite scan)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT doc_id, text FROM lexical_docs "
+                "WHERE user_id = ? AND collection = ? ORDER BY rowid",
+                (user_id, collection),
+            ).fetchall()
+            return [(str(row["doc_id"]), str(row["text"])) for row in rows]
+
     def get_sync_state(self, user_id: str) -> dict[str, Any]:
         with self._lock:
             row = self._conn.execute(
