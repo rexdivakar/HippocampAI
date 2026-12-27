@@ -2,6 +2,29 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-27 — Phase 36: ingestion throughput optimizations
+
+### Added
+- Atomic batch durable mutation APIs (`begin_create_operations_batch`,
+  `complete_operations_batch`, coordinator `begin_create_many`/`complete_many`)
+  with fencing/lease/version validation, single-transaction entity versions,
+  tenant change events, atomic stale rollback and non-SQLite per-item fallback.
+- `QdrantStore.count_filtered` + empty-tenant early exit in batch dedup so fresh
+  tenants skip 48-query ANN duplicate searches (existing tenants keep exact
+  identity suppression).
+- `tests/test_phase36_ingestion_throughput.py` (4 tests), ADR 0009 and
+  `docs/PHASE36_INGESTION_THROUGHPUT_OPTIMIZATION.md`.
+
+### Changed
+- `add_memories` computes one JSON snapshot per memory and reuses it for durable
+  mutations, bulk upserts, lexical snapshots and trigger payloads.
+- Prompt-injection prefilter avoids five regex scans on clean multi-KB texts
+  while preserving every existing positive indicator pattern.
+- Creation event tracking is skipped when telemetry is disabled.
+- Preliminary Phase 36 full-dataset runs: LongMemEval ingestion 72.0 -> 88.1
+  rec/s (target 100 still unmet), LoCoMo ingestion 156.8 -> 191.1 rec/s;
+  retrieval quality stable (LongMemEval Recall@5 0.9544, P95 90.2 ms).
+
 ## 2026-12-27 — Phase 35: retrieval latency, payload hydration and tenant lexical indexing
 
 ### Fixed

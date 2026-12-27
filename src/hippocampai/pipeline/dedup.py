@@ -87,7 +87,16 @@ class MemoryDeduplicator:
                 self.qdrant.collection_facts, self.qdrant.collection_prefs
             )
             groups.setdefault((memory.user_id, collection), []).append((memory, vector))
+        count_filtered = getattr(self.qdrant, "count_filtered", None)
         for (user_id, collection), entries in groups.items():
+            if callable(count_filtered):
+                try:
+                    if count_filtered(collection, {"user_id": user_id}, exact=True) == 0:
+                        for memory, _vector in entries:
+                            results[memory.id] = ("store", [])
+                        continue
+                except Exception:  # noqa: BLE001 - fall through to ANN dedup
+                    pass
             try:
                 candidate_lists = self.qdrant.search_batch(
                     collection_name=collection,

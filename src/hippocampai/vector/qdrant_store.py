@@ -425,6 +425,27 @@ class QdrantStore:
             raise
 
     @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
+    def count_filtered(
+        self,
+        collection_name: str,
+        filters: Optional[dict[str, Any]] = None,
+        *,
+        exact: bool = True,
+    ) -> int:
+        """Count active matching points for a tenant/scope filter."""
+        try:
+            result = self.client.count(
+                collection_name=collection_name,
+                count_filter=self._cached_search_filter(filters),
+                exact=exact,
+            )
+            return int(getattr(result, "count", 0) or 0)
+        except UnexpectedResponse as exc:
+            if exc.status_code == 404:
+                return 0
+            raise
+
+    @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
     def search_batch(
         self,
         collection_name: str,

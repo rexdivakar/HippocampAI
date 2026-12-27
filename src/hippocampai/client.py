@@ -1130,6 +1130,8 @@ class MemoryClient:
         error: Optional[str] = None,
     ) -> None:
         """Track memory creation event."""
+        if not getattr(self.telemetry, "enabled", True):
+            return
         try:
             from hippocampai.monitoring.memory_tracker import (
                 MemoryEventSeverity,
@@ -3657,7 +3659,7 @@ class MemoryClient:
             batch_size=len(memories),
         )
         try:
-            prepared: list[tuple[int, Memory, dict[str, Any]]] = []
+            prepared: list[tuple[int, Memory, dict[str, Any], dict[str, Any]]] = []
             for idx, mem_data in enumerate(memories):
                 item_user = str(mem_data.get("user_id") or user_id)
                 memory = self._create_initial_memory(
@@ -3674,9 +3676,9 @@ class MemoryClient:
                     metadata=mem_data.get("metadata"),
                     confidence=mem_data.get("confidence"),
                 )
-                prepared.append((idx, memory, mem_data))
+                prepared.append((idx, memory, mem_data, memory.model_dump(mode="json")))
 
-            memory_objects = [memory for _idx, memory, _data in prepared]
+            memory_objects = [memory for _idx, memory, _data, _snapshot in prepared]
             vectors = self.embedder.encode([memory.text for memory in memory_objects])
             vector_list = [np.asarray(vector) for vector in vectors]
             if len(vector_list) != len(memory_objects):
@@ -3699,9 +3701,9 @@ class MemoryClient:
             lease_seconds = float(
                 getattr(getattr(self, "config", None), "mutation_lease_seconds", 60.0)
             )
-            for (idx, memory, mem_data) in prepared:
+            batch_owner = self._mutation_owner("batch")
+            for (idx, memory, mem_data, snapshot) in prepared:
                 if memory.expires_at is None:
-                    snapshot = memory.model_dump(mode="json")
                     identity_fields = {
                         field: snapshot.get(field)
                         for field in (
@@ -3751,27 +3753,9 @@ class MemoryClient:
                 collection = memory.collection_name(
                     self.config.collection_facts, self.config.collection_prefs
                 )
-                durable_id: Optional[str] = None
-                fencing_token: Optional[int] = None
-                owner = self._mutation_owner("batch")
                 if coordinator is not None:
                     try:
                         coordinator.ensure_not_tombstoned(memory.id)
-                        payload = {
-                            "memory": memory.model_dump(mode="json"),
-                            "collection": collection,
-                        }
-                        record, _ = coordinator.begin(
-                            user_id=memory.user_id,
-                            memory_id=memory.id,
-                            operation="create",
-                            payload=payload,
-                            request_digest=request_hash({"op": "create", **payload}),
-                            claim_owner=owner,
-                            lease_seconds=lease_seconds,
-                        )
-                        durable_id = record.operation_id
-                        fencing_token = record.fencing_token
                     except Exception as exc:  # noqa: BLE001
                         logger.debug("Batch operation reservation failed for %s: %s", memory.id, exc)
                         raise
@@ -3779,14 +3763,38 @@ class MemoryClient:
                     {
                         "slot": idx,
                         "memory": memory,
+                        "snapshot": snapshot,
                         "vector": vector_list[idx],
                         "collection": collection,
-                        "owner": owner,
-                        "durable_id": durable_id,
-                        "fencing_token": fencing_token,
+                        "owner": batch_owner,
+                        "durable_id": None,
+                        "fencing_token": None,
                         "importance_arg": mem_data.get("importance"),
                     }
                 )
+
+            if pending and coordinator is not None:
+                batch_requests: list[dict[str, Any]] = []
+                for item in pending:
+                    memory = item["memory"]
+                    payload = {
+                        "memory": item["snapshot"],
+                        "collection": item["collection"],
+                    }
+                    batch_requests.append(
+                        {
+                            "user_id": memory.user_id,
+                            "memory_id": memory.id,
+                            "payload": payload,
+                            "request_digest": request_hash({"op": "create", **payload}),
+                            "claim_owner": item["owner"],
+                            "lease_seconds": lease_seconds,
+                        }
+                    )
+                batch_records = coordinator.begin_create_many(batch_requests)
+                for item, record in zip(pending, batch_records, strict=True):
+                    item["durable_id"] = record.operation_id
+                    item["fencing_token"] = record.fencing_token
 
             users = {item["memory"].user_id for item in pending}
             succeeded: list[dict[str, Any]] = []
@@ -3799,11 +3807,13 @@ class MemoryClient:
                         by_collection.setdefault(item["collection"], []).append(item)
                     failed_items: list[tuple[dict[str, Any], Exception]] = []
                     for collection, items in by_collection.items():
-                        payloads: list[dict[str, Any]] = []
-                        for item in items:
-                            item_payload = item["memory"].model_dump(mode="json")
-                            item_payload["embed_model"] = self.config.embed_model
-                            payloads.append(item_payload)
+                        payloads: list[dict[str, Any]] = [
+                            {
+                                **item["snapshot"],
+                                "embed_model": self.config.embed_model,
+                            }
+                            for item in items
+                        ]
                         bulk_failed: Optional[Exception] = None
                         try:
                             self.qdrant.bulk_upsert(
@@ -3828,7 +3838,7 @@ class MemoryClient:
                                         collection_name=collection,
                                         id=item["memory"].id,
                                         vector=item["vector"],
-                                        payload=item["memory"].model_dump(mode="json"),
+                                        payload={**item["snapshot"], "embed_model": self.config.embed_model},
                                     )
                                     succeeded.append(item)
                                 except Exception as item_error:  # noqa: BLE001
@@ -3848,30 +3858,56 @@ class MemoryClient:
                                     pass
                         raise failed_items[0][1]
 
-                    for item in succeeded:
-                        memory = item["memory"]
-                        collection = item["collection"]
-                        if coordinator is not None and item["durable_id"] is not None:
+                    if coordinator is not None:
+                        completion_items = [
+                            item
+                            for item in succeeded
+                            if item["durable_id"] is not None
+                        ]
+                        if completion_items:
+                            completions = []
+                            for item in completion_items:
+                                memory = item["memory"]
+                                completions.append(
+                                    {
+                                        "operation_id": item["durable_id"],
+                                        "result": item["snapshot"],
+                                        "mark_version": {
+                                            "memory_id": memory.id,
+                                            "user_id": memory.user_id,
+                                            "collection": item["collection"],
+                                            "create": True,
+                                            "deleted": False,
+                                        },
+                                        "fencing_token": item["fencing_token"],
+                                        "owner": item["owner"],
+                                    }
+                                )
                             try:
-                                coordinator.complete(
-                                    item["durable_id"],
-                                    result=memory.model_dump(mode="json"),
-                                    mark_version={
-                                        "memory_id": memory.id,
-                                        "user_id": memory.user_id,
-                                        "collection": collection,
-                                        "create": True,
-                                        "deleted": False,
-                                    },
-                                    fencing_token=item["fencing_token"],
-                                    owner=item["owner"],
-                                )
-                            except StaleOperationError:
-                                self._restore_latest_committed_sync(
-                                    memory.id, collection, memory.user_id, coordinator
-                                )
-                                raise
-                        results[item["slot"]] = memory
+                                coordinator.complete_many(completions)
+                            except Exception:
+                                # Preserve per-item stale/lease semantics and
+                                # restore committed snapshots on stale failure.
+                                for item, completion in zip(
+                                    completion_items, completions, strict=True
+                                ):
+                                    memory = item["memory"]
+                                    collection = item["collection"]
+                                    try:
+                                        coordinator.complete(
+                                            completion["operation_id"],
+                                            result=completion["result"],
+                                            mark_version=completion["mark_version"],
+                                            fencing_token=completion["fencing_token"],
+                                            owner=completion["owner"],
+                                        )
+                                    except StaleOperationError:
+                                        self._restore_latest_committed_sync(
+                                            memory.id, collection, memory.user_id, coordinator
+                                        )
+                                        raise
+                    for item in succeeded:
+                        results[item["slot"]] = item["memory"]
 
             created_memories: list[Memory] = [
                 memory for memory in results if memory is not None
@@ -3898,7 +3934,7 @@ class MemoryClient:
                             item["collection"],
                             item["memory"].user_id,
                             {
-                                **item["memory"].model_dump(mode="json"),
+                                **item["snapshot"],
                                 "embed_model": self.config.embed_model,
                             },
                         )
@@ -3947,14 +3983,14 @@ class MemoryClient:
 
                             self.trigger_manager.evaluate_triggers(
                                 event=TriggerEvent.ON_REMEMBER,
-                                memory_data=memory.model_dump(mode="json"),
+                                memory_data=item["snapshot"],
                                 user_id=memory.user_id,
                             )
                         except Exception as trigger_err:  # noqa: BLE001
                             logger.warning(f"Trigger evaluation failed: {trigger_err}")
             else:
                 # Persisted duplicates are still returned to the caller.
-                for _idx, memory, _data in prepared:
+                for _idx, memory, _data, _snapshot in prepared:
                     if results[_idx] is None:
                         results[_idx] = memory
                 created_memories = [memory for memory in results if memory is not None]

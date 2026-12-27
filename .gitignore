@@ -267,3 +267,5 @@ data/hippocampai_jobs.db*
 snapshots/
 !docs/benchmarks/phase35-certification/**/*.csv
 !docs/benchmarks/phase35-certification/**/*.json
+!docs/benchmarks/phase36-certification/**/*.csv
+!docs/benchmarks/phase36-certification/**/*.json

@@ -223,3 +223,10 @@ Benchmark runs are isolated and disposable:
   new `RERANK_MAX_QUERY_CHARS=160` (`0` disables query truncation), and
   `ENABLE_TELEMETRY` is now read by `Config`.
 
+### Phase 36 batched ingestion mutations
+
+- Uses existing `memory_mutations`, `memory_entity_versions`, `memory_change_log`
+  and `memory_tenant_versions` tables; no schema migration required.
+- Batch APIs are additive; PostgreSQL mutation stores keep per-item fallback
+  semantics. Existing pending mutation rows remain compatible.
+
