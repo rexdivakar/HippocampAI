@@ -13,23 +13,30 @@ locally from their maintained scripts if ever needed.
 | [`core-compose.yml`](../.github/workflows/core-compose.yml) | PRs/pushes limited to compose/Dockerfile/core-readiness/API/config/client/services packaging paths, manual | Docker Compose core stack build/start, real HTTP remember/recall and tenant isolation, Redis outage readiness failure, disposable volume cleanup | Validates the shipped container stack/runtime wiring; narrowed paths avoid running for unrelated internals |
 | [`benchmark-gates.yml`](../.github/workflows/benchmark-gates.yml) | PRs limited to `bench/eval/**`, retrieval/vector/services/models/client paths or the workflow file, manual | Pinned actual BEIR SciFact controlled BM25 sanity gate + actual BEIR SciFact slice through native HippocampAI (Qdrant service, pinned model) with separate gates + dashboard generation | Protects retrieval/memory/storage changes and the actual benchmark harness without running on unrelated PRs |
 | [`publish-pypi.yml`](../.github/workflows/publish-pypi.yml) | Published stable GitHub release, manual | Tag/version validation, reusable CI validation, distribution validation, trusted PyPI publish | Release workflow |
-| [`memory-comparison.yml`](../.github/workflows/memory-comparison.yml) | Manual `workflow_dispatch` only | Optional internal multi-backend comparison smoke and report artifacts | Kept for maintainers to compare adapters manually; no longer runs on PRs or schedules and is not published as an industry benchmark |
+| [`nightly-benchmarks.yml`](../.github/workflows/nightly-benchmarks.yml) | Nightly schedule + manual | Full actual LongMemEval-S (500), LoCoMo (1,986 QA) and BEIR SciFact (BM25 controlled + native HippocampAI) retrieval benchmarks with pinned model/dataset checksums and uploaded artifacts | Scheduled full actual-dataset evidence off the PR hot path |
+| [`qdrant-cloud.yml`](../.github/workflows/qdrant-cloud.yml) | Weekly schedule + manual | Strict-mode Qdrant Cloud compatibility tests and run-scoped collection cleanup | Validates cloud strict-mode distributed write-lock info/indices/fencing and full unit suite |
+| [`memory-comparison.yml`](../.github/workflows/memory-comparison.yml) | Weekly schedule + manual `workflow_dispatch` | Internal multi-backend comparison (`research` on schedule, `smoke` manual default) with report artifacts | Real competitor adapter comparison evidence off PRs; not published as an industry leaderboard |
+| [`sonar_scan.yml`](../.github/workflows/sonar_scan.yml) | After successful main CI + manual | Optional report-only SonarQube analysis with coverage from exact main CI run | Optional coverage visibility; quality gate not enforced |
+| [`large-scale.yml`](../.github/workflows/large-scale.yml) | Manual `workflow_dispatch` only | Scale tiers 1K/10K/100K/1M/10M and concurrency 1/8/32/64/128/256 benchmark runs with artifacts | Dedicated manual capacity planning; hosted runners may time out for 1M/10M |
 
 CodeQL and Dependabot are repository-managed dynamic workflows; they remain
 enabled. No pull-request or scheduled copy exists in this repository.
 
-## Removed in the CI streamlining pass
+## Removed and restored
 
-- **`sonar_scan.yml`** — report-only SonarQube upload (`qualitygate.wait=false`)
-  depended on external Tailscale/Sonar services and did not gate merges.
-  Coverage remains produced by the Python 3.11 CI job artifact.
-- **`qdrant-cloud.yml`** — weekly external Qdrant Cloud compatibility run
-  duplicated the local Qdrant test matrix, failed against the external server
-  version/index mismatch, and had no public benchmark publication role.
-  `scripts/cleanup_qdrant_test_collections.py` remains for manual maintenance.
 - **`publish-test-pypi.yml`** — disabled manual TestPyPI workflow duplicated
   release validation logic; production publishing remains in
   `publish-pypi.yml`.
+- **`sonar_scan.yml`**, **`qdrant-cloud.yml`**, **`memory-comparison.yml`**
+  schedule and **`large-scale.yml`** — restored as scheduled/manual workflows
+  outside the PR hot path after Phase 28 fixed the Qdrant Cloud strict-mode
+  lock index failure and added exact provenance gates. Sonar remains optional
+  report-only (`qualitygate.wait=false`). External cloud/Sonar jobs require
+  configured repository secrets; nightly full runs download pinned datasets
+  and may fail/skip gracefully when credentials or hosted-runner capacity are
+  unavailable. These jobs were syntax-validated and their underlying actual
+  benchmark commands were run locally, but the scheduled cloud/Sonar external
+  services were not executed from this local environment.
 - **Memory-comparison PR trigger and profiling job** — removed from automatic
   CI. The manual comparison workflow keeps only the optional comparison and
   report jobs.
