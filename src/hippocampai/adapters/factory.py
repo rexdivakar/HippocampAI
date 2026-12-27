@@ -29,6 +29,7 @@ _COMPATIBLE_PROVIDERS = frozenset(
         "qwen",
         "lmstudio",
         "litellm",
+        "custom",
     }
 )
 _COMPATIBLE_DEFAULT_BASE_URLS = {
@@ -92,6 +93,7 @@ def _resolve_compatible_api_key(provider: str, url: str) -> str:
         "sglang",
         "lmstudio",
         "litellm",
+        "custom",
     } and _is_loopback_host(hostname):
         return "local-no-key"
     raise ValueError(
@@ -125,11 +127,25 @@ def _create_adapter(config: Config, provider: str, model: str) -> Optional[BaseL
     return adapter(api_key=cloud_key, model=model)
 
 
+def _configure_adapter(adapter: Optional[BaseLLM], config: Config, provider: str) -> None:
+    if adapter is None:
+        return
+    configure = getattr(adapter, "configure_runtime", None)
+    if not callable(configure):
+        return
+    configure(
+        provider,
+        timeout_seconds=getattr(config, "llm_request_timeout_seconds", None),
+        stream_timeout_seconds=getattr(config, "llm_stream_timeout_seconds", None),
+    )
+
+
 def create_llm(config: Config) -> Optional[BaseLLM]:
     """Create the selected adapter plus an explicitly configured fallback chain."""
     provider = config.llm_provider.strip().lower()
     primary_model = config.llm_model
     primary = _create_adapter(config, provider, primary_model)
+    _configure_adapter(primary, config, provider)
     fallback_provider = (getattr(config, "llm_fallback_provider", None) or "").strip().lower()
     if primary is None or not fallback_provider or fallback_provider == "none":
         return primary
@@ -139,6 +155,7 @@ def create_llm(config: Config) -> Optional[BaseLLM]:
         return primary
     try:
         fallback = _create_adapter(config, fallback_provider, fallback_model)
+        _configure_adapter(fallback, config, fallback_provider)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "Explicit LLM fallback provider %s is unavailable (%s); using primary only",

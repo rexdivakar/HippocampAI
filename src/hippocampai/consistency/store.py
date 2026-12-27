@@ -364,6 +364,8 @@ class MutationStore:
 
     @staticmethod
     def _row_to_batch(row: Any) -> dict[str, Any]:
+        completed_raw = row["completed_at"]
+        completed_at = _parse_dt(completed_raw) if completed_raw else None
         return {
             "batch_id": row["batch_id"],
             "user_id": row["user_id"],
@@ -376,9 +378,7 @@ class MutationStore:
             "errors": _json(row["errors"], []),
             "created_at": _iso(_parse_dt(row["created_at"]) or _utcnow()),
             "updated_at": _iso(_parse_dt(row["updated_at"]) or _utcnow()),
-            "completed_at": (
-                _iso(_parse_dt(row["completed_at"])) if _parse_dt(row["completed_at"]) else None
-            ),
+            "completed_at": _iso(completed_at) if completed_at is not None else None,
         }
 
     def _check_lease_columns(self) -> None:
@@ -1430,13 +1430,6 @@ class MutationStore:
                     (memory_id,),
                 ).fetchone()
                 if contentful is not None:
-                    continue
-                committed = conn.execute(
-                    "SELECT 1 FROM memory_entity_versions "
-                    "WHERE memory_id = ? AND committed_result IS NOT NULL",
-                    (memory_id,),
-                ).fetchone()
-                if committed is not None:
                     continue
                 conn.execute("DELETE FROM memory_tombstones WHERE memory_id = ?", (memory_id,))
                 deleted += 1

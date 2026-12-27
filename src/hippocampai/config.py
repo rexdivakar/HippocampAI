@@ -58,7 +58,7 @@ class Config(BaseSettings):
     )
 
     # Durable background jobs: SQLite default, in-memory legacy mode optional.
-    jobs_backend: Literal["sqlite", "memory"] = Field(
+    jobs_backend: Literal["sqlite", "memory", "postgres"] = Field(
         default="sqlite", validation_alias="JOBS_BACKEND"
     )
     jobs_sqlite_path: str = Field(
@@ -87,6 +87,12 @@ class Config(BaseSettings):
     # Security: request body limits and login/session-validation throttling.
     max_request_body_bytes: int = Field(
         default=10 * 1024 * 1024, gt=0, validation_alias="MAX_REQUEST_BODY_BYTES"
+    )
+    api_max_batch_items: int = Field(
+        default=1000, ge=1, le=10000, validation_alias="API_MAX_BATCH_ITEMS"
+    )
+    api_max_search_k: int = Field(
+        default=100, ge=1, le=1000, validation_alias="API_MAX_SEARCH_K"
     )
     auth_login_max_attempts: int = Field(
         default=5, gt=0, validation_alias="AUTH_LOGIN_MAX_ATTEMPTS"
@@ -148,6 +154,21 @@ class Config(BaseSettings):
     llm_provider: str = Field(default="ollama", validation_alias="LLM_PROVIDER")
     llm_model: str = Field(default="qwen2.5:7b-instruct", validation_alias="LLM_MODEL")
     llm_base_url: str = Field(default="http://localhost:11434", validation_alias="LLM_BASE_URL")
+    llm_request_timeout_seconds: float = Field(
+        default=60.0, gt=0, validation_alias="LLM_REQUEST_TIMEOUT_SECONDS"
+    )
+    llm_stream_timeout_seconds: float = Field(
+        default=120.0, gt=0, validation_alias="LLM_STREAM_TIMEOUT_SECONDS"
+    )
+    # Independent embedding provider configuration (never tied to LLM provider).
+    embedding_provider: Literal["local", "openai-compatible", "openai"] = Field(
+        default="local", validation_alias="EMBEDDING_PROVIDER"
+    )
+    embedding_base_url: Optional[str] = Field(default=None, validation_alias="EMBEDDING_BASE_URL")
+    embedding_api_key: Optional[str] = Field(default=None, validation_alias="EMBEDDING_API_KEY")
+    embedding_timeout_seconds: float = Field(
+        default=30.0, gt=0, validation_alias="EMBEDDING_TIMEOUT_SECONDS"
+    )
     allow_cloud: bool = Field(default=False, validation_alias="ALLOW_CLOUD")
     llm_fallback_provider: Optional[str] = Field(
         default=None, validation_alias="LLM_FALLBACK_PROVIDER"

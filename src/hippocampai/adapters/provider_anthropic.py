@@ -1,6 +1,7 @@
 """Anthropic (Claude) LLM adapter."""
 
 import logging
+import os
 import time
 from collections.abc import Iterator
 from typing import Any, Optional, cast
@@ -24,6 +25,8 @@ logger = logging.getLogger(__name__)
 class AnthropicLLM(BaseLLM):
     """Anthropic (Claude) LLM adapter."""
 
+    timeout = 60.0
+
     def __init__(self, api_key: str, model: str = "claude-3-5-sonnet-20241022"):
         """Initialize Anthropic LLM client.
 
@@ -40,10 +43,28 @@ class AnthropicLLM(BaseLLM):
         except ImportError:
             raise ImportError("anthropic package required for Claude: pip install anthropic")
 
-        self.client = anthropic.Anthropic(api_key=api_key)
+        self.api_key = api_key
+        self.timeout = float(os.getenv("LLM_REQUEST_TIMEOUT_SECONDS", "60"))
+        self.client = anthropic.Anthropic(api_key=api_key, timeout=self.timeout)
         self.model = model
         self.circuit_breaker = ensure_circuit_breaker(self, "anthropic", model)
         logger.info(f"Initialized Anthropic: {model}")
+
+    def configure_runtime(
+        self,
+        provider_name: str,
+        *,
+        timeout_seconds: Optional[float] = None,
+        stream_timeout_seconds: Optional[float] = None,
+    ) -> None:
+        if timeout_seconds is not None and timeout_seconds > 0:
+            self.timeout = float(timeout_seconds)
+            with_options = getattr(self.client, "with_options", None)
+            if callable(with_options):
+                try:
+                    self.client = with_options(timeout=self.timeout)
+                except Exception:  # noqa: BLE001
+                    pass
 
     def generate(
         self,

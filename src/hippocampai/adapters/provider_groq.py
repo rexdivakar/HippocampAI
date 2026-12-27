@@ -1,6 +1,7 @@
 """Groq LLM adapter (OpenAI-compatible API)."""
 
 import logging
+import os
 import time
 from collections.abc import Iterator
 from typing import Any, Optional, cast
@@ -21,6 +22,8 @@ logger = logging.getLogger(__name__)
 class GroqLLM(BaseLLM):
     """Groq LLM adapter using OpenAI-compatible API."""
 
+    timeout = 30.0
+
     def __init__(self, api_key: str, model: str, base_url: str = "https://api.groq.com/openai/v1"):
         """Initialize Groq LLM client.
 
@@ -39,10 +42,29 @@ class GroqLLM(BaseLLM):
         except ImportError:
             raise ImportError("openai package required for Groq: pip install openai")
 
-        self.client = OpenAI(api_key=api_key, base_url=base_url, timeout=30.0)
+        self.api_key = api_key
+        self.base_url = base_url
+        self.timeout = float(os.getenv("LLM_REQUEST_TIMEOUT_SECONDS", "30"))
+        self.client = OpenAI(api_key=api_key, base_url=base_url, timeout=self.timeout)
         self.model = model
         self.circuit_breaker = ensure_circuit_breaker(self, "groq", model)
         logger.info(f"Initialized Groq LLM: {model}")
+
+    def configure_runtime(
+        self,
+        provider_name: str,
+        *,
+        timeout_seconds: Optional[float] = None,
+        stream_timeout_seconds: Optional[float] = None,
+    ) -> None:
+        if timeout_seconds is not None and timeout_seconds > 0:
+            self.timeout = float(timeout_seconds)
+            with_options = getattr(self.client, "with_options", None)
+            if callable(with_options):
+                try:
+                    self.client = with_options(timeout=self.timeout)
+                except Exception:  # noqa: BLE001
+                    pass
 
     def generate(
         self,
@@ -98,35 +120,41 @@ class GroqLLM(BaseLLM):
             yielded = False
             try:
                 with llm_attempt(provider="groq", requested_model=self.model) as attempt:
-                    stream = self.client.chat.completions.create(
-                        model=self.model,
-                        messages=cast("Any", messages),
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                        stream=True,
-                    )
-                    for chunk in stream:
-                        usage = getattr(chunk, "usage", None)
-                        if usage is not None and getattr(chunk, "id", None):
-                            attempt.apply_metadata(UpstreamMetadata.from_openai_response(chunk))
-                        choices = getattr(chunk, "choices", None) or []
-                        if not choices:
-                            continue
-                        choice = choices[0]
-                        finish_reason = getattr(choice, "finish_reason", None)
-                        if finish_reason:
-                            attempt.finish_reason = finish_reason
-                        delta = getattr(choice, "delta", None)
-                        content = getattr(delta, "content", None) if delta else None
-                        if content:
-                            if not yielded:
-                                yielded = True
-                                invocation = get_telemetry().get_llm_invocation(invocation_id)
-                                if invocation is not None:
-                                    invocation.time_to_first_token_ms = (
-                                        time.perf_counter() - stream_started
-                                    ) * 1000
-                            yield content
+                    stream = None
+                    try:
+                        stream = self.client.chat.completions.create(
+                            model=self.model,
+                            messages=cast("Any", messages),
+                            max_tokens=max_tokens,
+                            temperature=temperature,
+                            stream=True,
+                        )
+                        for chunk in stream:
+                            usage = getattr(chunk, "usage", None)
+                            if usage is not None and getattr(chunk, "id", None):
+                                attempt.apply_metadata(UpstreamMetadata.from_openai_response(chunk))
+                            choices = getattr(chunk, "choices", None) or []
+                            if not choices:
+                                continue
+                            choice = choices[0]
+                            finish_reason = getattr(choice, "finish_reason", None)
+                            if finish_reason:
+                                attempt.finish_reason = finish_reason
+                            delta = getattr(choice, "delta", None)
+                            content = getattr(delta, "content", None) if delta else None
+                            if content:
+                                if not yielded:
+                                    yielded = True
+                                    invocation = get_telemetry().get_llm_invocation(invocation_id)
+                                    if invocation is not None:
+                                        invocation.time_to_first_token_ms = (
+                                            time.perf_counter() - stream_started
+                                        ) * 1000
+                                yield content
+                    finally:
+                        close = getattr(stream, "close", None)
+                        if callable(close):
+                            close()
             except Exception:
                 breaker.record_failure()
                 raise

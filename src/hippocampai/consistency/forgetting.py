@@ -426,7 +426,16 @@ class ProvenanceReferenceIndex:
     @staticmethod
     def referenced_ids(memory_id: str, metadata: dict[str, Any]) -> set[str]:
         refs: set[str] = set()
-        for key in ("parent_memory_ids", "ancestor_memory_ids", "child_memory_ids"):
+        for key in (
+            "parent_memory_ids",
+            "ancestor_memory_ids",
+            "child_memory_ids",
+            "consolidated_from",
+            "consolidation_source_memory_ids",
+            "source_memory_ids",
+            "derived_from",
+            "source_ids",
+        ):
             values = metadata.get(key)
             if isinstance(values, list):
                 refs.update(str(value) for value in values if value)

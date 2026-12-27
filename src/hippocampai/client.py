@@ -38,7 +38,7 @@ from hippocampai.models.memory import Memory, MemoryType, RetrievalResult
 from hippocampai.models.search import SearchMode
 from hippocampai.models.session import Session, SessionSearchResult, SessionStatus
 from hippocampai.multiagent import MultiAgentManager
-from hippocampai.pipeline.consolidate import MemoryConsolidator, is_protected_memory
+from hippocampai.pipeline.consolidate import MemoryConsolidator
 from hippocampai.pipeline.conversation_memory import ConversationSummary, ConversationTurn
 from hippocampai.pipeline.dedup import MemoryDeduplicator, same_memory_identity
 from hippocampai.pipeline.entity_recognition import (
@@ -254,12 +254,20 @@ class MemoryClient:
             ef_search=self.config.ef_search,
         )
 
-        self.embedder = get_embedder(
-            model_name=self.config.embed_model,
-            batch_size=self.config.embed_batch_size,
-            quantized=self.config.embed_quantized,
-            dimension=self.config.embed_dimension,
-        )
+        if str(getattr(self.config, "embedding_provider", "local")).lower() in {
+            "openai",
+            "openai-compatible",
+        }:
+            from hippocampai.embed.embedder import create_embedder
+
+            self.embedder = create_embedder(self.config)
+        else:
+            self.embedder = get_embedder(
+                model_name=self.config.embed_model,
+                batch_size=self.config.embed_batch_size,
+                quantized=self.config.embed_quantized,
+                dimension=self.config.embed_dimension,
+            )
 
         self.reranker = Reranker(
             model_name=self.config.reranker_model,
@@ -617,6 +625,9 @@ class MemoryClient:
 
         # Auto-enrich with semantic categorization
         memory = self.categorizer.enrich_memory_with_categories(memory)
+        from hippocampai.pipeline.quality import apply_poisoning_guard
+
+        apply_poisoning_guard(memory)
         memory.calculate_size_metrics()
         return memory
 
@@ -1983,6 +1994,10 @@ class MemoryClient:
                     )
                     raise
             self._index_provenance_references(memory)
+            if text is not None and text != previous_snapshot.get("text"):
+                self.invalidate_derived_memories(
+                    memory.user_id, memory.id, delete_when_invalid=False
+                )
             if self.truth_maintenance:
                 self.truth_maintenance.update_memory_belief(
                     memory.id,
@@ -2170,6 +2185,7 @@ class MemoryClient:
             logger.warning("Bi-temporal cleanup failed for deleted memory %s: %s", memory_id, exc)
 
         try:
+            self.invalidate_derived_memories(owner, memory_id, delete_when_invalid=True)
             self._scrub_provenance_references(owner, memory_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Provenance cleanup failed for deleted memory %s: %s", memory_id, exc)
@@ -2192,6 +2208,38 @@ class MemoryClient:
                 logger.warning(
                     "Version/audit cleanup failed for deleted memory %s: %s", memory_id, exc
                 )
+
+    def invalidate_derived_memories(
+        self,
+        owner: Optional[str],
+        memory_id: str,
+        *,
+        delete_when_invalid: bool = False,
+    ) -> dict[str, Any]:
+        """Mark/delete derived memories whose evidence source changed or vanished."""
+        if not owner or not memory_id:
+            return {}
+        from hippocampai.pipeline.lineage import invalidate_derived_memories
+
+        try:
+            index = self._get_provenance_index()
+        except Exception:  # noqa: BLE001
+            return {}
+        return invalidate_derived_memories(
+            index,
+            owner,
+            memory_id,
+            collections=[self.config.collection_facts, self.config.collection_prefs],
+            get_point=lambda collection, point_id: self.qdrant.get(collection, point_id),
+            update_point=lambda collection, point_id, payload: bool(
+                self.qdrant.update(collection_name=collection, id=point_id, payload=payload)
+            ),
+            delete_point=lambda collection, point_id: self.qdrant.delete(
+                collection_name=collection, ids=[point_id]
+            ),
+            cache_payload=lambda point_id, payload: self.kv_store.set_memory(point_id, payload),
+            delete_when_invalid=delete_when_invalid,
+        )
 
     def _scrub_provenance_references(self, owner: Optional[str], memory_id: str) -> int:
         """Remove forgotten memory IDs from remaining memories' lineage metadata."""
@@ -2758,8 +2806,9 @@ class MemoryClient:
                 "collection": collection,
                 "deleted_at": datetime.now(timezone.utc).isoformat(),
             }
-            if getattr(self, "lifecycle_store", None) is not None:
-                self.lifecycle_store.put("deletion_visibility", memory_id, record, user_id=user_id)
+            lifecycle_store = getattr(self, "lifecycle_store", None)
+            if lifecycle_store is not None:
+                lifecycle_store.put("deletion_visibility", memory_id, record, user_id=user_id)
             else:
                 fallback = getattr(self, "_logical_deletions_fallback", None)
                 if fallback is None:
@@ -2833,11 +2882,12 @@ class MemoryClient:
                 return False
             self.kv_store.delete_memory(memory_id)
             self.retriever.remove_from_corpus([memory_id], collection, user_id=user_id)
-            if getattr(self, "truth_maintenance", None) is not None:
+            truth_maintenance = getattr(self, "truth_maintenance", None)
+            if truth_maintenance is not None:
                 try:
-                    belief = self.truth_maintenance.get_belief_by_memory(memory_id)
+                    belief = truth_maintenance.get_belief_by_memory(memory_id)
                     if belief is not None:
-                        self.truth_maintenance.revise_belief(
+                        truth_maintenance.revise_belief(
                             belief.belief_id, "retracted", reason=reason
                         )
                 except Exception as exc:  # noqa: BLE001
@@ -2850,8 +2900,9 @@ class MemoryClient:
                 "collection": collection,
                 "retracted_at": datetime.now(timezone.utc).isoformat(),
             }
-            if getattr(self, "lifecycle_store", None) is not None:
-                self.lifecycle_store.put("deletion_visibility", memory_id, record, user_id=user_id)
+            lifecycle_store = getattr(self, "lifecycle_store", None)
+            if lifecycle_store is not None:
+                lifecycle_store.put("deletion_visibility", memory_id, record, user_id=user_id)
             return True
         return False
 
@@ -3286,7 +3337,17 @@ class MemoryClient:
                 """Apply the filters that are not part of the Qdrant query."""
                 if not include_expired and memory.is_expired():
                     return False
+                if (
+                    memory.metadata.get("lineage_invalid")
+                    or memory.metadata.get("lineage_status") == "invalid"
+                ):
+                    return False
                 if not include_quarantined and memory.is_quarantined:
+                    return False
+                if (
+                    memory.metadata.get("lineage_invalid")
+                    or memory.metadata.get("lineage_status") == "invalid"
+                ):
                     return False
                 if min_importance is not None and memory.importance < min_importance:
                     return False
@@ -3881,12 +3942,15 @@ class MemoryClient:
                 if len(cluster) < 2:
                     continue
                 cluster_ids = [memory.id for memory in cluster]
-                if any(is_protected_memory(memory) for memory in cluster):
+                from hippocampai.pipeline.safeguards import AutonomousActionGuard
+
+                guard_decision = AutonomousActionGuard().check_consolidation(cluster)
+                if not guard_decision.allowed:
                     skipped.append(
                         {
                             "user_id": owner,
                             "memory_ids": cluster_ids,
-                            "reason": "protected_memory",
+                            "reason": guard_decision.reason,
                         }
                     )
                     continue

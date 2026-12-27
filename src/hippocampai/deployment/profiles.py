@@ -104,12 +104,12 @@ def validate_deployment_profile(config: Any, *, api_server: bool = True) -> Prof
             )
         if jobs_backend == "sqlite":
             warnings.append(
-                "SQLite durable jobs are single-process; run one API worker or use Celery/RQ "
-                "for multi-worker distributed maintenance"
+                "SQLite durable jobs are single-process; run one API worker or set "
+                "JOBS_BACKEND=postgres/Celery/RQ for multi-worker distributed maintenance"
             )
         if jobs_backend == "memory":
             warnings.append(
-                "JOBS_BACKEND=memory is not durable; use sqlite with one worker or Celery/RQ"
+                "JOBS_BACKEND=memory is not durable; use sqlite (one worker) or postgres"
             )
 
     if db_type == "postgres" and str(
@@ -128,5 +128,7 @@ def validate_deployment_profile(config: Any, *, api_server: bool = True) -> Prof
         errors.append("SQLITE_PATH must not be empty when SQLite metadata is configured")
     if jobs_backend == "sqlite" and not getattr(config, "jobs_sqlite_path", ""):
         errors.append("JOBS_SQLITE_PATH must not be empty when JOBS_BACKEND=sqlite")
+    if jobs_backend == "postgres" and db_type != "postgres":
+        errors.append("JOBS_BACKEND=postgres requires DB_TYPE=postgres / PostgreSQL configuration")
 
     return ProfileReport(requested, resolved, tuple(errors), tuple(warnings))

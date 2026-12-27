@@ -145,12 +145,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         ef_construction=config.ef_construction,
         ef_search=config.ef_search,
     )
-    embedder = get_embedder(
-        model_name=config.embed_model,
-        quantized=config.embed_quantized,
-        batch_size=config.embed_batch_size,
-        dimension=config.embed_dimension,
-    )
+    if str(getattr(config, "embedding_provider", "local")).lower() in {
+        "openai",
+        "openai-compatible",
+    }:
+        from hippocampai.embed.embedder import create_embedder
+
+        embedder = create_embedder(config)
+    else:
+        embedder = get_embedder(
+            model_name=config.embed_model,
+            quantized=config.embed_quantized,
+            batch_size=config.embed_batch_size,
+            dimension=config.embed_dimension,
+        )
     reranker = Reranker(
         model_name=config.reranker_model,
         cache_ttl=config.rerank_cache_ttl,
@@ -247,6 +255,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             if recovered:
                 logger.info("Recovered %d expired background job lease(s)", recovered)
             logger.info("Durable SQLite job queue initialized at %s", config.jobs_sqlite_path)
+        elif config.jobs_backend == "postgres":
+            from hippocampai.jobs.queue import PostgresJobQueue
+
+            _job_queue = PostgresJobQueue(config)
+            await _job_queue.connect()
+            app.state.job_queue = _job_queue
+            recovered = await _job_queue.recover_expired_leases()
+            if recovered:
+                logger.info("Recovered %d expired background job lease(s)", recovered)
+            logger.info("Durable PostgreSQL job queue initialized")
         else:
             _job_queue = None
         _background_tasks = BackgroundTaskManager(
@@ -725,6 +743,17 @@ class BatchGetRequest(BaseModel):
     memory_ids: list[str]
 
 
+def _enforce_api_budget(kind: str, value: int, budget: int) -> None:
+    if value > budget:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"API request budget exceeded for {kind}: requested {value}, "
+                f"configured max {budget} (API_MAX_BATCH_ITEMS/API_MAX_SEARCH_K)"
+            ),
+        )
+
+
 class AnalyticsRequest(BaseModel):
     user_id: str
 
@@ -929,6 +958,7 @@ async def batch_create_memories(
     request: BatchCreateRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[Memory]:
     """Batch create multiple memories."""
+    _enforce_api_budget("batch create items", len(request.memories), get_config().api_max_batch_items)
     try:
         memories_data = [mem.model_dump(exclude_none=True) for mem in request.memories]
         result: list[Memory] = await service.batch_create_memories(
@@ -971,6 +1001,7 @@ async def batch_update_memories(
     request: BatchUpdateRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[Memory]:
     """Batch update multiple memories."""
+    _enforce_api_budget("batch update items", len(request.updates), get_config().api_max_batch_items)
     try:
         updates_data = [upd.model_dump() for upd in request.updates]
         memories = await service.batch_update_memories(updates_data)
@@ -985,6 +1016,7 @@ async def batch_delete_memories(
     request: BatchDeleteRequest, service: MemoryManagementService = Depends(get_service)
 ) -> dict[str, Any]:
     """Batch delete multiple memories."""
+    _enforce_api_budget("batch delete items", len(request.memory_ids), get_config().api_max_batch_items)
     try:
         results = await service.batch_delete_memories(request.memory_ids, request.user_id)
         for memory_id, was_deleted in results.items():
@@ -1017,6 +1049,7 @@ async def batch_get_memories(
     request: BatchGetRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[Memory]:
     """Batch get multiple memories by IDs."""
+    _enforce_api_budget("batch get items", len(request.memory_ids), get_config().api_max_batch_items)
     try:
         memories = []
         for memory_id in request.memory_ids:
@@ -1043,6 +1076,7 @@ async def recall_memories(
     request: RecallRequest, service: MemoryManagementService = Depends(get_service)
 ) -> list[RetrievalResult]:
     """Recall memories using hybrid search with customizable weights."""
+    _enforce_api_budget("recall k", int(request.k), get_config().api_max_search_k)
     try:
         result: list[RetrievalResult] = await service.recall_memories(
             query=request.query,

@@ -42,7 +42,7 @@ from hippocampai.pipeline.conflict_resolution import (
     ConflictResolutionStrategy,
     MemoryConflictResolver,
 )
-from hippocampai.pipeline.consolidate import MemoryConsolidator, is_protected_memory
+from hippocampai.pipeline.consolidate import MemoryConsolidator
 from hippocampai.pipeline.conversation_memory import (
     ConversationMemoryManager,
     ConversationSummary,
@@ -929,11 +929,14 @@ class MemoryManagementService:
         ``lock`` must be held, so that no other writer adds a similar memory meanwhile.
         """
         text, user_id, memory_type = memory.text, memory.user_id, memory.type.value
+        from hippocampai.pipeline.quality import apply_poisoning_guard
+
+        poisoned = apply_poisoning_guard(memory)
 
         # Encode at most once unless explicit resolution changes the stored text.
         vector = self.embedder.encode_single(text)
         # Check duplicates
-        if check_duplicate:
+        if check_duplicate and not poisoned:
             existing, should_continue = await self._handle_duplicate_check(
                 memory, user_id, metadata, vector
             )
@@ -941,7 +944,7 @@ class MemoryManagementService:
                 return cast(Memory, existing)
 
         # Check for conflicts
-        if check_conflicts and self.enable_conflict_resolution:
+        if check_conflicts and self.enable_conflict_resolution and not poisoned:
             existing_memories = await self.get_memories(
                 user_id=user_id,
                 memory_type=memory_type,
@@ -1320,6 +1323,15 @@ class MemoryManagementService:
                 raise
 
         self._index_provenance_references(memory)
+        if text_changed:
+            lineage_result = self.invalidate_derived_memories(
+                memory.user_id, memory.id, delete_when_invalid=False
+            )
+            for child_id, child_payload in lineage_result.get("updated_payloads", {}).items():
+                try:
+                    await self._set_memory_cache(child_id, child_payload)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Derived memory cache refresh failed for %s: %s", child_id, exc)
         if self.truth_maintenance is not None:
             try:
                 belief = self.truth_maintenance.get_belief_by_memory(memory.id)
@@ -1636,6 +1648,18 @@ class MemoryManagementService:
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Graph cleanup failed for %s: %s", memory_id, exc)
             try:
+                lineage_result = self.invalidate_derived_memories(
+                    owner,
+                    memory_id,
+                    delete_when_invalid=(mode is DeletionMode.HARD_FORGET),
+                )
+                for child_id, child_payload in lineage_result.get("updated_payloads", {}).items():
+                    try:
+                        await self._set_memory_cache(child_id, child_payload)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug(
+                            "Derived memory cache refresh failed for %s: %s", child_id, exc
+                        )
                 self.scrub_provenance_references(owner, memory_id)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Provenance scrub failed for %s: %s", memory_id, exc)
@@ -1770,9 +1794,8 @@ class MemoryManagementService:
             memory = await self.get_memory(memory_id, track_access=False)
             if not memory or memory.user_id != user_id:
                 return False
-            if getattr(
-                self, "mutation_coordinator", None
-            ) is not None and self.mutation_coordinator.is_tombstoned(memory_id):
+            coordinator = getattr(self, "mutation_coordinator", None)
+            if coordinator is not None and coordinator.is_tombstoned(memory_id):
                 return False
             collection = memory.collection_name(
                 self.qdrant.collection_facts, self.qdrant.collection_prefs
@@ -1890,18 +1913,19 @@ class MemoryManagementService:
             self.retriever.remove_from_corpus([memory_id], collection, user_id=user_id)
             await self._mark_bm25_dirty(user_id)
             await self._invalidate_user_query_cache(user_id)
-            if getattr(self, "truth_maintenance", None) is not None:
+            truth_maintenance = getattr(self, "truth_maintenance", None)
+            if truth_maintenance is not None:
                 try:
-                    self.truth_maintenance.update_memory_belief(
+                    truth_maintenance.update_memory_belief(
                         memory_id,
                         text=memory.text,
                         confidence=memory.confidence,
                         user_id=user_id,
                         reason=f"memory_{reason}",
                     )
-                    belief = self.truth_maintenance.get_belief_by_memory(memory_id)
+                    belief = truth_maintenance.get_belief_by_memory(memory_id)
                     if belief is not None:
-                        self.truth_maintenance.revise_belief(
+                        truth_maintenance.revise_belief(
                             belief.belief_id, "retracted", reason=reason
                         )
                 except Exception as exc:  # noqa: BLE001
@@ -1941,6 +1965,37 @@ class MemoryManagementService:
         except Exception:  # noqa: BLE001
             pass
         return removed
+
+    def invalidate_derived_memories(
+        self,
+        owner: Optional[str],
+        memory_id: str,
+        *,
+        delete_when_invalid: bool = False,
+    ) -> dict[str, Any]:
+        """Mark/delete derived memories whose evidence source changed or vanished."""
+        if not owner or not memory_id:
+            return {}
+        from hippocampai.pipeline.lineage import invalidate_derived_memories
+
+        try:
+            index = self._get_provenance_index()
+        except Exception:  # noqa: BLE001
+            return {}
+        return invalidate_derived_memories(
+            index,
+            owner,
+            memory_id,
+            collections=[self.qdrant.collection_facts, self.qdrant.collection_prefs],
+            get_point=lambda collection, point_id: self.qdrant.get(collection, point_id),
+            update_point=lambda collection, point_id, payload: bool(
+                self.qdrant.update(collection_name=collection, id=point_id, payload=payload)
+            ),
+            delete_point=lambda collection, point_id: self.qdrant.delete(
+                collection_name=collection, ids=[point_id]
+            ),
+            delete_when_invalid=delete_when_invalid,
+        )
 
     def scrub_provenance_references(self, owner: Optional[str], memory_id: str) -> int:
         """Remove forgotten ID references using indexed reverse references."""
@@ -2102,6 +2157,11 @@ class MemoryManagementService:
                     if memory.metadata.get("retracted"):
                         continue
                     if not include_quarantined and memory.is_quarantined:
+                        continue
+                    if (
+                        memory.metadata.get("lineage_invalid")
+                        or memory.metadata.get("lineage_status") == "invalid"
+                    ):
                         continue
                     if tags and not any(tag in memory.tags for tag in tags):
                         continue
@@ -2825,24 +2885,24 @@ class MemoryManagementService:
                             payload=item["memory"].model_dump(mode="json"),
                         )
                         succeeded.append(item)
-                    except Exception as item_exc:  # noqa: BLE001
-                        failed.append((item, item_exc))
+                    except Exception as failure:  # noqa: BLE001
+                        failed.append((item, failure))
 
-            for item, item_exc in failed:
+            for item, failure_error in failed:
                 memory = item["memory"]
                 failed_count += 1
                 error = {
                     "index": item["index"],
                     "memory_id": memory.id,
-                    "error_type": type(item_exc).__name__,
-                    "error": str(item_exc)[:300],
+                    "error_type": type(failure_error).__name__,
+                    "error": str(failure_error)[:300],
                 }
                 errors.append(error)
                 if coordinator is not None and item["durable_id"] is not None:
                     try:
                         coordinator.fail(
                             item["durable_id"],
-                            str(item_exc),
+                            str(failure_error),
                             retryable=True,
                             fencing_token=item["fencing_token"],
                             owner=item["owner"],
@@ -3054,6 +3114,8 @@ class MemoryManagementService:
                 and not result.memory.is_archived
                 and not result.memory.metadata.get("retracted")
                 and not result.memory.metadata.get("quarantined")
+                and not result.memory.metadata.get("lineage_invalid")
+                and result.memory.metadata.get("lineage_status") != "invalid"
                 and (session_id is None or result.memory.session_id == session_id)
                 for result in results
             ):
@@ -3241,8 +3303,13 @@ class MemoryManagementService:
                     processed.add(member.id)
                 consolidation_groups.append(similar_group)
                 group_ids = [member.id for member in similar_group]
-                if any(is_protected_memory(member) for member in similar_group):
-                    skipped.append({"memory_ids": group_ids, "reason": "protected_memory"})
+                from hippocampai.pipeline.safeguards import AutonomousActionGuard
+
+                guard_decision = AutonomousActionGuard().check_consolidation(similar_group)
+                if not guard_decision.allowed:
+                    skipped.append(
+                        {"memory_ids": group_ids, "reason": guard_decision.reason}
+                    )
                     continue
 
                 # Preview with deterministic evidence-preserving merge (never calls LLM).

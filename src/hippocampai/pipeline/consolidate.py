@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from hippocampai.adapters.llm_base import BaseLLM
-from hippocampai.models.memory import Memory
+from hippocampai.models.memory import Memory, MemoryType
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +75,13 @@ Merged memory:"""
         if len(memories) < 2:
             return None
 
+        # Recurring episodes/habits can be promoted to a semantic fact only when
+        # multiple independent episodes are clustered; provenance is preserved.
+        if all(memory.type in (MemoryType.EVENT, MemoryType.HABIT) for memory in memories):
+            promoted = self.promote_episodic_to_semantic(memories)
+            if promoted is not None:
+                return promoted
+
         if self.llm:
             merged = self._consolidate_llm(memories)
             if merged is not None:
@@ -84,6 +91,60 @@ Merged memory:"""
             )
             return self._consolidate_heuristic(memories, strategy="heuristic_fallback")
         return self._consolidate_heuristic(memories, strategy="heuristic")
+
+    def promote_episodic_to_semantic(self, memories: list[Memory]) -> Optional[Memory]:
+        """Deterministically summarize recurring episodes as a semantic memory.
+
+        Requires at least two distinct episodes and preserves all evidence texts
+        and source memory IDs so lineage invalidation can remove the derived fact.
+        """
+        episodes = [
+            memory
+            for memory in memories
+            if memory.type == MemoryType.EVENT and not is_protected_memory(memory)
+        ]
+        if len(episodes) < 2:
+            # Habits also qualify when no pure episodes are present.
+            episodes = [
+                memory
+                for memory in memories
+                if memory.type == MemoryType.HABIT and not is_protected_memory(memory)
+            ]
+        unique_ids = {memory.id for memory in episodes}
+        if len(unique_ids) < 2:
+            return None
+        evidence: list[str] = []
+        seen: set[str] = set()
+        for memory in episodes:
+            normalized = " ".join(memory.text.split()).casefold()
+            if not normalized or normalized in seen:
+                continue
+            seen.add(normalized)
+            evidence.append(memory.text.strip())
+        if len(evidence) < 2:
+            return None
+        semantic_text = "Recurring pattern (derived from episodes): " + "; ".join(evidence)
+        base = episodes[0]
+        metadata = self._source_metadata(episodes, strategy="episodic_to_semantic")
+        metadata.update(
+            {
+                "consolidation_kind": "episodic_to_semantic",
+                "derived_from_episodes": True,
+                "episode_count": len(episodes),
+                "lineage_status": "active",
+            }
+        )
+        return Memory(
+            text=semantic_text,
+            user_id=base.user_id,
+            session_id=base.session_id,
+            type=MemoryType.FACT,
+            importance=max(memory.importance for memory in episodes),
+            confidence=min(memory.confidence for memory in episodes),
+            tags=sorted({*sum((memory.tags for memory in episodes), []), "semantic"}),
+            access_count=sum(memory.access_count for memory in episodes),
+            metadata=metadata,
+        )
 
     @staticmethod
     def _source_metadata(

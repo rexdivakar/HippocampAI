@@ -5,32 +5,100 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
-_QUOTED_RE = re.compile(r'"([^"]{2,})"|\'([^\']{2,})\'')
-_NUMERIC_ID_RE = re.compile(r"[A-Za-z0-9_.:/@-]*\d[A-Za-z0-9_.:/@-]*")
-_SYMBOL_ID_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[-_:/@.][A-Za-z0-9]+)+")
+_QUOTED_RE = re.compile(r'"([^"\n]{2,256})"|\'([^\'\n]{2,256})\'')
+# A single linear tokenizer over identifier characters. Extracting/filtering
+# tokens manually avoids nested quantifiers that can cause super-linear regex
+# backtracking on user-controlled strings such as repeated hyphens.
+_IDENTIFIER_TOKEN_RE = re.compile(r"[A-Za-z0-9_.:/@-]+")
+_TOKEN_SEPARATORS = frozenset("_.:/@-")
 _STOP_IDENTIFIERS = {"http", "https", "www"}
+_MAX_IDENTIFIERS = 32
+_MAX_IDENTIFIER_LENGTH = 128
+
+
+def _bounded(value: str, limit: int = _MAX_IDENTIFIER_LENGTH) -> str:
+    return value[:limit]
+
+
+def _symbol_fragments(token: str) -> list[str]:
+    """Split a raw token into bounded candidate identifiers containing separators."""
+    token = token.strip(".,;:()[]{}<>\"'")
+    if len(token) < 4 or len(token) > 512:
+        token = token[:512]
+    lower = token.lower()
+    if not any(ch.isalpha() for ch in lower):
+        return []
+    if not any(ch in _TOKEN_SEPARATORS for ch in token):
+        return []
+    # Reject tokens made only of punctuation/separator repetitions.
+    if not any(ch.isalnum() for ch in token):
+        return []
+    return [_bounded(lower)]
+
+
+def _proper_name_phrases(query: str) -> list[str]:
+    """Extract bounded capitalized multi-word names without nested quantifiers."""
+    found: list[str] = []
+    current: list[str] = []
+    for raw in query.split():
+        cleaned = raw.strip(".,;:()[]{}<>\"'!?")
+        is_cap = (
+            len(cleaned) >= 2
+            and cleaned[0].isupper()
+            and cleaned[1:].islower()
+            and cleaned.isalpha()
+        )
+        if is_cap:
+            current.append(cleaned)
+            if len(current) >= 5:
+                phrase = " ".join(current).lower()
+                found.append(_bounded(phrase))
+                current = current[-1:]
+        else:
+            if len(current) >= 2:
+                found.append(_bounded(" ".join(current).lower()))
+            current = []
+    if len(current) >= 2:
+        found.append(_bounded(" ".join(current).lower()))
+    return found
+
+
+def _extract_linear_tokens(query: str) -> list[str]:
+    """Return identifier/number candidates using a linear scan."""
+    found: list[str] = []
+    for match in _IDENTIFIER_TOKEN_RE.finditer(query):
+        token = match.group(0).strip(".,;:()[]{}<>\"'")
+        if not token or len(token) < 3:
+            continue
+        lower = token.lower()
+        if lower in _STOP_IDENTIFIERS:
+            continue
+        has_alpha = any(ch.isalpha() for ch in token)
+        has_digit = any(ch.isdigit() for ch in token)
+        has_separator = any(ch in _TOKEN_SEPARATORS for ch in token)
+        if has_separator and has_alpha:
+            found.extend(_symbol_fragments(token))
+        elif has_digit and has_alpha:
+            found.append(_bounded(lower))
+        elif has_digit and len(token) >= 3:
+            found.append(_bounded(lower))
+    return found
 
 
 def extract_identifiers(query: str) -> list[str]:
-    """Extract quoted phrases and exact identifiers from a query."""
+    """Extract quoted phrases, numeric/symbolic ids and proper-name phrases."""
     if not query:
         return []
+    bounded_query = query[:10000]
     found: list[str] = []
-    for match in _QUOTED_RE.finditer(query):
+    for match in _QUOTED_RE.finditer(bounded_query):
         phrase = (match.group(1) or match.group(2) or "").strip().lower()
-        if len(phrase) >= 2:
+        if 2 <= len(phrase) <= _MAX_IDENTIFIER_LENGTH:
             found.append(phrase)
-    for match in _NUMERIC_ID_RE.finditer(query):
-        token = match.group(0).strip(".,;:()[]{}<>\"'")
-        lower = token.lower()
-        if len(token) >= 3 and any(ch.isalpha() for ch in token) and lower not in _STOP_IDENTIFIERS:
-            found.append(lower)
-    for match in _SYMBOL_ID_RE.finditer(query):
-        token = match.group(0).strip(".,;:()[]{}<>\"'").lower()
-        if len(token) >= 4 and token not in _STOP_IDENTIFIERS:
-            found.append(token)
-    # Stable unique order, longest identifiers first when scoring/ranking.
-    return sorted(set(found), key=lambda item: (-len(item), item))
+    found.extend(_extract_linear_tokens(bounded_query))
+    found.extend(_proper_name_phrases(bounded_query))
+    unique = sorted(set(found), key=lambda item: (-len(item), item))
+    return unique[:_MAX_IDENTIFIERS]
 
 
 def exact_identifier_score(identifiers: Iterable[str], text: str) -> float:

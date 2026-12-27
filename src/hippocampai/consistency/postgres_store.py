@@ -1148,13 +1148,6 @@ class PostgresMutationStore(_PostgresPoolMixin, MutationStore):
                 )
                 if cur.fetchone() is not None:
                     continue
-                cur.execute(
-                    "SELECT 1 FROM memory_entity_versions "
-                    "WHERE memory_id = %s AND committed_result IS NOT NULL",
-                    (memory_id,),
-                )
-                if cur.fetchone() is not None:
-                    continue
                 cur.execute("DELETE FROM memory_tombstones WHERE memory_id = %s", (memory_id,))
                 deleted += 1
         return deleted

@@ -821,6 +821,22 @@ class HybridRetriever:
         return candidate_limit, initial, cap
 
     @staticmethod
+    def _is_multi_session_query(query: str) -> bool:
+        text = (query or "").casefold()
+        cues = (
+            "both ",
+            "compare",
+            "difference between",
+            "across sessions",
+            "timeline",
+            "before and after",
+            "all sessions",
+            "which session",
+            "how many sessions",
+        )
+        return any(cue in text for cue in cues)
+
+    @staticmethod
     def _should_escalate_rerank(reranked: list[tuple[str, str, float, float]]) -> bool:
         if len(reranked) < 2:
             return False
@@ -957,14 +973,27 @@ class HybridRetriever:
         if not all_candidates:
             return []
 
-        rerank_input = [
-            (
-                cand[0],
-                cand[1]["payload"]["text"],
-                cand[1]["score"],
-            )
-            for cand in all_candidates
-        ]
+        # Exact duplicate chunks must not consume rerank/result slots; keep the
+        # highest-fused representative and record the merged ids for audit.
+        rerank_input: list[tuple[str, str, float]] = []
+        duplicate_ids_by_doc: dict[str, list[str]] = {}
+        seen_text: dict[str, int] = {}
+        for cand in all_candidates:
+            text = cand[1]["payload"]["text"]
+            norm = " ".join(text.split()).casefold()
+            existing_index = seen_text.get(norm)
+            if existing_index is not None:
+                keep_id, _keep_text, keep_score = rerank_input[existing_index]
+                duplicate_ids_by_doc.setdefault(keep_id, []).append(cand[0])
+                if cand[1]["score"] > keep_score:
+                    rerank_input[existing_index] = (cand[0], text, cand[1]["score"])
+                    duplicate_ids_by_doc.setdefault(cand[0], []).extend(
+                        [keep_id, *duplicate_ids_by_doc.pop(keep_id, [])]
+                    )
+                    seen_text[norm] = existing_index
+                continue
+            seen_text[norm] = len(rerank_input)
+            rerank_input.append((cand[0], text, cand[1]["score"]))
 
         if enable_reranking:
             stage_start = time.perf_counter()
@@ -1063,6 +1092,8 @@ class HybridRetriever:
                     "intent_adjustments": intent_adjustments,
                     "profile": profile if profile in RETRIEVAL_PROFILES else self.profile,
                 }
+                if duplicate_ids_by_doc.get(doc_id):
+                    breakdown["duplicate_ids"] = sorted(set(duplicate_ids_by_doc[doc_id]))
 
             if session_id is None or memory.session_id == session_id:
                 results.append(
@@ -1073,6 +1104,14 @@ class HybridRetriever:
 
         results.sort(key=lambda result: result.score, reverse=True)
         session_cap = self.max_per_session if max_per_session is None else int(max_per_session)
+        if (
+            session_cap <= 0
+            and self._is_multi_session_query(query)
+            and len({result.memory.session_id for result in results}) > 1
+        ):
+            # Comparative/multi-session questions need evidence across sessions
+            # instead of several redundant chunks from one session.
+            session_cap = max(1, (k + 1) // 2)
         type_cap = self.max_per_type if max_per_type is None else int(max_per_type)
         if session_cap > 0 or type_cap > 0:
             diversified: list[RetrievalResult] = []

@@ -25,6 +25,7 @@ class BeliefState(str, Enum):
     RETRACTED = "retracted"
     SUSPENDED = "suspended"
     CONTRADICTED = "contradicted"
+    SUPERSEDED = "superseded"
 
 
 class JustificationType(str, Enum):
@@ -88,6 +89,9 @@ class ContradictionLink(BaseModel):
     detected_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     resolved: bool = False
     resolution_strategy: Optional[str] = None
+    evidence_memory_ids: list[str] = Field(default_factory=list)
+    resolution_evidence: Optional[str] = None
+    resolved_at: Optional[datetime] = None
 
 
 class TruthMaintenanceSystem:
@@ -152,6 +156,7 @@ class TruthMaintenanceSystem:
         if self._state_store is None:
             return
         try:
+
             def _inc(existing: Optional[dict[str, Any]]) -> dict[str, Any]:
                 current = int(existing.get("generation", 0)) if isinstance(existing, dict) else 0
                 return {"generation": current + 1}
@@ -265,9 +270,10 @@ class TruthMaintenanceSystem:
         except ValueError:
             j_type = JustificationType.DIRECT_OBSERVATION
 
+        evidence_ids = list(dict.fromkeys([*(source_memory_ids or []), memory_id]))
         justification = Justification(
             type=j_type,
-            source_memory_ids=source_memory_ids or [],
+            source_memory_ids=evidence_ids,
             confidence=confidence,
             reasoning=f"Belief from memory {memory_id}",
         )
@@ -302,6 +308,40 @@ class TruthMaintenanceSystem:
             other_belief = self._beliefs.get(link.belief_a_id)
             if other_belief:
                 other_belief.contradicts.append(belief.belief_id)
+                dirty_others[other_belief.belief_id] = other_belief
+                link.evidence_memory_ids = list(
+                    dict.fromkeys([other_belief.memory_id, belief.memory_id])
+                )
+                # Temporal knowledge updates supersede the older belief while
+                # retaining the evidence link/revision audit trail.
+                if link.conflict_type in {
+                    "value_change",
+                    "temporal_inconsistency",
+                    "knowledge_update",
+                }:
+                    other_belief.state = BeliefState.SUPERSEDED
+                    other_belief.updated_at = datetime.now(timezone.utc)
+                    other_belief.revisions.append(
+                        BeliefRevision(
+                            belief_id=other_belief.belief_id,
+                            old_state=BeliefState.ACTIVE,
+                            new_state=BeliefState.SUPERSEDED,
+                            old_confidence=other_belief.confidence,
+                            new_confidence=other_belief.confidence,
+                            reason=(
+                                f"Superseded by newer belief from memory {memory_id} "
+                                f"({link.conflict_type})"
+                            ),
+                            triggered_by=belief.belief_id,
+                        )
+                    )
+                    link.resolved = True
+                    link.resolution_strategy = "temporal_knowledge_update"
+                    link.resolution_evidence = memory_id
+                    link.resolved_at = datetime.now(timezone.utc)
+                    # The winning (new) belief retains its stated confidence.
+                    belief.confidence = min(max(confidence, 0.0), 1.0)
+                    self._persist_link(link)
                 dirty_others[other_belief.belief_id] = other_belief
 
         logger.info(
@@ -386,6 +426,7 @@ class TruthMaintenanceSystem:
                     belief_a_id=other_belief.belief_id,
                     belief_b_id=belief.belief_id,
                     conflict_type=conflict.conflict_type.value,
+                    evidence_memory_ids=[other_belief.memory_id, belief.memory_id],
                 )
                 self._contradictions[link.link_id] = link
                 links.append(link)

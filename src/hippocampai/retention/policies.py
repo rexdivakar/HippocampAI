@@ -309,8 +309,40 @@ class RetentionPolicyManager:
                 )
 
                 to_delete_ids: list[str] = []
+                # Score utility/novelty over the already-scanned tenant corpus when
+                # a selective policy requires them; no extra Qdrant scan is issued.
+                from hippocampai.pipeline.quality import MemoryQualityScorer
+
+                scorer = MemoryQualityScorer()
+                payloads = [mem.get("payload") or {} for mem in memories]
+                texts_by_user_id: dict[str, dict[str, str]] = {}
+                for mem, payload in zip(memories, payloads):
+                    owner = str(payload.get("user_id") or "")
+                    texts_by_user_id.setdefault(owner, {})[str(mem.get("id"))] = str(
+                        payload.get("text") or ""
+                    )
+                needs_quality = (
+                    policy.min_utility_score is not None or policy.min_novelty_score is not None
+                )
                 for mem in memories:
                     payload = mem["payload"]
+                    quality: dict[str, float] = {}
+                    if needs_quality:
+                        metadata = dict(payload.get("metadata") or {})
+                        owner = str(payload.get("user_id") or "")
+                        own_id = str(mem.get("id"))
+                        corpus = [
+                            text
+                            for other_id, text in texts_by_user_id.get(owner, {}).items()
+                            if other_id != own_id and text
+                        ]
+                        quality = scorer.score_payload(
+                            payload,
+                            corpus_texts=corpus,
+                        )
+                        metadata["utility_score"] = quality["utility_score"]
+                        metadata["novelty_score"] = quality["novelty_score"]
+                        payload = {**payload, "metadata": metadata}
                     explanation = policy.explain(payload)
                     decision = {
                         "memory_id": mem["id"],
@@ -320,6 +352,8 @@ class RetentionPolicyManager:
                         "policy_name": policy.name,
                         **explanation,
                     }
+                    if quality:
+                        decision.update(quality)
                     decisions.append(decision)
                     if explanation["reason"] == "pinned_or_protected":
                         protected_count += 1
