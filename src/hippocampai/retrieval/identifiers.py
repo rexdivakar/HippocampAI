@@ -9,7 +9,7 @@ _QUOTED_RE = re.compile(r'"([^"\n]{2,256})"|\'([^\'\n]{2,256})\'')
 # A single linear tokenizer over identifier characters. Extracting/filtering
 # tokens manually avoids nested quantifiers that can cause super-linear regex
 # backtracking on user-controlled strings such as repeated hyphens.
-_IDENTIFIER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.:/@-])[A-Za-z0-9_.:/@-]*[0-9_.:/@-][A-Za-z0-9_.:/@-]*")
+_IDENTIFIER_TOKEN_RE = re.compile(r"[A-Za-z0-9_.:/@-]+")
 _PROPER_NAME_RE = re.compile(r"[A-Z][a-z]{1,}(?:\s+[A-Z][a-z]{1,}){1,4}")
 _HAS_DIGIT_RE = re.compile(r"[0-9]")
 _HAS_ALPHA_RE = re.compile(r"[A-Za-z]")
@@ -52,6 +52,10 @@ def _extract_linear_tokens(query: str) -> list[str]:
     for match in _IDENTIFIER_TOKEN_RE.finditer(query):
         token = match.group(0).strip(".,;:()[]{}<>\"'")
         if not token or len(token) < 3:
+            continue
+        # Pure alphabetic words are handled by proper-name phrase extraction;
+        # C-level isalpha avoids per-character Python loops on long inputs.
+        if token.isalpha():
             continue
         lower = token.lower()
         if lower in _STOP_IDENTIFIERS:
