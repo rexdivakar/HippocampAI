@@ -1128,12 +1128,19 @@ def restore_metadata(
         _validate_sqlite_file(source, str(entry.get("sha256", "")), label=kind)
         verified.append((entry, source, target_by_kind[kind]))
 
-    existing = [str(target) for _, _, target in verified if target.exists()]
+    existing = [
+        str(target)
+        for entry, _source, target in verified
+        if target.exists() and entry.get("kind") not in _EXTRA_SQLITE_KINDS
+    ]
     if existing and not force:
         raise RestoreError(
             "Refusing to overwrite existing metadata files without force: "
             f"{existing}. Pass force=True (CLI: --force) after confirming a backup."
         )
+    # Derived lexical/span-state targets are rebuildable and are invalidated
+    # immediately after restore, so overwriting them does not require force and
+    # cannot resurrect stale child spans/checkpoints.
 
     timestamp = _utcnow().strftime("%Y%m%dT%H%M%SZ")
     pre_restore: list[str] = []
