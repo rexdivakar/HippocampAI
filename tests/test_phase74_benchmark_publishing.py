@@ -27,10 +27,11 @@ def test_chart_generation_is_deterministic_and_manifest_is_portable(tmp_path):
     meta1 = charts.generate(ROOT, manifest, out1)
     # Touching source mtimes must not change generated output (timestamps come
     # from report provenance, not filesystem modification times).
+    manifest_payload = json.loads(manifest.read_text(encoding="utf-8"))
     future = time.time() + 3600
     for raw in (
-        "docs/benchmarks/phase62-70-certification/longmemeval_full_engine_metrics.json",
-        "docs/benchmarks/phase62-70-certification/locomo_full_engine_metrics.json",
+        manifest_payload["artifacts"]["longmemeval"],
+        manifest_payload["artifacts"]["locomo"],
     ):
         os.utime(ROOT / raw, (future, future))
     meta2 = charts.generate(ROOT, manifest, out2)
@@ -42,7 +43,10 @@ def test_chart_generation_is_deterministic_and_manifest_is_portable(tmp_path):
     manifest_data = json.loads((out1 / "manifest.json").read_text(encoding="utf-8"))
     assert "generated_at" not in manifest_data
     assert manifest_data["measurement_timestamp"].startswith("2026-12-28")
-    assert manifest_data["commit"].startswith("6965dc8")
+    expected_commit = json.loads(
+        (ROOT / manifest_payload["artifacts"]["longmemeval"]).read_text(encoding="utf-8")
+    )["provenance"]["git"]["commit"]
+    assert manifest_data["commit"] == expected_commit
     serialized = json.dumps(manifest_data)
     assert str(ROOT) not in serialized
     assert "/private/" not in serialized

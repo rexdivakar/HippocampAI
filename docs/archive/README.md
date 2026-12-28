@@ -21,4 +21,4 @@ Contents:
 
 For current benchmarks use [docs/benchmarks.md](../benchmarks.md) and the
 machine-readable artifacts under
-[docs/benchmarks/phase62-70-certification/](../benchmarks/phase62-70-certification/README.md).
+[docs/benchmarks/phase86-certification/](../benchmarks/phase86-certification/README.md).
