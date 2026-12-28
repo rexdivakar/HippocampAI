@@ -6,22 +6,30 @@ remains required and remains **UNMET**.
 
 ## Coverage evidence
 
-Latest trusted-main coverage artifact (`CI` run `52365456838` on commit `afdbc69`,
-`python-coverage` artifact):
+Latest trusted-main coverage artifacts (`CI` run `52382126293` on commit `17c6f28`,
+`python-coverage` unit artifact and `integration-coverage` real PostgreSQL/Qdrant
+integration artifact):
 
 | Scope | Covered / Total | Coverage | Target | Status |
 | --- | ---: | ---: | ---: | --- |
-| Overall measurable statements | 30,658 / 48,489 | **63.23%** | >= 85% | **UNMET** |
+| Unit job overall statements | 31,766 / 48,528 | **65.46%** | >= 85% | **UNMET** |
+| Unit + integration combined overall | 32,769 / 48,528 | **67.53%** | >= 85% | **UNMET** |
+| Sonar new-code lines (both artifacts merged) | 18,667 / 23,016 | **81.10%** | >= 80% | **PASS** |
 | `src/hippocampai/core` | 168 / 173 | **97.11%** | >= 90% | **PASS** |
-| Non-SAAS all `src/hippocampai` | 30,512 / 48,144 | **63.38%** | — | informational |
+| Non-SAAS all `src/hippocampai` | 31,620 / 48,183 | **65.62%** | — | informational |
 
-Coverage progress from PR #121-PR #123 is measured, not extrapolated: `main` at `6bb43b4`
-was 63.14% overall and 63.23% at `afdbc69`; Phase 81 Sonar-closure tests and Phase 82-84
-failure-injection/retrieval/device tests add targeted coverage of critical backup,
-PostgreSQL-helper, client export/forget, retrieval-excerpt and configuration paths.
-Reaching 85% overall requires broader coverage of large legacy/optional modules
-(`client.py`, `services/memory_service.py`, `consistency/postgres_store.py`, pipeline
-analytics and async API routes); it is not claimed as done.
+Coverage progress is measured from CI artifacts, not extrapolated: `main` at `6bb43b4` was
+63.14% overall, `afdbc69` was 63.23%, `9c5edce` was 63.82%, and `17c6f28` is **65.46%**
+unit-job overall and **67.53%** when the real integration coverage is merged. Phase 81
+Sonar-closure tests, Phase 82-84 failure-injection/retrieval/device tests, and the 16
+critical-path tests in `tests/test_phase81_sonar_coverage.py` (startup/shutdown, metadata
+backup/migration/rollback, SQLite/PostgreSQL queues, mutation batches/leases/scrubbing,
+span-index outbox/leases, lexical checkpoints, API audit/ownership helpers, Groq
+streaming/circuit behavior, forgetting/export scrubbing) raise both overall and new-code
+coverage. Reaching the unchanged 85% overall target still requires broader coverage of
+large legacy/optional modules (`client.py`, `services/memory_service.py`,
+`consistency/postgres_store.py`, pipeline analytics and async API routes); it is not claimed
+as done.
 
 ### Critical-path tests executed
 
@@ -29,14 +37,19 @@ analytics and async API routes); it is not claimed as done.
   derived span purge/rebuild and no stale-memory resurrection: Phase 82 suite (18 tests).
 - Sonar new-code closure: SQLite/PostgreSQL watermark validation and fallback branches,
   client export/forget artifact cleanup, retrieval device/config parity, telemetry
-  exporter parsing: `tests/test_phase81_sonar_quality.py` (29 tests).
+  exporter parsing: `tests/test_phase81_sonar_quality.py` (29 tests); plus
+  `tests/test_phase81_sonar_coverage.py` (16 tests) covering API lifespan startup/shutdown,
+  PostgreSQL metadata backup/restore/rollback and portable migration safety, SQLite and
+  PostgreSQL job queues, mutation-store batches/leases/content scrubbing, span-index
+  rebuilds/outbox/leases, lexical-store checkpoints/FTS fallbacks, API error/ownership/audit
+  helpers, Groq streaming/circuit behavior and forgetting/export scrubbing.
 - Retrieval quality/evidence selection: `tests/test_phase83_retrieval_quality.py` (6 tests)
   and existing retrieval/hierarchy/span/excerpt suites (70 tests).
-- Performance/device/pruning: `tests/test_phase84_performance.py` (6 tests) and existing
+- Performance/device/pruning: `tests/test_phase84_performance.py` (8 tests) and existing
   reranker/profile/subquery/pruning suites (44 tests).
 - CI/security gates: Phase 81 tests verify nightly workflow enforces all required gates,
-  required branch-protection job names, candidate pruning constructor parity and
-  quality-gate definitions.
+  required branch-protection job names, candidate pruning constructor parity,
+  unit+integration coverage publication/merge and quality-gate definitions.
 
 ## Actual Qdrant + HTTP API load test
 
@@ -68,7 +81,18 @@ recertification.
 
 ## Honest gaps
 
-- Overall coverage <= 63.5% vs >= 85% target: **UNMET** (largest uncovered modules remain
-  optional/legacy surfaces and broad service/API request handlers).
+- Local integration suite with coverage: **66 passed, 4 skipped** (PostgreSQL/Docker/
+  external-service-only cases documented as skipped; no failures), 2m11s locally and
+  5m23s on GitHub Actions CI.
+- Security/CI/Sonar closure: PR #124 eliminated all 9 Sonar new-code violations (0 open
+  issues); PR #127 merges real integration coverage into the Sonar scan and makes
+  diagnostic API failures non-fatal so gate conditions/issues are never masked. Required
+  branch-protection checks passed on all merged PRs without `--admin` bypass.
+
+- Unit 65.46% / combined unit+integration 67.53% overall vs >= 85% target: **UNMET**
+  (largest uncovered modules remain optional/legacy surfaces and broad service/API
+  request handlers). The new-code quality gate >= 80% is met: SonarQube Scan run
+  `52383595234` on `main` commit `17c6f28` completed **success** with the merged
+  unit+integration report (81.10% new-code line coverage, 0 open new-code issues).
 - 1M/10M real-infrastructure tiers and competitor end-to-end QA stay **BLOCKED**; no
   pass claim is made.
