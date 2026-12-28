@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "phase": 76,
+  "workload": "deterministic in-process hybrid retrieval stub (2 collections x n_docs, rerank enabled, balanced profile, k=5); isolates candidate pruning overhead",
+  "cases": [
+    {
+      "prune_limit": 0,
+      "queries": 40,
+      "n_docs_per_collection": 80,
+      "p50_ms": 5.131,
+      "p95_ms": 5.5,
+      "mean_ms": 5.259,
+      "qdrant_search_calls": 2,
+      "qdrant_get_many_calls": 0,
+      "rerank_calls": 1,
+      "rerank_pairs": 15,
+      "candidate_prune_dropped_mean": 0,
+      "top_ids_sample": [
+        "f0",
+        "p0",
+        "f1",
+        "p1",
+        "f2"
+      ]
+    },
+    {
+      "prune_limit": 40,
+      "queries": 40,
+      "n_docs_per_collection": 80,
+      "p50_ms": 1.488,
+      "p95_ms": 1.749,
+      "mean_ms": 1.536,
+      "qdrant_search_calls": 2,
+      "qdrant_get_many_calls": 0,
+      "rerank_calls": 1,
+      "rerank_pairs": 15,
+      "candidate_prune_dropped_mean": 120,
+      "top_ids_sample": [
+        "f0",
+        "p0",
+        "f1",
+        "p1",
+        "f2"
+      ],
+      "top_k_identical_to_unpruned": true
+    },
+    {
+      "prune_limit": 80,
+      "queries": 40,
+      "n_docs_per_collection": 80,
+      "p50_ms": 2.514,
+      "p95_ms": 2.855,
+      "mean_ms": 2.572,
+      "qdrant_search_calls": 2,
+      "qdrant_get_many_calls": 0,
+      "rerank_calls": 1,
+      "rerank_pairs": 15,
+      "candidate_prune_dropped_mean": 80,
+      "top_ids_sample": [
+        "f0",
+        "p0",
+        "f1",
+        "p1",
+        "f2"
+      ],
+      "top_k_identical_to_unpruned": true
+    },
+    {
+      "prune_limit": 120,
+      "queries": 40,
+      "n_docs_per_collection": 80,
+      "p50_ms": 3.587,
+      "p95_ms": 3.991,
+      "mean_ms": 3.635,
+      "qdrant_search_calls": 2,
+      "qdrant_get_many_calls": 0,
+      "rerank_calls": 1,
+      "rerank_pairs": 15,
+      "candidate_prune_dropped_mean": 40,
+      "top_ids_sample": [
+        "f0",
+        "p0",
+        "f1",
+        "p1",
+        "f2"
+      ],
+      "top_k_identical_to_unpruned": true
+    }
+  ],
+  "notes": [
+    "Stub backends isolate pruning/scoring overhead; they are not an end-to-end Qdrant/model certification.",
+    "Shipped default RETRIEVAL_CANDIDATE_PRUNE_LIMIT=0 (disabled) preserves published full-dataset certification until a full-dataset ablation proves net gain; opt-in values can be evaluated via RETRIEVAL_CANDIDATE_PRUNE_LIMIT.",
+    "Retrieval quality remains governed by full-dataset evaluation artifacts."
+  ]
+}

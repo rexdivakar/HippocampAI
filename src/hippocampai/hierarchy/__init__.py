@@ -20,7 +20,7 @@ HIERARCHY_SCHEMA_VERSION = 1
 DEFAULT_SPAN_CHARS = 1200
 DEFAULT_SPAN_OVERLAP = 120
 MAX_SPANS_PER_MEMORY = 128
-DEFAULT_EXCERPT_MAX_SPANS = 8
+DEFAULT_EXCERPT_MAX_SPANS = 16
 MAX_EXCERPT_QUERY_TERMS = 64
 _EXCERPT_GAP = "\n...\n"
 _SPEAKER_RE = re.compile(r"^(?:\[[^\]]+\]\s*)?([A-Za-z][A-Za-z0-9 _.\-]{0,40}):\s*")
@@ -396,6 +396,37 @@ def _layout_selected_spans(
     return layout, total_chars
 
 
+def _layout_char_ranges(
+    text: str, ranges: list[tuple[int, int]]
+) -> tuple[list[tuple[int, int, str]], int]:
+    """Sort non-overlapping raw ranges and compute gap-aware layout size."""
+    ordered = sorted(ranges, key=lambda item: (item[0], item[1]))
+    layout: list[tuple[int, int, str]] = []
+    total = 0
+    previous_end: Optional[int] = None
+    for start, end in ordered:
+        start = max(0, min(len(text), int(start)))
+        end = max(start, min(len(text), int(end)))
+        if end <= start:
+            continue
+        if previous_end is not None and start < previous_end:
+            if end <= previous_end:
+                continue
+            start = previous_end
+        separator = ""
+        if previous_end is not None:
+            if start == previous_end:
+                separator = ""
+            elif start == previous_end + 1 and text[previous_end:start]:
+                separator = text[previous_end:start]
+            elif start > previous_end:
+                separator = _EXCERPT_GAP
+        total += len(separator) + (end - start)
+        layout.append((start, end, separator))
+        previous_end = end
+    return layout, total
+
+
 def select_hierarchy_excerpt(
     payload: dict[str, Any],
     query: str,
@@ -462,13 +493,12 @@ def select_hierarchy_excerpt(
     scores = [_span_score(index) for index in range(len(valid_nodes))]
     if preferred_span_ranges:
         # Direct child-span-vector offsets are authoritative even when a
-        # lexical/synthetic hierarchy has different node IDs; verify bounds and
-        # pack exact source slices within the character budget.
-        range_pieces: list[str] = []
-        range_selected_ids: list[str] = []
-        range_char_ranges: list[list[int]] = []
-        range_truncated = False
-        range_total_chars = 0
+        # lexical/synthetic hierarchy has different node IDs. Pack exact
+        # preferred source slices, verify optional slice hashes, and (when
+        # budget remains) adaptively fill with query-relevant/neighboring
+        # parent spans so span retrieval preserves evidence/context coverage
+        # instead of returning only tiny snippets.
+        preferred_items: list[tuple[str, int, int]] = []
         for preferred in preferred_span_ranges:
             if not isinstance(preferred, dict):
                 continue
@@ -480,71 +510,145 @@ def select_hierarchy_excerpt(
             node_end = max(node_start, min(len(text), raw_end))
             if node_end <= node_start:
                 continue
-            span_id = str(preferred.get("span_id") or f"range:{node_start}:{node_end}")
             piece = text[node_start:node_end]
-            if len(piece) > max_chars:
-                if range_pieces:
+            expected_hash = preferred.get("text_sha256")
+            if isinstance(expected_hash, str) and expected_hash:
+                if _hash_text(piece) != expected_hash:
                     continue
-                window = _best_char_window(piece, query_terms, max_chars)
-                window_start = node_start + window[0]
-                excerpt_piece = text[window_start : window_start + len(window[1])]
-                return excerpt_piece, {
-                    "selected_span_ids": [span_id],
-                    "expanded_to_parent_context": False,
-                    "span_count": 1,
-                    "truncated_span": True,
-                    "char_start": window_start,
-                    "char_end": window_start + len(excerpt_piece),
-                    "char_ranges": [[window_start, window_start + len(excerpt_piece)]],
-                    "multi_span_joined": False,
+            expected_parent_hash = preferred.get("parent_text_sha256")
+            if isinstance(expected_parent_hash, str) and expected_parent_hash:
+                if expected_parent_hash != _hash_text(text):
+                    continue
+            expected_parent_version = preferred.get("parent_version")
+            actual_parent_version = payload.get("updated_at") or payload.get(
+                "created_at"
+            )
+            if (
+                expected_parent_version
+                and actual_parent_version is not None
+                and str(expected_parent_version) != str(actual_parent_version)
+            ):
+                continue
+            span_id = str(preferred.get("span_id") or f"range:{node_start}:{node_end}")
+            preferred_items.append((span_id, node_start, node_end))
+        if preferred_items:
+            # Pack preferred hit slices in rank order against the gap-aware
+            # character budget. Skip overlaps/oversized lower-ranked hits, and
+            # fall back to a query-centered window when the top hit alone is
+            # larger than the whole excerpt budget.
+            span_cap = max(1, int(max_excerpt_spans))
+            selected_ranges: list[tuple[int, int]] = []
+            selected_ids: list[str] = []
+            layout: list[tuple[int, int, str]] = []
+            total_chars = 0
+            for span_id, start, end in preferred_items:
+                if len(selected_ranges) >= span_cap:
+                    break
+                if any(
+                    start < other_end and end > other_start
+                    for other_start, other_end in selected_ranges
+                ):
+                    continue
+                if end - start > max_chars:
+                    if not selected_ranges:
+                        piece = text[start:end]
+                        window = _best_char_window(piece, query_terms, max_chars)
+                        window_start = start + window[0]
+                        excerpt_piece = text[window_start : window_start + len(window[1])]
+                        return excerpt_piece, {
+                            "selected_span_ids": [span_id],
+                            "expanded_to_parent_context": False,
+                            "span_count": 1,
+                            "truncated_span": True,
+                            "char_start": window_start,
+                            "char_end": window_start + len(excerpt_piece),
+                            "char_ranges": [[window_start, window_start + len(excerpt_piece)]],
+                            "multi_span_joined": False,
+                            "hierarchy_source": "preferred_span_vector",
+                        }
+                    continue
+                trial_ranges = [*selected_ranges, (start, end)]
+                trial_layout, trial_total = _layout_char_ranges(text, trial_ranges)
+                if trial_total > max_chars:
+                    continue
+                selected_ranges = trial_ranges
+                selected_ids.append(span_id)
+                layout = trial_layout
+                total_chars = trial_total
+            if selected_ranges:
+                expanded = False
+                # Only expand when meaningful budget remains (avoid changing
+                # tiny-budget semantics) and span cap allows further context.
+                if max_chars - total_chars >= 256 and len(selected_ranges) < span_cap:
+                    node_candidates: list[int] = []
+                    for node_index, node in enumerate(valid_nodes):
+                        node_start = int(node["char_start"])
+                        node_end = int(node["char_end"])
+                        if not any(
+                            node_start < end and node_end > start
+                            for start, end in selected_ranges
+                        ):
+                            node_candidates.append(node_index)
+                    # Prefer query-relevant spans first, then adjacent parent
+                    # context near preferred slices, deterministic tie-break.
+                    preferred_anchor = [
+                        (start + end) / 2.0 for start, end in selected_ranges
+                    ]
+                    node_candidates.sort(
+                        key=lambda idx: (
+                            -scores[idx],
+                            min(
+                                abs(int(valid_nodes[idx]["char_start"]) - anchor)
+                                for anchor in preferred_anchor
+                            ),
+                            idx,
+                        )
+                    )
+                    for node_index in node_candidates:
+                        if len(selected_ranges) >= span_cap:
+                            break
+                        node = valid_nodes[node_index]
+                        candidate_range = (
+                            int(node["char_start"]),
+                            int(node["char_end"]),
+                        )
+                        trial_ranges = [*selected_ranges, candidate_range]
+                        _trial_layout, trial_total = _layout_char_ranges(
+                            text, trial_ranges
+                        )
+                        if trial_total > max_chars:
+                            continue
+                        selected_ranges = trial_ranges
+                        selected_ids.append(str(node.get("node_id")))
+                        expanded = True
+                    layout, total_chars = _layout_char_ranges(text, selected_ranges)
+                pieces = [
+                    (separator + text[start:end])
+                    for start, end, separator in layout
+                ]
+                joined = "".join(pieces)
+                char_ranges = [[start, end] for start, end, _sep in layout]
+                contiguous = len(char_ranges) == 1 or all(
+                    char_ranges[i + 1][0] <= char_ranges[i][1] + 1
+                    for i in range(len(char_ranges) - 1)
+                )
+                range_provenance: dict[str, Any] = {
+                    "selected_span_ids": selected_ids,
+                    "expanded_to_parent_context": expanded,
+                    "span_count": len(selected_ids),
+                    "truncated_span": False,
+                    "char_ranges": char_ranges,
+                    "multi_span_joined": len(selected_ids) > 1 and not contiguous,
                     "hierarchy_source": "preferred_span_vector",
                 }
-            separator = ""
-            if range_pieces:
-                previous_end = range_char_ranges[-1][1]
-                if node_start == previous_end + 1 and text[previous_end:node_start]:
-                    separator = text[previous_end:node_start]
-                elif node_start > previous_end:
-                    separator = "\n...\n"
-                elif node_start < previous_end:
-                    if node_end <= previous_end:
-                        continue
-                    piece = text[previous_end:node_end]
-                    node_start = previous_end
-            needed = range_total_chars + len(separator) + len(piece)
-            if needed > max_chars:
-                if not range_pieces:
-                    range_truncated = True
-                continue
-            if separator:
-                range_pieces.append(separator)
-            range_pieces.append(piece)
-            range_total_chars = needed
-            range_selected_ids.append(span_id)
-            range_char_ranges.append([node_start, node_end])
-        if range_pieces:
-            joined = "".join(range_pieces)
-            contiguous = len(range_char_ranges) == 1 or all(
-                range_char_ranges[i + 1][0] <= range_char_ranges[i][1] + 1
-                for i in range(len(range_char_ranges) - 1)
-            )
-            range_provenance: dict[str, Any] = {
-                "selected_span_ids": range_selected_ids,
-                "expanded_to_parent_context": False,
-                "span_count": len(range_selected_ids),
-                "truncated_span": range_truncated,
-                "char_ranges": range_char_ranges,
-                "multi_span_joined": len(range_selected_ids) > 1 and not contiguous,
-                "hierarchy_source": "preferred_span_vector",
-            }
-            if contiguous:
-                range_provenance["char_start"] = min(r[0] for r in range_char_ranges)
-                range_provenance["char_end"] = max(r[1] for r in range_char_ranges)
-            range_provenance["session_node_id"] = hierarchy.get("session_node_id")
-            range_provenance["root_node_id"] = (hierarchy.get("root_node") or {}).get(
-                "node_id"
-            )
-            return joined, range_provenance
+                if contiguous:
+                    range_provenance["char_start"] = min(r[0] for r in char_ranges)
+                    range_provenance["char_end"] = max(r[1] for r in char_ranges)
+                range_provenance["session_node_id"] = hierarchy.get("session_node_id")
+                range_provenance["root_node_id"] = (hierarchy.get("root_node") or {}).get(
+                    "node_id"
+                )
+                return joined, range_provenance
     if preferred_span_ids:
         preferred_order = {
             str(span_id): rank
@@ -560,9 +664,9 @@ def select_hierarchy_excerpt(
             key=lambda item: item[0],
         )
         if preferred_indexes:
-            pieces: list[str] = []
-            selected_ids: list[str] = []
-            char_ranges: list[list[int]] = []
+            legacy_pieces: list[str] = []
+            legacy_selected_ids: list[str] = []
+            legacy_char_ranges: list[list[int]] = []
             truncated = False
             total_chars = 0
             for _rank, index in preferred_indexes:
@@ -571,7 +675,7 @@ def select_hierarchy_excerpt(
                 node_end = int(node["char_end"])
                 piece = text[node_start:node_end]
                 if len(piece) > max_chars:
-                    if pieces:
+                    if legacy_pieces:
                         continue
                     window = _best_char_window(piece, query_terms, max_chars)
                     window_start = node_start + window[0]
@@ -588,8 +692,8 @@ def select_hierarchy_excerpt(
                         "hierarchy_source": "preferred_span_vector",
                     }
                 separator = ""
-                if pieces:
-                    previous_end = char_ranges[-1][1]
+                if legacy_pieces:
+                    previous_end = legacy_char_ranges[-1][1]
                     if node_start == previous_end + 1 and text[previous_end:node_start]:
                         # One-character separator (e.g. newline) preserves the
                         # raw contiguous source slice without synthetic gaps.
@@ -599,44 +703,44 @@ def select_hierarchy_excerpt(
                     elif node_start < previous_end:
                         # Overlapping preferred windows: extend only the new tail
                         # so exact source text remains contiguous and searchable.
-                        overlap_end = char_ranges[-1][1]
+                        overlap_end = legacy_char_ranges[-1][1]
                         if node_end <= overlap_end:
                             continue
                         piece = text[overlap_end:node_end]
                         node_start = overlap_end
                 needed = total_chars + len(separator) + len(piece)
                 if needed > max_chars:
-                    if not pieces:
+                    if not legacy_pieces:
                         truncated = True
                         continue
                     continue
                 if separator:
-                    pieces.append(separator)
-                pieces.append(piece)
+                    legacy_pieces.append(separator)
+                legacy_pieces.append(piece)
                 total_chars = needed
-                selected_ids.append(str(node.get("node_id")))
-                char_ranges.append([node_start, node_end])
-            if pieces:
-                joined = "".join(pieces)
+                legacy_selected_ids.append(str(node.get("node_id")))
+                legacy_char_ranges.append([node_start, node_end])
+            if legacy_pieces:
+                joined = "".join(legacy_pieces)
                 contiguous = (
-                    len(char_ranges) == 1
+                    len(legacy_char_ranges) == 1
                     or all(
-                        char_ranges[i + 1][0] <= char_ranges[i][1] + 1
-                        for i in range(len(char_ranges) - 1)
+                        legacy_char_ranges[i + 1][0] <= legacy_char_ranges[i][1] + 1
+                        for i in range(len(legacy_char_ranges) - 1)
                     )
                 )
                 provenance: dict[str, Any] = {
-                    "selected_span_ids": selected_ids,
+                    "selected_span_ids": legacy_selected_ids,
                     "expanded_to_parent_context": False,
-                    "span_count": len(selected_ids),
+                    "span_count": len(legacy_selected_ids),
                     "truncated_span": truncated,
-                    "char_ranges": char_ranges,
-                    "multi_span_joined": len(selected_ids) > 1 and not contiguous,
+                    "char_ranges": legacy_char_ranges,
+                    "multi_span_joined": len(legacy_selected_ids) > 1 and not contiguous,
                     "hierarchy_source": "preferred_span_vector",
                 }
                 if contiguous:
-                    provenance["char_start"] = min(r[0] for r in char_ranges)
-                    provenance["char_end"] = max(r[1] for r in char_ranges)
+                    provenance["char_start"] = min(r[0] for r in legacy_char_ranges)
+                    provenance["char_end"] = max(r[1] for r in legacy_char_ranges)
                 provenance["session_node_id"] = hierarchy.get("session_node_id")
                 provenance["root_node_id"] = (hierarchy.get("root_node") or {}).get("node_id")
                 return joined, provenance
@@ -731,11 +835,11 @@ def select_hierarchy_excerpt(
             if not added:
                 break
 
-        layout, _ = _layout_selected_spans(text, valid_nodes, packed)
+        packed_layout, _ = _layout_selected_spans(text, valid_nodes, packed)
         packed_pieces: list[str] = []
         packed_ranges: list[list[int]] = []
         packed_ids: list[str] = []
-        for index, node_start, node_end, separator in layout:
+        for index, node_start, node_end, separator in packed_layout:
             if separator:
                 packed_pieces.append(separator)
             packed_pieces.append(text[node_start:node_end])
@@ -749,7 +853,7 @@ def select_hierarchy_excerpt(
         packed_provenance: dict[str, Any] = {
             "selected_span_ids": packed_ids,
             "expanded_to_parent_context": any(
-                index != best_index for index, *_rest in layout
+                index != best_index for index, *_rest in packed_layout
             ),
             "span_count": len(packed_ids),
             "truncated_span": False,

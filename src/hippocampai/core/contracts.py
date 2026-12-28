@@ -45,6 +45,10 @@ class RetrievalSettings:
     multi_hop_max_subqueries: int = 3
     multi_hop_entity_hop: bool = True
     evidence_diversity_threshold: float = 0.98
+    candidate_prune_limit: int = 0
+    adaptive_rerank_escalation: bool = True
+    rerank_escalation_candidates: int = 12
+    rerank_escalation_max_candidates: int = 32
     facts_collection_weight: float = 1.0
     prefs_collection_weight: float = 1.0
     span_sync_mode: str = "background"
@@ -52,6 +56,9 @@ class RetrievalSettings:
     span_sync_max_batches: int = 2
     span_sync_step_budget_ms: int = 500
     span_sync_wait_timeout_ms: int = 0
+    span_query_max_parents: int = 24
+    span_query_max_spans_per_parent: int = 4
+    span_query_min_score: float = 0.0
     span_rebuild_page_size: int = 64
     span_embed_batch_spans: int = 64
     span_embed_batch_chars: int = 8192
@@ -85,6 +92,10 @@ class RetrievalSettings:
             "multi_hop_max_subqueries": self.multi_hop_max_subqueries,
             "multi_hop_entity_hop": self.multi_hop_entity_hop,
             "evidence_diversity_threshold": self.evidence_diversity_threshold,
+            "candidate_prune_limit": self.candidate_prune_limit,
+            "adaptive_rerank_escalation": self.adaptive_rerank_escalation,
+            "rerank_escalation_candidates": self.rerank_escalation_candidates,
+            "rerank_escalation_max_candidates": self.rerank_escalation_max_candidates,
             "facts_collection_weight": self.facts_collection_weight,
             "prefs_collection_weight": self.prefs_collection_weight,
             "span_sync_mode": self.span_sync_mode,
@@ -92,6 +103,9 @@ class RetrievalSettings:
             "span_sync_max_batches": self.span_sync_max_batches,
             "span_sync_step_budget_ms": self.span_sync_step_budget_ms,
             "span_sync_wait_timeout_ms": self.span_sync_wait_timeout_ms,
+            "span_query_max_parents": self.span_query_max_parents,
+            "span_query_max_spans_per_parent": self.span_query_max_spans_per_parent,
+            "span_query_min_score": self.span_query_min_score,
             "weights": self.weights,
             "half_lives": self.half_lives,
         }
@@ -132,6 +146,18 @@ class RetrievalSettings:
             evidence_diversity_threshold=float(
                 getattr(config, "evidence_diversity_threshold", 0.98)
             ),
+            candidate_prune_limit=int(
+                getattr(config, "retrieval_candidate_prune_limit", 0)
+            ),
+            adaptive_rerank_escalation=bool(
+                getattr(config, "adaptive_rerank_escalation", True)
+            ),
+            rerank_escalation_candidates=int(
+                getattr(config, "rerank_escalation_candidates", 12)
+            ),
+            rerank_escalation_max_candidates=int(
+                getattr(config, "rerank_escalation_max_candidates", 32)
+            ),
             facts_collection_weight=float(
                 getattr(config, "retrieval_facts_weight", 1.0)
             ),
@@ -150,6 +176,15 @@ class RetrievalSettings:
             ),
             span_sync_wait_timeout_ms=int(
                 getattr(config, "span_index_sync_wait_timeout_ms", 0)
+            ),
+            span_query_max_parents=int(
+                getattr(config, "span_index_query_max_parents", 24)
+            ),
+            span_query_max_spans_per_parent=int(
+                getattr(config, "span_index_query_max_spans_per_parent", 4)
+            ),
+            span_query_min_score=float(
+                getattr(config, "span_index_query_min_score", 0.0)
             ),
             weights=weights,
             half_lives=half_lives,
@@ -175,6 +210,9 @@ class SpanIndexSettings:
     rebuild_page_size: int = 64
     embed_batch_spans: int = 64
     embed_batch_chars: int = 8192
+    query_max_parents: int = 24
+    query_max_spans_per_parent: int = 4
+    query_min_score: float = 0.0
     coordination_backend: str = "auto"
 
     @classmethod
@@ -199,6 +237,11 @@ class SpanIndexSettings:
             rebuild_page_size=int(getattr(config, "span_index_rebuild_page_size", 64)),
             embed_batch_spans=int(getattr(config, "span_index_embed_batch_spans", 64)),
             embed_batch_chars=int(getattr(config, "span_index_embed_batch_chars", 8192)),
+            query_max_parents=int(getattr(config, "span_index_query_max_parents", 24)),
+            query_max_spans_per_parent=int(
+                getattr(config, "span_index_query_max_spans_per_parent", 4)
+            ),
+            query_min_score=float(getattr(config, "span_index_query_min_score", 0.0)),
             coordination_backend=str(
                 getattr(config, "span_index_coordination_backend", "auto")
             ),
@@ -221,6 +264,9 @@ class SpanIndexSettings:
             "rebuild_page_size": self.rebuild_page_size,
             "embed_batch_spans": self.embed_batch_spans,
             "embed_batch_chars": self.embed_batch_chars,
+            "query_max_parents": self.query_max_parents,
+            "query_max_spans_per_parent": self.query_max_spans_per_parent,
+            "query_min_score": self.query_min_score,
             "coordination_backend": self.coordination_backend,
         }
 
@@ -332,10 +378,16 @@ class EngineSettings:
             "span_sync_max_batches": retrieval.span_sync_max_batches,
             "span_sync_step_budget_ms": retrieval.span_sync_step_budget_ms,
             "span_sync_wait_timeout_ms": retrieval.span_sync_wait_timeout_ms,
+            "span_query_max_parents": retrieval.span_query_max_parents,
+            "span_query_max_spans_per_parent": retrieval.span_query_max_spans_per_parent,
+            "span_query_min_score": retrieval.span_query_min_score,
             "query_max_tokens": retrieval.query_max_tokens,
             "multi_hop_max_subqueries": retrieval.multi_hop_max_subqueries,
             "multi_hop_entity_hop": retrieval.multi_hop_entity_hop,
             "evidence_diversity_threshold": retrieval.evidence_diversity_threshold,
+            "adaptive_rerank_escalation": retrieval.adaptive_rerank_escalation,
+            "rerank_escalation_candidates": retrieval.rerank_escalation_candidates,
+            "rerank_escalation_max_candidates": retrieval.rerank_escalation_max_candidates,
             "facts_collection_weight": retrieval.facts_collection_weight,
             "prefs_collection_weight": retrieval.prefs_collection_weight,
             "profile": retrieval.profile,

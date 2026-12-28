@@ -824,6 +824,104 @@ def analyze_query(
     )
 
 
+_MONTH_NAMES = frozenset(
+    {
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+        "jan",
+        "feb",
+        "mar",
+        "apr",
+        "jun",
+        "jul",
+        "aug",
+        "sep",
+        "sept",
+        "oct",
+        "nov",
+        "dec",
+    }
+)
+_MONTH_NUMBERS = {
+    "january": "1",
+    "february": "2",
+    "march": "3",
+    "april": "4",
+    "may": "5",
+    "june": "6",
+    "july": "7",
+    "august": "8",
+    "september": "9",
+    "october": "10",
+    "november": "11",
+    "december": "12",
+    "jan": "1",
+    "feb": "2",
+    "mar": "3",
+    "apr": "4",
+    "jun": "6",
+    "jul": "7",
+    "aug": "8",
+    "sep": "9",
+    "sept": "9",
+    "oct": "10",
+    "nov": "11",
+    "dec": "12",
+}
+_ISO_DATE_PARTS_RE = re.compile(r"^(\d{4})[-/](\d{1,2})(?:[-/](\d{1,2}))?$")
+_US_DATE_PARTS_RE = re.compile(r"^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$")
+
+
+def _normalize_entity_key(value: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", str(value or "").casefold())
+    return " ".join(cleaned.split())
+
+
+def _edit_distance_one(left: str, right: str) -> bool:
+    """Bounded one-edit (insert/delete/substitute) match for name typos."""
+    if left == right:
+        return True
+    if not left or not right or abs(len(left) - len(right)) > 1:
+        return False
+    if len(left) == len(right):
+        return sum(1 for a, b in zip(left, right) if a != b) == 1
+    shorter, longer = (left, right) if len(left) < len(right) else (right, left)
+    index = 0
+    skipped = False
+    for char in longer:
+        if index < len(shorter) and shorter[index] == char:
+            index += 1
+        elif not skipped:
+            skipped = True
+        else:
+            return False
+    return index == len(shorter)
+
+
+def _fuzzy_entity_equal(entity: str, candidate: str) -> bool:
+    left = _normalize_entity_key(entity)
+    right = _normalize_entity_key(candidate)
+    if not left or not right or " " in left or " " in right:
+        return False
+    if left.casefold() in _MONTH_NAMES or right.casefold() in _MONTH_NAMES:
+        return False
+    if len(left) < 3 or len(right) < 3:
+        return False
+    if left[0] != right[0]:
+        return False
+    return _edit_distance_one(left, right)
+
+
 def resolve_entity_aliases(
     entities: Iterable[str], candidate_texts: Iterable[str]
 ) -> dict[str, str]:
@@ -848,25 +946,65 @@ def resolve_entity_aliases(
     resolved: dict[str, str] = {}
     entity_list = list(entities)
     for entity in entity_list[:64]:
-        normalized = entity.strip(" ,.;:").casefold()
+        normalized = _normalize_entity_key(entity)
         if not normalized:
             continue
         matches: list[str] = []
+        fuzzy_matches: list[str] = []
         for candidate in canonical_candidates:
-            cand_norm = candidate.casefold()
+            cand_norm = _normalize_entity_key(candidate)
+            if not cand_norm:
+                continue
             if (
                 normalized == cand_norm
-                or candidate.startswith(entity) and " " in candidate
-                or " " not in entity and cand_norm.split()[0] == normalized
+                or cand_norm.startswith(normalized + " ")
+                or " " not in normalized
+                and cand_norm.split()[0] == normalized
             ):
                 matches.append(candidate)
-        if matches:
+            elif _fuzzy_entity_equal(normalized, cand_norm):
+                fuzzy_matches.append(candidate)
+        pool = matches or fuzzy_matches
+        if pool:
             # Prefer the most specific full-name alias when multiple variants
             # (e.g. "Alice" and "Alice Smith") occur in candidate evidence.
             resolved[entity] = max(
-                matches, key=lambda item: (len(item.split()), len(item))
+                pool, key=lambda item: (len(item.split()), len(item))
             )
     return resolved
+
+
+def _temporal_term_matches(term: str, lowered_text: str) -> bool:
+    folded = term.casefold().strip()
+    if not folded:
+        return False
+    if folded in lowered_text:
+        return True
+    iso_match = _ISO_DATE_PARTS_RE.match(folded)
+    us_match = _US_DATE_PARTS_RE.match(folded)
+    if iso_match:
+        year, month, day = iso_match.groups()
+    elif us_match:
+        month, day, year = us_match.groups()
+        if len(year) == 2:
+            year = ("20" if int(year) < 70 else "19") + year
+    else:
+        return False
+    month_number = str(int(month))
+    month_names = [
+        name for name, number in _MONTH_NUMBERS.items() if number == month_number
+    ]
+    if year not in lowered_text:
+        return False
+    has_month = any(name in lowered_text for name in month_names) or bool(
+        re.search(rf"(?<!\d)(?:0?{month_number})(?!\d)", lowered_text)
+    )
+    if not has_month:
+        return False
+    if day is None:
+        return True
+    day_number = str(int(day))
+    return bool(re.search(rf"(?<!\d)(?:0?{day_number})(?!\d)", lowered_text))
 
 
 def temporal_match_score(terms: Iterable[str], text: str) -> float:
@@ -875,7 +1013,7 @@ def temporal_match_score(terms: Iterable[str], text: str) -> float:
     if not terms:
         return 0.0
     lowered = (text or "").casefold()
-    hits = sum(1 for term in terms if term.casefold() in lowered)
+    hits = sum(1 for term in terms if _temporal_term_matches(term, lowered))
     return min(1.0, hits / max(1, min(3, len(terms))))
 
 

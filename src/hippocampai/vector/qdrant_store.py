@@ -31,6 +31,24 @@ from hippocampai.vector.write_lock import WriteLock, ensure_lock_collection
 
 logger = logging.getLogger(__name__)
 
+# Exact-match payload keys supported by tenant/scope filters. Bitemporal facts
+# additionally filter on entity_id/property_name/status/fact_id; memory scopes
+# use the rest. Values are conjunctive (never OR) to preserve ownership bounds.
+_EXACT_FILTER_KEYS = (
+    "user_id",
+    "session_id",
+    "type",
+    "entity_id",
+    "property_name",
+    "status",
+    "fact_id",
+    "memory_id",
+    "source_memory_id",
+    "agent_id",
+    "run_id",
+    "visibility",
+)
+
 
 class QdrantStore:
     """Qdrant store with HNSW optimization."""
@@ -46,6 +64,7 @@ class QdrantStore:
         ef_construction: int = 256,
         ef_search: int = 128,
         indexing_threshold: int = 1000,
+        ensure_collections: bool = True,
     ):
         import os
 
@@ -56,6 +75,8 @@ class QdrantStore:
         # .env template behaves the same as leaving it unset.
         resolved_api_key: Optional[str] = api_key or os.getenv("QDRANT_API_KEY") or None
         self.client = QdrantClient(url=resolved_url, api_key=resolved_api_key, timeout=60)
+        self._url = str(resolved_url or "http://localhost:6333").rstrip("/")
+        self._api_key = resolved_api_key
         self.collection_facts = collection_facts
         self.collection_prefs = collection_prefs
         self.dimension = dimension
@@ -74,7 +95,8 @@ class QdrantStore:
         self._created_collections: set[str] = set()
 
         logger.info(f"Connected to Qdrant at {resolved_url}")
-        self._ensure_collections()
+        if ensure_collections:
+            self._ensure_collections()
 
     def _ensure_collections(self, collection_name: Optional[str] = None) -> None:
         """Explicitly create or revalidate the requested collection schemas."""
@@ -281,6 +303,34 @@ class QdrantStore:
         self.client.upsert(collection_name=collection_name, points=points)
         logger.debug(f"Bulk upserted {len(points)} points to {collection_name}")
 
+    def _must_conditions_for_filters(self, filters: Optional[dict[str, Any]]) -> list[Any]:
+        must_conditions: list[Any] = []
+        if not filters:
+            return must_conditions
+        for key in _EXACT_FILTER_KEYS:
+            if key not in filters:
+                continue
+            raw_value = filters[key]
+            if raw_value is None:
+                continue
+            if isinstance(raw_value, (list, tuple, set)):
+                values = [str(item) for item in raw_value]
+                if not values:
+                    continue
+                must_conditions.append(
+                    FieldCondition(key=key, match=MatchAny(any=values))
+                )
+            else:
+                must_conditions.append(
+                    FieldCondition(key=key, match=MatchValue(value=raw_value))
+                )
+        if "tags" in filters:
+            tags = filters["tags"]
+            if isinstance(tags, str):
+                tags = [tags]
+            must_conditions.append(FieldCondition(key="tags", match=MatchAny(any=tags)))
+        return must_conditions
+
     def _cached_search_filter(self, filters: Optional[dict[str, Any]]) -> Any:
         """Return a bounded cached Qdrant filter for repeated tenant queries."""
         cache = getattr(self, "_search_filter_cache", None)
@@ -303,7 +353,7 @@ class QdrantStore:
                     cache.move_to_end(cache_key)
                     return cached
 
-        must_conditions = []
+        must_conditions = self._must_conditions_for_filters(filters)
         must_not_conditions = [
             FieldCondition(key="is_deleted", match=MatchValue(value=True)),
             FieldCondition(key="is_archived", match=MatchValue(value=True)),
@@ -313,24 +363,6 @@ class QdrantStore:
             FieldCondition(key="metadata.lineage_invalid", match=MatchValue(value=True)),
             FieldCondition(key="metadata.lineage_status", match=MatchValue(value="invalid")),
         ]
-        if filters:
-            if "user_id" in filters:
-                must_conditions.append(
-                    FieldCondition(key="user_id", match=MatchValue(value=filters["user_id"]))
-                )
-            if "session_id" in filters:
-                must_conditions.append(
-                    FieldCondition(key="session_id", match=MatchValue(value=filters["session_id"]))
-                )
-            if "type" in filters:
-                must_conditions.append(
-                    FieldCondition(key="type", match=MatchValue(value=filters["type"]))
-                )
-            if "tags" in filters:
-                tags = filters["tags"]
-                if isinstance(tags, str):
-                    tags = [tags]
-                must_conditions.append(FieldCondition(key="tags", match=MatchAny(any=tags)))
         query_filter = Filter(
             must=cast(Any, must_conditions or None),
             must_not=cast(Any, must_not_conditions or None),
@@ -445,6 +477,33 @@ class QdrantStore:
                 return 0
             raise
 
+    def count_filtered_raw(
+        self,
+        collection_name: str,
+        filters: Optional[dict[str, Any]] = None,
+        *,
+        exact: bool = True,
+    ) -> int:
+        """Count matching points including quarantined/archived/deleted payloads.
+
+        Used by fresh-tenant provenance checks that must compare persisted point
+        identity against the complete durable mutation log. Quarantined points
+        remain stored (and lexically indexed) even though active retrieval
+        filters exclude them, so active-only counts cannot verify completeness.
+        """
+        try:
+            query_filter = Filter(must=cast(Any, self._must_conditions_for_filters(filters) or None))
+            result = self.client.count(
+                collection_name=collection_name,
+                count_filter=query_filter,
+                exact=exact,
+            )
+            return int(getattr(result, "count", 0) or 0)
+        except UnexpectedResponse as exc:
+            if exc.status_code == 404:
+                return 0
+            raise
+
     @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
     def search_batch(
         self,
@@ -526,7 +585,7 @@ class QdrantStore:
         include_deleted: bool = False,
         include_archived: bool = False,
     ) -> Optional[Filter]:
-        must_conditions = []
+        must_conditions = self._must_conditions_for_filters(filters)
         must_not_conditions = []
         should_conditions = []
 
@@ -542,31 +601,13 @@ class QdrantStore:
                 FieldCondition(key="is_archived", match=MatchValue(value=True))
             )
 
-        if filters:
-            # Explicit ownership and session constraints are conjunctive.
-            # An optional OR group must never erase those constraints.
-            for key in ("user_id", "session_id"):
-                if key in filters:
-                    must_conditions.append(
-                        FieldCondition(key=key, match=MatchValue(value=filters[key]))
-                    )
-            if "should" in filters:
-                for should_item in filters["should"]:
+        if filters and "should" in filters:
+            for should_item in filters["should"]:
+                if isinstance(should_item, dict):
                     for key, value in should_item.items():
                         should_conditions.append(
                             FieldCondition(key=key, match=MatchValue(value=value))
                         )
-
-            if "type" in filters:
-                must_conditions.append(
-                    FieldCondition(key="type", match=MatchValue(value=filters["type"]))
-                )
-            if "tags" in filters:
-                # Support both single tag and list of tags
-                tags = filters["tags"]
-                if isinstance(tags, str):
-                    tags = [tags]
-                must_conditions.append(FieldCondition(key="tags", match=MatchAny(any=tags)))
 
         # Build the filter with must, must_not, and should
         query_filter = None
@@ -766,6 +807,120 @@ class QdrantStore:
         if result is None or not hasattr(result, "name"):
             raise ValueError(f"Failed to create snapshot for {collection_name}")
         return result.name
+
+    def collection_exists(self, collection_name: str) -> bool:
+        """Return whether a collection exists in Qdrant."""
+        return bool(self.client.collection_exists(collection_name=collection_name))
+
+    def count_points(self, collection_name: str) -> int:
+        """Return exact point count for a collection (0 when missing)."""
+        if not self.collection_exists(collection_name):
+            return 0
+        result = self.client.count(collection_name=collection_name, exact=True)
+        return int(getattr(result, "count", 0) or 0)
+
+    def _snapshot_headers(self) -> dict[str, str]:
+        return {"api-key": self._api_key} if self._api_key else {}
+
+    def _snapshot_url(self, collection_name: str, suffix: str) -> str:
+        from urllib.parse import quote
+
+        collection = quote(collection_name, safe="")
+        return f"{self._url}/collections/{collection}/snapshots{suffix}"
+
+    def download_snapshot(
+        self,
+        collection_name: str,
+        snapshot_name: str,
+        destination: Any,
+    ) -> dict[str, Any]:
+        """Download a collection snapshot file with auth and atomic write.
+
+        Returns ``{"file", "sha256", "size_bytes"}`` after streaming the file to
+        ``destination``. Snapshot paths are validated to stay inside the target.
+        """
+        import hashlib
+        import os
+        import tempfile
+        from pathlib import Path
+        from urllib.parse import quote
+
+        if not snapshot_name or Path(snapshot_name).name != snapshot_name:
+            raise ValueError(f"Unsafe snapshot name: {snapshot_name!r}")
+        target = Path(destination).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        url = self._snapshot_url(collection_name, f"/{quote(snapshot_name, safe='')}")
+        import httpx
+
+        fd, temp_name = tempfile.mkstemp(
+            prefix=f".{target.name}.", suffix=".part", dir=str(target.parent)
+        )
+        os.close(fd)
+        temp_path = Path(temp_name)
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with httpx.stream(
+                "GET",
+                url,
+                headers=self._snapshot_headers(),
+                timeout=300.0,
+                follow_redirects=False,
+            ) as response:
+                if response.status_code != 200:
+                    raise ConnectionError(
+                        f"Snapshot download failed for {collection_name}/{snapshot_name}: "
+                        f"HTTP {response.status_code}"
+                    )
+                with temp_path.open("wb") as handle:
+                    for chunk in response.iter_bytes(chunk_size=1024 * 1024):
+                        if not chunk:
+                            continue
+                        handle.write(chunk)
+                        digest.update(chunk)
+                        size += len(chunk)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            os.chmod(temp_path, 0o600)
+            os.replace(temp_path, target)
+        except Exception:
+            temp_path.unlink(missing_ok=True)
+            raise
+        return {"file": str(target), "sha256": digest.hexdigest(), "size_bytes": size}
+
+    def upload_snapshot(self, collection_name: str, snapshot_path: Any) -> bool:
+        """Upload a snapshot file to recover/replace a Qdrant collection."""
+        from pathlib import Path
+
+        import httpx
+
+        source = Path(snapshot_path).expanduser()
+        if not source.is_file():
+            raise FileNotFoundError(f"Snapshot file missing: {source}")
+        url = self._snapshot_url(collection_name, "/upload")
+        with source.open("rb") as handle:
+            response = httpx.post(
+                url,
+                headers=self._snapshot_headers(),
+                params={"priority": "snapshot"},
+                files={"snapshot": (source.name, handle, "application/octet-stream")},
+                timeout=300.0,
+                follow_redirects=False,
+            )
+        if response.status_code < 200 or response.status_code >= 300:
+            raise ConnectionError(
+                f"Snapshot upload failed for {collection_name}/{source.name}: "
+                f"HTTP {response.status_code}"
+            )
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+        if payload.get("result") is False:
+            raise ConnectionError(
+                f"Snapshot upload rejected for {collection_name}/{source.name}"
+            )
+        return True
 
     @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
     def list_snapshots(self, collection_name: str) -> list[str]:

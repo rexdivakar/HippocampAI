@@ -65,6 +65,8 @@ class SpanVectorHit:
     text_sha256: str
     index_generation: int
     score: float
+    parent_version: Optional[str] = None
+    parent_text_sha256: Optional[str] = None
 
     def to_dict(self, *, root_node_id: Optional[str] = None) -> dict[str, Any]:
         return {
@@ -78,6 +80,8 @@ class SpanVectorHit:
             "char_end": self.char_end,
             "text_sha256": self.text_sha256,
             "index_generation": self.index_generation,
+            "parent_version": self.parent_version,
+            "parent_text_sha256": self.parent_text_sha256,
             "score": round(self.score, 6),
             "root_node_id": root_node_id or f"memory:{self.memory_id}",
             "offset_unit": "character",
@@ -176,6 +180,32 @@ class SpanVectorIndex:
                 )
                 self._conn.commit()
                 return int(cursor.rowcount or 0)
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def delete_memories_batch(
+        self, user_id: str, collection: str, memory_ids: Sequence[str]
+    ) -> int:
+        """Bulk-remove many memories' spans in one SQLite transaction."""
+        ids = list(dict.fromkeys(str(item) for item in memory_ids if item))
+        if not ids:
+            return 0
+        removed = 0
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                for start in range(0, len(ids), 200):
+                    chunk = ids[start : start + 200]
+                    placeholders = ",".join("?" for _ in chunk)
+                    cursor = self._conn.execute(
+                        f"DELETE FROM hierarchy_span_vectors "
+                        f"WHERE user_id = ? AND collection = ? AND memory_id IN ({placeholders})",
+                        (user_id, collection, *chunk),
+                    )
+                    removed += int(cursor.rowcount or 0)
+                self._conn.commit()
+                return removed
             except Exception:
                 self._conn.rollback()
                 raise
@@ -372,7 +402,11 @@ class SpanVectorIndex:
             tuple[str, str, str, str, dict[str, Any], list[tuple[dict[str, Any], str, str]]]
         ] = []
         all_pieces: list[str] = []
-        for user_id, collection, memory_id, text, hierarchy in items:
+        for raw_item in items:
+            if len(raw_item) >= 6:
+                user_id, collection, memory_id, text, hierarchy, _parent_version = raw_item[:6]
+            else:
+                user_id, collection, memory_id, text, hierarchy = raw_item[:5]
             entries = self._prepare_entries(memory_id, text, hierarchy, min_chars=min_chars)
             if not entries or not isinstance(hierarchy, dict):
                 continue
@@ -883,6 +917,7 @@ class QdrantSpanVectorIndex:
         *,
         collection: Optional[str],
         memory_id: Optional[str] = None,
+        memory_ids: Optional[Sequence[str]] = None,
         span_ids: Optional[Sequence[str]] = None,
         include_signature: bool = False,
         exclude_span_ids: Optional[Sequence[str]] = None,
@@ -895,6 +930,10 @@ class QdrantSpanVectorIndex:
             must.append(self._condition("collection", collection))
         if memory_id is not None:
             must.append(self._condition("memory_id", memory_id))
+        if memory_ids is not None:
+            must.append(
+                FieldCondition(key="memory_id", match=MatchAny(any=list(memory_ids)))
+            )
         if span_ids is not None:
             must.append(FieldCondition(key="span_id", match=MatchAny(any=list(span_ids))))
         if include_signature:
@@ -931,14 +970,16 @@ class QdrantSpanVectorIndex:
         except Exception:  # noqa: BLE001
             return 0
 
-    def _delete_by_filter(self, query_filter: Any) -> int:
+    def _delete_by_filter(self, query_filter: Any, *, count_before: bool = True) -> int:
         from qdrant_client.models import FilterSelector
 
         if not self._collection_exists():
             return 0
-        before = self._count_points(query_filter)
-        if before <= 0:
-            return 0
+        before = 0
+        if count_before:
+            before = self._count_points(query_filter)
+            if before <= 0:
+                return 0
         self.client.delete(
             collection_name=self.span_collection,
             points_selector=FilterSelector(filter=query_filter),
@@ -1028,6 +1069,7 @@ class QdrantSpanVectorIndex:
         *,
         now: str,
         generation: int = 0,
+        parent_version: Optional[str] = None,
     ) -> list[Any]:
         from qdrant_client.models import PointStruct
 
@@ -1039,6 +1081,7 @@ class QdrantSpanVectorIndex:
             "memory_id": memory_id,
         }
         points: list[Any] = []
+        parent_text_digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         for (item, _piece, digest), raw_vector in zip(entries, vectors, strict=True):
             vector = np.asarray(raw_vector, dtype=np.float32).reshape(-1)
             if vector.size == 0 or not np.all(np.isfinite(vector)):
@@ -1075,6 +1118,8 @@ class QdrantSpanVectorIndex:
                 "model_id": self.model_id,
                 "schema_version": SPAN_INDEX_SCHEMA_VERSION,
                 "index_generation": int(generation),
+                "parent_version": parent_version,
+                "parent_text_sha256": parent_text_digest,
                 "root_node_id": provenance_base["root_node_id"],
                 "session_node_id": provenance_base.get("session_node_id"),
                 "node_type": item.get("node_type"),
@@ -1137,7 +1182,8 @@ class QdrantSpanVectorIndex:
                 memory_id=memory_id,
                 include_signature=True,
                 index_generation=target_generation,
-            )
+            ),
+            count_before=False,
         )
         if lease_guard is not None:
             lease_guard()
@@ -1155,6 +1201,7 @@ class QdrantSpanVectorIndex:
         embed_fn: Callable[[str], Any],
         *,
         min_chars: Optional[int] = None,
+        parent_version: Optional[str] = None,
     ) -> int:
         entries = SpanVectorIndex._prepare_entries(
             memory_id,
@@ -1183,6 +1230,7 @@ class QdrantSpanVectorIndex:
                 vectors,
                 now=now,
                 generation=generation,
+                parent_version=parent_version,
             )
             self._replace_points(
                 user_id, collection, memory_id, points, generation=generation
@@ -1216,46 +1264,92 @@ class QdrantSpanVectorIndex:
 
     def upsert_memory_spans_batch(
         self,
-        items: list[tuple[str, str, str, str, Optional[dict[str, Any]]]],
+        items: list[tuple[Any, ...]],
         embed_many_fn: Callable[[list[str]], Any],
         *,
         min_chars: Optional[int] = None,
         lease_guard: Optional[Callable[[], Any]] = None,
     ) -> dict[tuple[str, str, str], int]:
+        """Bulk-embed and write child spans with bounded per-scope Qdrant ops.
+
+        Supports 5-tuples ``(user_id, collection, memory_id, text, hierarchy)``
+        and optional 6th ``parent_version`` (for stale parent-write detection).
+        All span pieces are embedded once; delete, upsert and verification are
+        issued once per scope group instead of per memory, drastically reducing
+        round trips while keeping durable outbox intent and verification.
+        """
         if not items:
             return {}
         threshold = self.min_span_chars if min_chars is None else min_chars
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         prepared: list[
-            tuple[str, str, str, str, dict[str, Any], list[tuple[dict[str, Any], str, str]]]
+            tuple[
+                str,
+                str,
+                str,
+                str,
+                dict[str, Any],
+                list[tuple[dict[str, Any], str, str]],
+                Optional[str],
+            ]
         ] = []
         all_pieces: list[str] = []
-        for user_id, collection, memory_id, text, hierarchy in items:
-            entries = SpanVectorIndex._prepare_entries(
-                memory_id, text, hierarchy, min_chars=threshold
-            )
-            if not entries or not isinstance(hierarchy, dict):
+        for raw in items:
+            if len(raw) >= 6:
+                user_id, collection, memory_id, text, hierarchy, parent_version = raw[:6]
+            else:
+                user_id, collection, memory_id, text, hierarchy = raw[:5]
+                parent_version = None
+            if not isinstance(hierarchy, dict):
                 continue
-            prepared.append((user_id, collection, memory_id, text, hierarchy, entries))
+            entries = SpanVectorIndex._prepare_entries(
+                memory_id, str(text), hierarchy, min_chars=threshold
+            )
+            if not entries:
+                continue
+            parsed_parent_version = (
+                str(parent_version) if parent_version is not None else None
+            )
+            prepared.append(
+                (
+                    str(user_id),
+                    str(collection),
+                    str(memory_id),
+                    str(text),
+                    hierarchy,
+                    entries,
+                    parsed_parent_version,
+                )
+            )
             all_pieces.extend(piece for _node, piece, _digest in entries)
         if not prepared:
             return {}
-        for user_id, collection, _memory_id, _text, _hierarchy, _entries in prepared:
-            self._write_scope_signature(user_id, collection)
-        # Record durable intents before invoking the embedder or Qdrant so a
-        # crash/model failure leaves visible retryable outbox rows.
-        operation_ids: list[str] = []
-        for user_id, collection, memory_id, _text, _hierarchy, entries in prepared:
-            operation_ids.append(
-                self.state.enqueue_outbox(
-                    user_id,
-                    collection,
-                    memory_id,
-                    "upsert",
-                    metadata={"span_count": len(entries)},
-                )
+        scopes: dict[tuple[str, str], int] = {}
+        for user_id, collection, _memory_id, _text, _hierarchy, _entries, _pv in prepared:
+            scope_key = (user_id, collection)
+            if scope_key not in scopes:
+                self._write_scope_signature(user_id, collection)
+                scopes[scope_key] = self._published_generation(user_id, collection)
+        by_scope: dict[tuple[str, str], list[int]] = {}
+        for index, item in enumerate(prepared):
+            by_scope.setdefault((item[0], item[1]), []).append(index)
+        operation_ids: list[Optional[str]] = [None] * len(prepared)
+        for (user_id, collection), indexes in by_scope.items():
+            scope_ops = self.state.enqueue_outbox_batch(
+                [
+                    {
+                        "user_id": user_id,
+                        "collection": collection,
+                        "memory_id": prepared[i][2],
+                        "action": "upsert",
+                        "metadata": {"span_count": len(prepared[i][5])},
+                    }
+                    for i in indexes
+                ]
             )
-            self.last_sync["outbox_enqueued"] += 1
+            self.last_sync["outbox_enqueued"] += len(scope_ops)
+            for i, operation_id in zip(indexes, scope_ops, strict=True):
+                operation_ids[i] = operation_id
         try:
             if lease_guard is not None:
                 lease_guard()
@@ -1269,78 +1363,108 @@ class QdrantSpanVectorIndex:
                     f"!= {len(all_pieces)}"
                 )
         except Exception as exc:  # noqa: BLE001
-            for operation_id in operation_ids:
-                self.state.fail_unleased_outbox(operation_id, str(exc), retry=True)
-            self.last_sync["outbox_failed"] += len(operation_ids)
+            all_ops = [op for op in operation_ids if op]
+            failure_counts = self.state.fail_unleased_outbox_batch(
+                all_ops, str(exc), retry=True
+            )
+            self.last_sync["outbox_failed"] += len(all_ops)
+            if failure_counts.get("failed"):
+                self.last_sync["outbox_dead_lettered"] = int(
+                    self.last_sync.get("outbox_dead_lettered", 0)
+                ) + int(failure_counts["failed"])
             raise
         cursor = 0
         counts: dict[tuple[str, str, str], int] = {}
+        completed_ops: set[str] = set()
         try:
-            for index, (
-                user_id,
-                collection,
-                memory_id,
-                text,
-                hierarchy,
-                entries,
-            ) in enumerate(prepared):
-                operation_id = operation_ids[index]
-                item_vectors = list(vectors[cursor : cursor + len(entries)])
-                cursor += len(entries)
-                generation = self._published_generation(user_id, collection)
-                points = self._build_points(
-                    user_id,
-                    collection,
-                    memory_id,
-                    text,
-                    hierarchy,
-                    entries,
-                    item_vectors,
-                    now=now,
-                    generation=generation,
-                )
-                try:
-                    self._replace_points(
+            for (user_id, collection), indexes in by_scope.items():
+                generation = scopes[(user_id, collection)]
+                scope_points: list[Any] = []
+                scope_memory_ids: list[str] = []
+                expected_total = 0
+                for item_index in indexes:
+                    (
+                        _user,
+                        _collection,
+                        memory_id,
+                        text,
+                        hierarchy,
+                        entries,
+                        parent_version,
+                    ) = prepared[item_index]
+                    item_vectors = list(vectors[cursor : cursor + len(entries)])
+                    cursor += len(entries)
+                    points = self._build_points(
                         user_id,
                         collection,
                         memory_id,
-                        points,
+                        text,
+                        hierarchy,
+                        entries,
+                        item_vectors,
+                        now=now,
                         generation=generation,
-                        lease_guard=lease_guard,
+                        parent_version=parent_version,
                     )
-                    after = self._count_points(
-                        self._span_filter(
-                            user_id,
-                            collection=collection,
-                            memory_id=memory_id,
-                            include_signature=True,
-                            index_generation=generation,
-                        )
-                    )
-                    if after != len(points):
-                        raise RuntimeError(
-                            f"Span upsert verification failed for {memory_id}: "
-                            f"expected {len(points)}, found {after}"
-                        )
-                except Exception as exc:  # noqa: BLE001
-                    self.state.fail_unleased_outbox(operation_id, str(exc), retry=True)
-                    self.last_sync["outbox_failed"] += 1
-                    logger.warning(
-                        "Span batch write failed for %s/%s; outbox retained: %s",
+                    scope_memory_ids.append(memory_id)
+                    scope_points.extend(points)
+                    expected_total += len(points)
+                    counts[(user_id, collection, memory_id)] = len(points)
+                if lease_guard is not None:
+                    lease_guard()
+                delete_filter = self._span_filter(
+                    user_id,
+                    collection=collection,
+                    memory_ids=scope_memory_ids,
+                    include_signature=True,
+                    index_generation=generation,
+                )
+                self._delete_by_filter(delete_filter, count_before=False)
+                if lease_guard is not None:
+                    lease_guard()
+                self._upsert_points(scope_points)
+                after = self._count_points(
+                    self._span_filter(
                         user_id,
-                        memory_id,
-                        exc,
+                        collection=collection,
+                        memory_ids=scope_memory_ids,
+                        include_signature=True,
+                        index_generation=generation,
                     )
-                    raise
-                self._complete_unleased_outbox(operation_id)
-                counts[(user_id, collection, memory_id)] = len(points)
+                )
+                if after != expected_total:
+                    raise RuntimeError(
+                        "Span batch upsert verification failed for "
+                        f"{user_id}/{collection}: expected {expected_total}, found {after}"
+                    )
+                scope_ops = [
+                    operation_ids[i]
+                    for i in indexes
+                    if operation_ids[i] is not None
+                ]
+                completed_ids = self.state.complete_unleased_outbox_batch(
+                    [str(op) for op in scope_ops]
+                )
+                self.last_sync["outbox_completed"] += len(completed_ids)
+                completed_ops.update(completed_ids)
+            return counts
         except Exception as exc:  # noqa: BLE001
-            # Remaining already-enqueued rows must stay retryable rather than
-            # looking pending forever with no error recorded.
-            for remaining in operation_ids:
-                self.state.fail_unleased_outbox(remaining, str(exc), retry=True)
+            remaining = [
+                op for op in operation_ids if op and str(op) not in completed_ops
+            ]
+            if remaining:
+                failed_counts = self.state.fail_unleased_outbox_batch(
+                    [str(op) for op in remaining], str(exc), retry=True
+                )
+                self.last_sync["outbox_failed"] += len(remaining)
+                if failed_counts.get("failed"):
+                    self.last_sync["outbox_dead_lettered"] = int(
+                        self.last_sync.get("outbox_dead_lettered", 0)
+                    ) + int(failed_counts["failed"])
+            logger.warning(
+                "Span batch write failed for %s: %s", list(by_scope), exc
+            )
             raise
-        return counts
 
     def _complete_unleased_outbox(self, operation_id: str) -> None:
         if not operation_id:
@@ -1486,6 +1610,76 @@ class QdrantSpanVectorIndex:
             raise
         for _target, operation_id in operation_ids:
             self._complete_unleased_outbox(operation_id)
+        return removed
+
+    def delete_memories_batch(
+        self,
+        user_id: str,
+        collection: str,
+        memory_ids: Sequence[str],
+        *,
+        enqueue_outbox: bool = True,
+        lease_guard: Optional[Callable[[], Any]] = None,
+    ) -> int:
+        """Delete child spans for many memories with one bounded Qdrant filter.
+
+        Used when inline batch writes replace/remove stale derived spans (for
+        example an updated memory that no longer has multi-span hierarchy).
+        Durable delete intents are enqueued and completed once per scope batch,
+        preserving retryability without per-memory round trips.
+        """
+        ids = list(dict.fromkeys(str(item) for item in memory_ids if item))
+        if not ids:
+            return 0
+        operation_ids: list[str] = []
+        if enqueue_outbox:
+            operation_ids = self.state.enqueue_outbox_batch(
+                [
+                    {
+                        "user_id": user_id,
+                        "collection": collection,
+                        "memory_id": memory_id,
+                        "action": "delete",
+                        "metadata": {"reason": "batch_cleanup"},
+                    }
+                    for memory_id in ids
+                ]
+            )
+            self.last_sync["outbox_enqueued"] += len(operation_ids)
+        try:
+            if lease_guard is not None:
+                lease_guard()
+            query_filter = self._span_filter(
+                user_id,
+                collection=collection,
+                memory_ids=ids,
+            )
+            removed = self._delete_by_filter(query_filter)
+            if lease_guard is not None:
+                lease_guard()
+            remaining = self._count_points(query_filter)
+            if remaining != 0:
+                raise RuntimeError(
+                    f"Span batch deletion verification failed for {user_id}/{collection}: "
+                    f"{remaining} points remain"
+                )
+        except Exception as exc:  # noqa: BLE001
+            if operation_ids:
+                counts = self.state.fail_unleased_outbox_batch(
+                    operation_ids, str(exc), retry=True
+                )
+                self.last_sync["outbox_failed"] += len(operation_ids)
+                if counts.get("failed"):
+                    self.last_sync["outbox_dead_lettered"] = int(
+                        self.last_sync.get("outbox_dead_lettered", 0)
+                    ) + int(counts["failed"])
+            logger.warning(
+                "Span batch deletion failed for %s/%s: %s", user_id, collection, exc
+            )
+            raise
+        if operation_ids:
+            completed = self.state.complete_unleased_outbox_batch(operation_ids)
+            self.last_sync["outbox_completed"] += len(completed)
         return removed
 
     def delete_user(self, user_id: str) -> int:
@@ -1698,6 +1892,16 @@ class QdrantSpanVectorIndex:
                     text_sha256=str(payload.get("text_sha256") or ""),
                     index_generation=published_generation,
                     score=score,
+                    parent_version=(
+                        str(payload.get("parent_version"))
+                        if payload.get("parent_version")
+                        else None
+                    ),
+                    parent_text_sha256=(
+                        str(payload.get("parent_text_sha256"))
+                        if payload.get("parent_text_sha256")
+                        else None
+                    ),
                 )
             )
         hits.sort(key=lambda item: (-item.score, item.memory_id, item.span_index))
@@ -1744,6 +1948,48 @@ class QdrantSpanVectorIndex:
         return parents[:top_k_parents]
 
     # -- readiness / status ----------------------------------------------------------
+
+    def initialize_scope_checkpoint(
+        self, user_id: str, collection: str, applied_version: int
+    ) -> bool:
+        """Initialize a fresh scope checkpoint after fully inline-indexed writes.
+
+        Safe only for a fresh tenant whose complete mutation history was proven
+        by the lexical write finalizer and whose inline span writes succeeded.
+        Existing initialized checkpoints are never advanced here; contiguous
+        event sync/rebuild remains authoritative for updates.
+        """
+        version = max(0, int(applied_version))
+        if version <= 0:
+            return False
+        self._write_scope_signature(user_id, collection)
+        state = self.state.get_scope_state(
+            user_id, collection, backend=SPAN_VECTOR_BACKEND_QDRANT
+        )
+        if state is None or state["initialized"]:
+            return False
+        if not (
+            state["span_collection"] == self.span_collection
+            and state["model_id"] == self.model_id
+            and state["dimension"] == self.dimension
+            and int(state.get("index_schema_version") or 1) == SPAN_INDEX_SCHEMA_VERSION
+        ):
+            return False
+        counts = self.state.outbox_counts(user_id=user_id)
+        if any(int(counts.get(key) or 0) for key in ("pending", "in_progress", "failed")):
+            return False
+        try:
+            self.state.apply_checkpoint(
+                user_id,
+                collection,
+                expected_previous_version=0,
+                new_version=version,
+                initialized=True,
+                backend=SPAN_VECTOR_BACKEND_QDRANT,
+            )
+            return True
+        except SpanIndexStateConflict:
+            return False
 
     def indexing_status(
         self,
@@ -3101,6 +3347,11 @@ class QdrantSpanVectorIndex:
                     list(vectors),
                     now=now,
                     generation=generation,
+                    parent_version=(
+                        str(payload.get("updated_at"))
+                        if payload.get("updated_at")
+                        else None
+                    ),
                 )
                 self._replace_points(
                     user_id, collection, memory_id, points, generation=generation
