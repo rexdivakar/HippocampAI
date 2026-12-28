@@ -184,6 +184,7 @@ _ENV_KEYS = (
     "WEIGHT_RECENCY",
     "WEIGHT_IMPORTANCE",
     "ENABLE_TELEMETRY",
+    "ENABLE_SPAN_VECTORS",
 )
 
 
@@ -219,6 +220,7 @@ def engine_settings(engine: Any) -> dict[str, Any]:
         "rerank_concurrency",
         "retrieval_search_workers",
         "retrieval_excerpt_max_chars",
+        "enable_span_vectors",
         "weight_sim",
         "weight_rerank",
         "weight_recency",

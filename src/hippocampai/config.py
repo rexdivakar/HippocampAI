@@ -142,6 +142,10 @@ class Config(BaseSettings):
     lexical_cache_kib: int = Field(
         default=32768, ge=64, le=262144, validation_alias="LEXICAL_CACHE_KIB"
     )
+    enable_span_vectors: bool = Field(default=False, validation_alias="ENABLE_SPAN_VECTORS")
+    span_vector_db_path: Optional[str] = Field(
+        default=None, validation_alias="SPAN_VECTOR_DB_PATH"
+    )
     bm25_max_bytes: int = Field(
         default=64 * 1024 * 1024, ge=1024, validation_alias="BM25_MAX_BYTES"
     )

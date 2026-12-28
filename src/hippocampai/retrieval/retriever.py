@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from threading import RLock
-from typing import TYPE_CHECKING, Any, Callable, Optional, cast
+from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence, cast
 
 import numpy as np
 
@@ -25,7 +25,11 @@ from hippocampai.retrieval.identifiers import (
     exact_identifier_score,
     extract_identifiers,
 )
-from hippocampai.retrieval.lexical_store import PersistentLexicalStore
+from hippocampai.retrieval.lexical_store import (
+    LexicalCheckpointConflict,
+    PersistentLexicalStore,
+)
+from hippocampai.retrieval.query_plan import analyze_query, temporal_match_score
 from hippocampai.retrieval.rerank import Reranker, RerankTimeoutError
 from hippocampai.retrieval.router import QueryRouter
 from hippocampai.retrieval.rrf import reciprocal_rank_fusion
@@ -182,7 +186,10 @@ class HybridRetriever:
         session_neighbor_boost: float = 0.15,
         session_neighbor_radius: int = 2,
         session_neighbor_decay: float = 0.9,
+        session_neighbor_candidates: bool = False,
+        session_neighbor_candidate_weight: float = 0.85,
         excerpt_max_chars: int = 1800,
+        span_index: Optional[Any] = None,
     ):
         self.qdrant = qdrant_store
         self.embedder = embedder
@@ -217,7 +224,12 @@ class HybridRetriever:
         self.session_neighbor_boost = max(0.0, float(session_neighbor_boost))
         self.session_neighbor_radius = max(0, int(session_neighbor_radius))
         self.session_neighbor_decay = max(0.0, min(1.0, float(session_neighbor_decay)))
+        self.session_neighbor_candidates = bool(session_neighbor_candidates)
+        self.session_neighbor_candidate_weight = max(
+            0.0, min(1.0, float(session_neighbor_candidate_weight))
+        )
         self.excerpt_max_chars = max(0, int(excerpt_max_chars))
+        self._span_index = span_index
         if calibration_path:
             from hippocampai.retrieval.calibration import CalibrationArtifact, PreRerankCalibrator
 
@@ -245,6 +257,7 @@ class HybridRetriever:
             "changed_ids": 0,
             "fetch_failures": 0,
             "version_gap_fallbacks": 0,
+            "in_band_initializations": 0,
         }
         # Optional bounded concurrency across independent collection searches.
         self.search_workers = max(1, int(search_workers))
@@ -417,6 +430,13 @@ class HybridRetriever:
         if store is not None:
             store.close()
             self._lexical_store = None
+        span_index = getattr(self, "_span_index", None)
+        if span_index is not None and hasattr(span_index, "close"):
+            try:
+                span_index.close()
+            except Exception:  # noqa: BLE001
+                logger.debug("Could not close span vector index", exc_info=True)
+            self._span_index = None
 
     def reset_persistent_lexical(self, user_id: Optional[str] = None) -> None:
         """Clear persisted lexical state for a tenant (test/benchmark/rebuild helper)."""
@@ -437,6 +457,15 @@ class HybridRetriever:
                 store._conn.rollback()
         else:
             store.delete_user(user_id)
+        span_index = getattr(self, "_span_index", None)
+        if span_index is not None:
+            try:
+                if user_id is None:
+                    span_index.clear()
+                else:
+                    span_index.delete_user(user_id)
+            except Exception:  # noqa: BLE001
+                logger.warning("Could not clear span vectors during lexical reset", exc_info=True)
 
     def _fetch_points_for_lexical(
         self, collections: list[str], ids: list[str]
@@ -492,9 +521,22 @@ class HybridRetriever:
         store = self._lexical_store
         assert store is not None
         try:
-            for collection, docs in docs_by_collection.items():
-                store.replace_corpus(user_id, collection, docs)
-            store.mark_synced(user_id, applied_version=current_version, initialized=True)
+            store.replace_all_corpora(
+                user_id,
+                docs_by_collection,
+                applied_version=current_version,
+            )
+            if self._span_index is not None:
+                try:
+                    self._span_index.delete_user(user_id)
+                    span_items = [
+                        (doc_id, text, collection, user_id, payload)
+                        for collection, docs in docs_by_collection.items()
+                        for doc_id, text, payload in docs
+                    ]
+                    self._index_span_vectors_batch(span_items)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Span vector bootstrap failed for %s: %s", user_id, exc)
             return True
         except Exception as exc:  # noqa: BLE001
             logger.warning("Persistent lexical bootstrap apply failed for %s: %s", user_id, exc)
@@ -602,14 +644,40 @@ class HybridRetriever:
                             bucket_docs.append((memory_id, text, payload))
                 self.last_lexical_sync["event_batches"] += 1
                 self.last_lexical_sync["changed_ids"] += changed_count
-                store.apply_changes(
-                    user_id,
-                    deletes=deleted,
-                    upserts=upserts,
-                    applied_version=last_version,
-                )
+                try:
+                    store.apply_changes(
+                        user_id,
+                        deletes=deleted,
+                        upserts=upserts,
+                        applied_version=last_version,
+                        expected_previous_version=applied,
+                        allow_initialize=False,
+                    )
+                except LexicalCheckpointConflict as exc:
+                    # Another process advanced/rewrote the shared lexical
+                    # checkpoint concurrently. Documents and checkpoint rolled
+                    # back together; the next recall reloads state and retries.
+                    logger.warning(
+                        "Lexical checkpoint conflict for %s at version %d: %s",
+                        user_id,
+                        applied,
+                        exc,
+                    )
+                    return
                 applied = last_version
                 batches += 1
+                if self._span_index is not None:
+                    for deleted_id, deleted_collection in deleted:
+                        self._delete_span_vectors(
+                            [deleted_id], deleted_collection, user_id
+                        )
+                    span_items = [
+                        (doc_id, text, collection_name, user_id, payload)
+                        for collection_name, docs in upserts.items()
+                        for doc_id, text, payload in docs
+                    ]
+                    if span_items:
+                        self._index_span_vectors_batch(span_items)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Persistent lexical sync failed for %s: %s", user_id, exc)
 
@@ -690,38 +758,216 @@ class HybridRetriever:
                 )
         return removed
 
-    def mark_lexical_synced(self, user_id: str, applied_version: int) -> None:
-        """Persist the lexical checkpoint after an in-band ownership write.
+    def finalize_lexical_write(self, user_id: str) -> bool:
+        """Optionally initialize an empty tenant lexical checkpoint after a write.
 
-        Write paths already insert the full text/payload snapshot into the
-        lexical store. Advancing the sync checkpoint avoids a full Qdrant scroll
-        bootstrap on the tenant's first recall.
+        Never advances an existing checkpoint past mutation events and never
+        initializes a tenant unless the lexical snapshot provably matches the
+        complete durable mutation history and Qdrant's active point count.
+        Existing initialized tenants are left to contiguous event sync on recall;
+        legacy/unverifiable tenants fall back to a full bootstrap. Returns True
+        only when a fresh checkpoint was initialized.
         """
         store = self._lexical_store
-        if store is None:
-            return
+        durable = self._mutation_store
+        if store is None or durable is None:
+            return False
+        if not (
+            hasattr(durable, "get_user_write_version")
+            and hasattr(durable, "get_change_events_since")
+        ):
+            return False
+        count_filtered = getattr(self.qdrant, "count_filtered", None)
+        if not callable(count_filtered):
+            return False
+        state = store.get_sync_state(user_id)
+        if state["initialized"]:
+            return False
         try:
-            store.mark_synced(
-                user_id,
-                applied_version=max(0, int(applied_version)),
-                initialized=True,
+            current = int(durable.get_user_write_version(user_id))
+            if current <= 0:
+                return False
+            events = durable.get_change_events_since(user_id, 0, limit=min(current + 1, 5001))
+            if len(events) != current:
+                return False
+            collections = [
+                self.qdrant.collection_facts,
+                self.qdrant.collection_prefs,
+            ]
+            expected_ids: dict[str, set[str]] = {collection: set() for collection in collections}
+            expected_version = 1
+            for event in events:
+                if int(event.get("version") or 0) != expected_version:
+                    return False
+                expected_version += 1
+                if event.get("deleted") or event.get("operation") not in {"create", "update"}:
+                    return False
+                collection = str(event.get("collection") or "")
+                if collection not in expected_ids:
+                    return False
+                expected_ids[collection].add(str(event.get("memory_id") or ""))
+            if sum(len(ids) for ids in expected_ids.values()) != current:
+                return False
+            local_ids: dict[str, set[str]] = {}
+            for collection in collections:
+                local_ids[collection] = {
+                    doc_id
+                    for doc_id, _text in store.list_documents(user_id, collection)
+                }
+                if local_ids[collection] != expected_ids[collection]:
+                    return False
+            qdrant_counts: dict[str, int] = {}
+            for collection in collections:
+                qdrant_counts[collection] = int(
+                    count_filtered(collection, {"user_id": user_id}, exact=True)
+                )
+                if qdrant_counts[collection] != len(local_ids[collection]):
+                    return False
+            if sum(qdrant_counts.values()) <= 0:
+                return False
+            initialized = store.initialize_checkpoint_if_uninitialized(
+                user_id, applied_version=current
             )
-        except Exception as exc:  # noqa: BLE001 - durable event sync heals later
-            logger.warning("Could not advance lexical checkpoint for %s: %s", user_id, exc)
+            if initialized:
+                self.last_lexical_sync["in_band_initializations"] = (
+                    int(self.last_lexical_sync.get("in_band_initializations", 0)) + 1
+                )
+            return initialized
+        except Exception as exc:  # noqa: BLE001 - fallback bootstrap remains correct
+            logger.warning("Could not verify fresh lexical checkpoint for %s: %s", user_id, exc)
+            return False
+
+    def _index_span_vectors_batch(
+        self, items: Sequence[tuple[Any, ...]]
+    ) -> int:
+        """Best-effort batch indexing of child-span vectors for multi-span memories.
+
+        Single-span records need no extra child index because their parent dense
+        vector already represents the identical span. Stale/missing hierarchies
+        are skipped by SpanVectorIndex; failures never fail lexical writes.
+        """
+        span_index = self._span_index
+        if span_index is None or not items:
+            return 0
+        prepared: list[tuple[str, str, str, str, dict[str, Any]]] = []
+        for memory_id, text, collection, user_id, payload in items:
+            if user_id is None or not isinstance(payload, dict):
+                continue
+            hierarchy = payload.get("hierarchy")
+            if not isinstance(hierarchy, dict):
+                metadata = payload.get("metadata")
+                hierarchy = metadata.get("hierarchy") if isinstance(metadata, dict) else None
+            if not isinstance(hierarchy, dict):
+                continue
+            nodes = hierarchy.get("nodes")
+            if not isinstance(nodes, list) or len(nodes) < 2:
+                continue
+            prepared.append((str(user_id), str(collection), str(memory_id), str(text), hierarchy))
+        if not prepared:
+            return 0
+        try:
+            counts = span_index.upsert_memory_spans_batch(prepared, self.embedder.encode)
+            return sum(counts.values())
+        except Exception as exc:  # noqa: BLE001 - optional derived index, lexical is source of truth
+            logger.warning("Span vector indexing failed (ignored): %s", exc)
+            return 0
+
+    def _delete_span_vectors(
+        self, memory_ids: list[str], collection: Optional[str], user_id: Optional[str]
+    ) -> None:
+        span_index = self._span_index
+        if span_index is None or not user_id:
+            return
+        for memory_id in memory_ids:
+            try:
+                span_index.delete_memory(str(user_id), str(memory_id), collection)
+            except Exception:  # noqa: BLE001
+                logger.warning("Span vector deletion failed for %s", memory_id)
+
+    def _search_span_vector_candidates(
+        self,
+        all_candidates: list[tuple[str, dict]],
+        query_vector: Optional[list[float]],
+        final_filters: dict,
+        collections: list[str],
+        *,
+        k: int,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Search child spans and merge missing parent memories into candidates."""
+        span_index = self._span_index
+        if span_index is None or query_vector is None:
+            return {}
+        user_id = str(final_filters.get("user_id") or "")
+        if not user_id:
+            return {}
+        hits_by_doc: dict[str, list[dict[str, Any]]] = {}
+        parent_scores: dict[str, float] = {}
+        missing_by_collection: dict[str, list[str]] = {}
+        existing_ids = {doc_id for doc_id, _payload in all_candidates}
+        try:
+            for collection in collections:
+                parents = span_index.search_parent_spans(
+                    user_id,
+                    collection,
+                    query_vector,
+                    top_k_parents=min(max(k * 2, 8), 32),
+                    max_spans_per_parent=4,
+                )
+                for parent in parents:
+                    memory_id = str(parent.get("memory_id") or "")
+                    spans = parent.get("spans")
+                    if not memory_id or not isinstance(spans, list) or not spans:
+                        continue
+                    hits_by_doc[memory_id] = spans
+                    cosine = max(0.0, min(1.0, float(parent.get("score", 0.0))))
+                    parent_scores[memory_id] = max(
+                        parent_scores.get(memory_id, 0.0), min(1.0, 0.4 + 0.6 * cosine)
+                    )
+                    if memory_id not in existing_ids:
+                        missing_by_collection.setdefault(collection, []).append(memory_id)
+            for collection, missing_ids in missing_by_collection.items():
+                if not missing_ids:
+                    continue
+                try:
+                    points = self.qdrant.get_many(collection, missing_ids)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Span vector parent hydration failed: %s", exc)
+                    continue
+                for result in points:
+                    doc_id = str(result.get("id") or "")
+                    payload = result.get("payload")
+                    if (
+                        doc_id
+                        and isinstance(payload, dict)
+                        and self._matches_filters(payload, final_filters)
+                        and is_active_payload(payload)
+                        and doc_id not in existing_ids
+                    ):
+                        existing_ids.add(doc_id)
+                        all_candidates.append(
+                            (
+                                doc_id,
+                                {
+                                    "id": doc_id,
+                                    "payload": payload,
+                                    "score": parent_scores.get(doc_id, 0.4),
+                                },
+                            )
+                        )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Span vector search failed (ignored): %s", exc)
+        return hits_by_doc
 
     def add_many_to_corpus(
         self,
         items: list[Any],
-        *,
-        applied_versions: Optional[dict[str, int]] = None,
     ) -> None:
         """Append many newly stored memories, batching persistent lexical writes.
 
         Items are ``(id, text, collection, user_id)`` or
-        ``(id, text, collection, user_id, payload_snapshot)``. When
-        ``applied_versions`` is supplied for the touched tenants, the lexical
-        sync checkpoint advances immediately so the first recall does not pay a
-        full collection scroll.
+        ``(id, text, collection, user_id, payload_snapshot)``. Local writes never
+        advance the checkpoint directly; callers may follow with
+        ``finalize_lexical_write`` for safe fresh-tenant initialization.
         """
         if not items:
             return
@@ -754,10 +1000,8 @@ class HybridRetriever:
                     for memory_id, text, _payload in docs:
                         if memory_id not in existing_ids:
                             corpus.append((memory_id, text))
-            if applied_versions:
-                for user_id in touched_users:
-                    if user_id in applied_versions:
-                        self.mark_lexical_synced(user_id, applied_versions[user_id])
+            if self._span_index is not None:
+                self._index_span_vectors_batch(parsed)
             return
         for memory_id, text, collection, user_id, _payload in parsed:
             self.add_to_corpus(memory_id, text, collection, user_id=user_id)
@@ -776,6 +1020,12 @@ class HybridRetriever:
         updated; other owners' writes are picked up from Qdrant on their next
         recall. Legacy unscoped calls target the active legacy attributes.
         """
+        if self._span_index is not None and user_id is not None:
+            self._delete_span_vectors([memory_id], collection, user_id)
+            if payload is not None:
+                self._index_span_vectors_batch(
+                    [(memory_id, text, collection, user_id, payload)]
+                )
         if self._lexical_store is not None and user_id is not None:
             self._lexical_store.upsert(user_id, collection, memory_id, text, payload)
             if self._bm25_owner == user_id:
@@ -839,8 +1089,15 @@ class HybridRetriever:
         text: str,
         collection: str,
         user_id: Optional[str] = None,
+        payload: Optional[dict[str, Any]] = None,
     ) -> None:
         """Replace a memory's text in the BM25 corpus after it changed in Qdrant."""
+        if self._span_index is not None and user_id is not None:
+            self._delete_span_vectors([memory_id], collection, user_id)
+            if payload is not None:
+                self._index_span_vectors_batch(
+                    [(memory_id, text, collection, user_id, payload)]
+                )
         if self._lexical_store is not None and user_id is not None:
             self._lexical_store.upsert(user_id, collection, memory_id, text, None)
             if self._bm25_owner == user_id:
@@ -896,6 +1153,8 @@ class HybridRetriever:
         user_id: Optional[str] = None,
     ) -> None:
         """Drop memories from the BM25 corpus after they were deleted from Qdrant."""
+        if self._span_index is not None and user_id is not None:
+            self._delete_span_vectors(memory_ids, collection, user_id)
         if self._lexical_store is not None and user_id is not None:
             for memory_id in memory_ids:
                 self._lexical_store.delete(user_id, memory_id, collection)
@@ -1249,9 +1508,11 @@ class HybridRetriever:
         search_mode: SearchMode,
         candidate_limit: Optional[int] = None,
         identifiers: Optional[list[str]] = None,
+        lexical_query: Optional[str] = None,
     ) -> list[tuple[str, dict]]:
         """Search a single collection and return candidates."""
         limit = max(1, int(candidate_limit or self.top_k_qdrant))
+        lexical_text = lexical_query or query
         vector_results: list[dict] = []
         vector_ranking: list[tuple[str, float]] = []
         needs_vector = (
@@ -1291,7 +1552,7 @@ class HybridRetriever:
                 lexical_rows = self._lexical_store.search(
                     final_filters["user_id"],
                     collection,
-                    query,
+                    lexical_text,
                     top_k=limit,
                     identifiers=identifiers,
                 )
@@ -1307,7 +1568,7 @@ class HybridRetriever:
             else:
                 bm25_ranking = self._perform_bm25_search(
                     collection,
-                    query,
+                    lexical_text,
                     final_filters["user_id"],
                     top_k=limit,
                     identifiers=identifiers,
@@ -1396,6 +1657,7 @@ class HybridRetriever:
         search_mode: SearchMode,
         candidate_limit: Optional[int] = None,
         identifiers: Optional[list[str]] = None,
+        lexical_query: Optional[str] = None,
     ) -> list[list[tuple[str, dict]]]:
         """Search collections with a reused bounded executor while preserving order."""
         if self.search_workers <= 1 or len(collections) <= 1:
@@ -1408,6 +1670,7 @@ class HybridRetriever:
                     search_mode,
                     candidate_limit=candidate_limit,
                     identifiers=identifiers,
+                    lexical_query=lexical_query,
                 )
                 for collection in collections
             ]
@@ -1422,12 +1685,15 @@ class HybridRetriever:
                 search_mode,
                 candidate_limit,
                 identifiers,
+                lexical_query,
             )
             for collection in collections
         ]
         return [future.result() for future in futures]
 
-    def _profile_budget(self, k: int, profile: Optional[str] = None) -> tuple[int, int, int]:
+    def _profile_budget(
+        self, k: int, profile: Optional[str] = None, plan: Optional[Any] = None
+    ) -> tuple[int, int, int]:
         """Return (candidate_limit, initial_rerank_cap, escalation_cap).
 
         Fast is a low-fanout dense/exact path that skips graph/rerank work;
@@ -1457,6 +1723,9 @@ class HybridRetriever:
                 cap = min(configured_cap, cap)
         else:
             cap = min(configured_cap, 60) if configured_cap > 0 else 0
+        if plan is not None and getattr(plan, "requires_deeper_rerank", False):
+            deeper_cap = min(configured_cap, 60) if configured_cap > 0 else cap
+            cap = max(cap, deeper_cap)
         initial = min(cap, max(10, k * 3)) if cap > 0 else 0
         return candidate_limit, initial, 0
 
@@ -1488,6 +1757,96 @@ class HybridRetriever:
         if extract_identifiers(query):
             return "fast"
         return "balanced"
+
+    def _expand_session_neighbor_candidates(
+        self,
+        all_candidates: list[tuple[str, dict]],
+        final_filters: dict,
+        collections: list[str],
+        *,
+        anchor_limit: int = 3,
+    ) -> int:
+        """Hydrate adjacent-turn candidates around top multi-turn session hits.
+
+        Lexical/vector candidate pools can omit an adjacent turn that supplies
+        the answer context (e.g. a user/assistant pair or follow-up detail).
+        This fetches at most ``2 * anchor_limit`` neighbours from the durable
+        lexical store and gives them a decayed inherited candidate score so they
+        compete for the existing bounded rerank slots without increasing the
+        rerank pair budget. Single-record sessions (session-mode datasets) are
+        untouched.
+        """
+        store = self._lexical_store
+        if store is None or not all_candidates or anchor_limit <= 0:
+            return 0
+        user_id = str(final_filters.get("user_id") or "")
+        if not user_id:
+            return 0
+        existing_ids = {doc_id for doc_id, _ in all_candidates}
+        ranked = sorted(
+            all_candidates,
+            key=lambda item: float(item[1].get("score", 0.0)),
+            reverse=True,
+        )
+        anchors: list[tuple[str, str, float]] = []
+        seen_sessions: set[str] = set()
+        for doc_id, result in ranked:
+            payload = result.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            session_id = payload.get("session_id")
+            if not isinstance(session_id, str) or not session_id:
+                continue
+            if session_id in seen_sessions:
+                continue
+            seen_sessions.add(session_id)
+            anchors.append((doc_id, session_id, float(result.get("score", 0.0))))
+            if len(anchors) >= anchor_limit:
+                break
+        if not anchors:
+            return 0
+        added = 0
+        for anchor_id, session_id, anchor_score in anchors:
+            for collection in collections:
+                neighbors = store.session_neighbors(
+                    user_id,
+                    collection,
+                    session_id,
+                    {anchor_id},
+                    radius=1,
+                    limit=4,
+                )
+                if not neighbors:
+                    continue
+                for row in neighbors:
+                    doc_id = str(row["doc_id"])
+                    if doc_id in existing_ids:
+                        continue
+                    payload = row.get("payload")
+                    if (
+                        not isinstance(payload, dict)
+                        or not self._matches_filters(payload, final_filters)
+                        or not is_active_payload(payload)
+                    ):
+                        continue
+                    distance = max(1, int(row.get("distance", 1)))
+                    inherited = anchor_score * (
+                        self.session_neighbor_candidate_weight ** distance
+                    )
+                    existing_ids.add(doc_id)
+                    all_candidates.append(
+                        (
+                            doc_id,
+                            {
+                                "id": doc_id,
+                                "payload": payload,
+                                "score": max(0.0, min(1.0, inherited)),
+                            },
+                        )
+                    )
+                    added += 1
+                break
+        return added
 
     @staticmethod
     def _is_multi_session_query(query: str) -> bool:
@@ -1571,6 +1930,7 @@ class HybridRetriever:
         if k <= 0:
             return []
         effective_profile = self._resolve_profile(query, profile)
+        plan = analyze_query(query)
         rerank_was_requested = enable_reranking
         routed_collections = self._route_to_collections(query)
         if effective_profile == "fast":
@@ -1620,14 +1980,26 @@ class HybridRetriever:
             logger.debug("Intent adjustments for query: %s", intent_adjustments)
         else:
             effective_weights = base_weights
+        if plan.knowledge_update:
+            effective_weights = {
+                **effective_weights,
+                "recency": max(float(effective_weights.get("recency", 0.0)), 0.06),
+            }
 
-        candidate_limit, initial_rerank, escalation_cap = self._profile_budget(k, effective_profile)
+        candidate_limit, initial_rerank, escalation_cap = self._profile_budget(
+            k, effective_profile, plan
+        )
         identifiers = extract_identifiers(query)
 
         query_vector = None
         if search_mode in [SearchMode.HYBRID, SearchMode.VECTOR_ONLY, SearchMode.GRAPH_HYBRID]:
             stage_start = time.perf_counter()
-            query_vector = self.embedder.encode_single(query)
+            embedding_text = (
+                plan.lexical_query
+                if plan.multi_hop and plan.lexical_query and plan.lexical_query != query
+                else query
+            )
+            query_vector = self.embedder.encode_single(embedding_text)
             _observe_retrieval_stage("embedding", stage_start)
 
         graph_scores: dict[str, float] = {}
@@ -1661,6 +2033,7 @@ class HybridRetriever:
             _observe_retrieval_stage("lexical_sync", stage_start)
         max_replenish_budget = min(max(self.top_k_qdrant * 4, candidate_limit), 2000)
         all_candidates: list[tuple[str, dict]] = []
+        span_hits_by_doc: dict[str, list[dict[str, Any]]] = {}
         replenish_rounds = 0
         while True:
             collection_results = self._search_collections(
@@ -1671,6 +2044,7 @@ class HybridRetriever:
                 search_mode,
                 candidate_limit=candidate_limit,
                 identifiers=identifiers,
+                lexical_query=(plan.lexical_query if plan.multi_hop else None),
             )
             all_candidates = []
             searched_collections = list(primary_collections)
@@ -1699,6 +2073,7 @@ class HybridRetriever:
                     search_mode,
                     candidate_limit=max(candidate_limit, k),
                     identifiers=identifiers,
+                    lexical_query=(plan.lexical_query if plan.multi_hop else None),
                 )
                 searched_collections.extend(fallback_collections)
                 for candidates in fallback_results:
@@ -1707,6 +2082,39 @@ class HybridRetriever:
                         for candidate in candidates
                         if is_active_payload(candidate[1]["payload"])
                     )
+
+            if (
+                self.session_neighbor_candidates
+                and self._lexical_store is not None
+                and not (
+                    max_per_session is not None
+                    or self.max_per_session > 0
+                    or max_per_type is not None
+                    or self.max_per_type > 0
+                )
+            ):
+                stage_start = time.perf_counter()
+                self._expand_session_neighbor_candidates(
+                    all_candidates,
+                    final_filters,
+                    searched_collections,
+                )
+                _observe_retrieval_stage("session_neighbor_expand", stage_start)
+
+            if (
+                self._span_index is not None
+                and vector_list is not None
+                and search_mode in (SearchMode.HYBRID, SearchMode.VECTOR_ONLY)
+            ):
+                stage_start = time.perf_counter()
+                span_hits_by_doc = self._search_span_vector_candidates(
+                    all_candidates,
+                    vector_list,
+                    final_filters,
+                    searched_collections,
+                    k=k,
+                )
+                _observe_retrieval_stage("span_vector_search", stage_start)
 
             if search_mode == SearchMode.GRAPH_HYBRID and graph_scores:
                 stage_start = time.perf_counter()
@@ -1740,6 +2148,7 @@ class HybridRetriever:
                     ]
                     for doc_id in excluded:
                         graph_scores.pop(doc_id, None)
+                        span_hits_by_doc.pop(doc_id, None)
 
             if (
                 visibility_filter is None
@@ -1933,6 +2342,12 @@ class HybridRetriever:
                 feedback_score=feedback_scores.get(doc_id),
             )
 
+            temporal_bonus = 0.0
+            scoring_temporal_terms = plan.scoring_temporal_terms
+            if scoring_temporal_terms:
+                temporal_bonus = 0.02 * temporal_match_score(scoring_temporal_terms, text)
+                if temporal_bonus > 0:
+                    final_score = min(1.0, final_score + temporal_bonus)
             mem_type = payload.get("type", "fact")
             created_at = parse_iso_datetime(payload["created_at"])
             memory = Memory(
@@ -1975,7 +2390,12 @@ class HybridRetriever:
                     "rerank_gate_threshold": gate_threshold,
                     "intent_adjustments": intent_adjustments,
                     "profile": effective_profile,
+                    "query_plan": plan.summary(),
+                    "temporal_bonus": temporal_bonus,
                 }
+                span_evidence = span_hits_by_doc.get(doc_id)
+                if span_evidence:
+                    breakdown["span_evidence"] = span_evidence
                 if duplicate_ids_by_doc.get(doc_id):
                     breakdown["duplicate_ids"] = sorted(set(duplicate_ids_by_doc[doc_id]))
                     breakdown["duplicate_sources"] = duplicate_sources_by_doc.get(
@@ -2074,7 +2494,7 @@ class HybridRetriever:
         final_limit = k if self.top_k_final <= 0 else min(k, self.top_k_final)
         session_cap = self.max_per_session if max_per_session is None else int(max_per_session)
         distinct_sessions = {result.memory.session_id for result in results}
-        multi_session_query = self._is_multi_session_query(query)
+        multi_session_query = self._is_multi_session_query(query) or plan.comparison
         soft_diversify = (
             max_per_session is None
             and self.max_per_session <= 0
@@ -2130,6 +2550,7 @@ class HybridRetriever:
                 query,
                 candidate_map,
                 enable_score_breakdown=enable_score_breakdown,
+                span_hits_by_doc=span_hits_by_doc,
             )
         return results
 
@@ -2140,6 +2561,7 @@ class HybridRetriever:
         candidate_map: dict[str, dict[str, Any]],
         *,
         enable_score_breakdown: bool = True,
+        span_hits_by_doc: Optional[dict[str, list[dict[str, Any]]]] = None,
     ) -> list[RetrievalResult]:
         """Bound final returned text with canonical or deterministic span excerpts.
 
@@ -2169,9 +2591,21 @@ class HybridRetriever:
             }
             if not payload.get("hierarchy") and isinstance(result.memory.hierarchy, dict):
                 payload = {**payload, "hierarchy": result.memory.hierarchy}
+            preferred_span_ids: list[str] = []
+            if span_hits_by_doc:
+                preferred_span_ids = [
+                    str(span.get("span_id"))
+                    for span in span_hits_by_doc.get(result.memory.id, [])
+                    if span.get("span_id")
+                ][:4]
             selection = None
             if isinstance(payload.get("hierarchy"), dict):
-                selection = select_hierarchy_excerpt(payload, query, self.excerpt_max_chars)
+                selection = select_hierarchy_excerpt(
+                    payload,
+                    query,
+                    self.excerpt_max_chars,
+                    preferred_span_ids=preferred_span_ids or None,
+                )
             if selection is not None:
                 display_text, hierarchy_excerpt = selection
             else:
@@ -2182,6 +2616,7 @@ class HybridRetriever:
                     self.excerpt_max_chars,
                     user_id=result.memory.user_id,
                     session_id=result.memory.session_id,
+                    preferred_span_ids=preferred_span_ids or None,
                 )
                 if rebuilt is not None:
                     display_text, hierarchy_excerpt = rebuilt

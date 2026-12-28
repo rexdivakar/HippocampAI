@@ -2,6 +2,53 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-27 — Phase 37: correctness, lexical checkpoint integrity and retrieval intelligence
+
+### Fixed
+- `bench/eval/harness.py` token-budget coverage now scores all selected documents
+  at the actual cutoff (not only rank 1) and validates/trims against the exact
+  serialized `"- <text>"` context; reports `context_tokens_within_budget`,
+  `selected_results_cutoff` and `serialized_context_tokens`.
+- Persistent lexical sync checkpoints can only advance through contiguous
+  mutation events applied atomically (documents + checkpoint in one SQLite
+  transaction). Removed direct write-path checkpoint advancement; fresh tenants
+  initialize only when complete event history, local snapshot document IDs and
+  Qdrant active counts all match (`finalize_lexical_write`). Added checkpoint CAS
+  conflict handling, atomic multi-collection bootstrap replacement, monotonic
+  `mark_synced`, out-of-order/gap/crash/multiprocess/restart/deletion tests.
+- Prompt-injection prefilter preserves all regex/IGNORECASE and flexible Unicode
+  whitespace matches, with an ASCII lowercase fast path that is semantically
+  identical to the full patterns and differential/property tests.
+- Batch completion semantics audited: repeated `complete_operations_batch` is
+  idempotent for already-completed records while still atomically validating
+  leases/fencing/versions for pending items; non-batch/PostgreSQL coordinator
+  fallback compensates earlier reservations when a later reservation fails;
+  `add_memories` completes succeeded Qdrant writes before raising failed items.
+
+### Added
+- Deterministic query planner (`retrieval/query_plan.py`): conjunctive/compare
+  decomposition, entity/alias extraction, temporal and knowledge-update cues,
+  evidence-aware diversity ordering; retriever applies selective deeper rerank
+  only to genuinely multi-clause comparison queries, lexical query expansion,
+  absolute-date temporal bonuses and knowledge-update recency weighting, and
+  records both plan and bonus in result breakdowns.
+- Independently searchable child-span vector index (`hierarchy/span_index.py`,
+  opt-in `ENABLE_SPAN_VECTORS=false`): SQLite exact cosine over span offsets with
+  SHA-256 verification, batch span embedding, tenant/collection scoping, parent
+  candidate hydration, deletion/bootstrap/event-sync maintenance, and
+  multi-span preferred excerpts with exact-source provenance (`char_ranges`,
+  `multi_span_joined`). New `preload_reranker()` readiness helper.
+- Lexical FTS5 ranking now fuses exact-token and Porter-stemmed BM25 strengths by
+  per-document maximum (normalized) instead of additive reciprocal ranks; fixes
+  common-token double counting so stemmed rare terms rank correctly.
+- Ingestion write-path micro-optimizations: ASCII prompt-injection fast scan,
+  precompiled semantic category/topic patterns and one shared lowercase pass;
+  `lexical_docs` schema v3 adds `session_id` + index (auto-migrated) for bounded
+  session-neighbour lookup. `tests/test_phase37_correctness.py` (12 tests) and
+  `tests/test_phase37_retrieval_intelligence.py` (8 tests).
+- Measured opt-in session-neighbour candidate expansion regressed LoCoMo
+  (Recall@5 0.6076 -> 0.5991); kept off by default and documented honestly.
+
 ## 2026-12-27 — Phase 36: ingestion throughput optimizations
 
 ### Added

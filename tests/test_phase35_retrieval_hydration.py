@@ -397,12 +397,15 @@ def test_write_path_lexical_checkpoint_skips_bootstrap_scroll(tmp_path):
 
     class _ScrollQdrant(_HydratingQdrant):
         def __init__(self) -> None:
-            super().__init__({})
+            super().__init__({"doc-1": payload})
             self.scroll_calls = 0
 
         def scroll_all(self, collection_name, filters=None, page_size=1000, max_points=None):
             self.scroll_calls += 1
             return []
+
+        def count_filtered(self, collection_name, filters=None, *, exact=True):
+            return len(self.points) if collection_name == self.collection_facts else 0
 
     qdrant = _ScrollQdrant()
     retriever = HybridRetriever(
@@ -414,32 +417,41 @@ def test_write_path_lexical_checkpoint_skips_bootstrap_scroll(tmp_path):
     )
     store = retriever._lexical_store
     assert store is not None
-    retriever.add_many_to_corpus(
-        [("doc-1", text, "facts", "alice", payload)],
-        applied_versions={"alice": 2},
-    )
-    assert store.get_sync_state("alice") == {"applied_version": 2, "initialized": True}
+    retriever.add_many_to_corpus([("doc-1", text, "facts", "alice", payload)])
     snapshot = store.get_payload_many("alice", "facts", ["doc-1"])["doc-1"]
     assert snapshot["text"] == text
     assert "hierarchy" not in snapshot
 
     class _Mutation:
         def get_user_write_version(self, user_id):
-            return 2
+            return 1
 
         def get_change_events_since(self, user_id, applied, limit=1000):
-            raise AssertionError("checkpoint match must short-circuit event sync")
+            return [
+                {
+                    "version": 1,
+                    "memory_id": "doc-1",
+                    "collection": "facts",
+                    "operation": "create",
+                    "deleted": False,
+                }
+            ]
 
     retriever.configure_lexical_sync(_Mutation())
+    # Safe fresh-tenant verification initializes only after matching full event
+    # history with local docs and Qdrant active counts.
+    assert retriever.finalize_lexical_write("alice") is True
+    assert store.get_sync_state("alice") == {"applied_version": 1, "initialized": True}
     retriever._sync_persistent_lexical("alice")
     assert qdrant.scroll_calls == 0
     hits = store.search("alice", "facts", "violet telescope", top_k=5)
     assert [hit["doc_id"] for hit in hits] == ["doc-1"]
 
-    # Single-write path: payload snapshot is stored and checkpoint advanced.
+    # Existing initialized tenant local writes never advance the checkpoint
+    # directly; unapplied mutation events must be applied contiguously on recall.
     retriever.add_to_corpus("doc-2", "alice: cobalt compass", "facts", user_id="alice", payload=None)
-    retriever.mark_lexical_synced("alice", 3)
-    assert store.get_sync_state("alice") == {"applied_version": 3, "initialized": True}
+    assert retriever.finalize_lexical_write("alice") is False
+    assert store.get_sync_state("alice") == {"applied_version": 1, "initialized": True}
 
 
 def test_recreated_qdrant_collection_clears_stale_lexical_rows(tmp_path):

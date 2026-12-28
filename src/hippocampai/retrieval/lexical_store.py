@@ -25,6 +25,10 @@ from hippocampai.retrieval.identifiers import extract_identifiers
 
 logger = logging.getLogger(__name__)
 
+
+class LexicalCheckpointConflict(RuntimeError):
+    """Raised when a lexical checkpoint update violates contiguous sync state."""
+
 _TOKEN_RE = re.compile(r"\w+")
 _QUERY_STOPWORDS = frozenset(
     """
@@ -88,7 +92,7 @@ def _restore_snapshot_payload(
     return snapshot
 
 
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 
 
 def _tenant_token(user_id: str, collection: str) -> str:
@@ -145,6 +149,7 @@ class PersistentLexicalStore:
                     text TEXT NOT NULL,
                     payload TEXT,
                     tenant_token TEXT NOT NULL DEFAULT '',
+                    session_id TEXT,
                     updated_at TEXT NOT NULL,
                     UNIQUE(user_id, collection, doc_id)
                 );
@@ -175,6 +180,13 @@ class PersistentLexicalStore:
                 self._conn.execute(
                     "ALTER TABLE lexical_docs ADD COLUMN tenant_token TEXT NOT NULL DEFAULT ''"
                 )
+            added_session_id = "session_id" not in columns
+            if added_session_id:
+                self._conn.execute("ALTER TABLE lexical_docs ADD COLUMN session_id TEXT")
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_lexical_docs_session "
+                "ON lexical_docs(user_id, collection, session_id)"
+            )
             version = int(
                 (self._conn.execute("PRAGMA user_version").fetchone() or [0])[0] or 0
             )
@@ -191,6 +203,27 @@ class PersistentLexicalStore:
                             for row in rows
                         ],
                     )
+                if added_session_id:
+                    # Populate session_id from persisted snapshots once on migration;
+                    # preserves fast session-neighbor candidate windows.
+                    session_updates: list[tuple[Optional[str], int]] = []
+                    for row in self._conn.execute(
+                        "SELECT rowid, payload FROM lexical_docs WHERE payload IS NOT NULL"
+                    ).fetchall():
+                        try:
+                            parsed = json.loads(str(row["payload"]))
+                        except (TypeError, ValueError):
+                            continue
+                        session_id = (
+                            parsed.get("session_id") if isinstance(parsed, dict) else None
+                        )
+                        if isinstance(session_id, str) and session_id:
+                            session_updates.append((session_id, int(row["rowid"])))
+                    if session_updates:
+                        self._conn.executemany(
+                            "UPDATE lexical_docs SET session_id = ? WHERE rowid = ?",
+                            session_updates,
+                        )
                 self._conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
             existing = {
                 str(row["name"]): str(row["sql"] or "")
@@ -302,6 +335,14 @@ class PersistentLexicalStore:
     ) -> None:
         now = self._now()
         tenant_token = _tenant_token(user_id, collection)
+        session_value = (
+            payload.get("session_id") if isinstance(payload, dict) else None
+        )
+        session_id = (
+            str(session_value)
+            if isinstance(session_value, str) and session_value
+            else None
+        )
         payload_json = (
             json.dumps(_snapshot_payload(payload, text), default=str)
             if payload is not None
@@ -319,8 +360,8 @@ class PersistentLexicalStore:
             self._fts_delete_locked(rowid, old_text, old_token)
             self._conn.execute(
                 "UPDATE lexical_docs SET text = ?, payload = ?, tenant_token = ?, "
-                "updated_at = ? WHERE rowid = ?",
-                (text, payload_json, tenant_token, now, rowid),
+                "session_id = ?, updated_at = ? WHERE rowid = ?",
+                (text, payload_json, tenant_token, session_id, now, rowid),
             )
             self._fts_insert_locked(rowid, text, tenant_token)
             self._conn.execute(
@@ -354,9 +395,18 @@ class PersistentLexicalStore:
                 )
         cur = self._conn.execute(
             "INSERT INTO lexical_docs "
-            "(user_id, collection, doc_id, text, payload, tenant_token, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (user_id, collection, doc_id, text, payload_json, tenant_token, now),
+            "(user_id, collection, doc_id, text, payload, tenant_token, session_id, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                user_id,
+                collection,
+                doc_id,
+                text,
+                payload_json,
+                tenant_token,
+                session_id,
+                now,
+            ),
         )
         rowid = int(cur.lastrowid or 0)
         self._fts_insert_locked(rowid, text, tenant_token)
@@ -559,18 +609,92 @@ class PersistentLexicalStore:
             ).fetchall()
             return [(str(row["doc_id"]), str(row["text"])) for row in rows]
 
+    def session_neighbors(
+        self,
+        user_id: str,
+        collection: str,
+        session_id: str,
+        anchor_ids: set[str],
+        *,
+        radius: int = 2,
+        limit: int = 32,
+    ) -> list[dict[str, Any]]:
+        """Return bounded adjacent-turn candidates around anchor documents.
+
+        Session order is durable lexical row insertion order (ingestion order),
+        which preserves conversation turn order without extra timestamp parsing.
+        Only rows within ``radius`` of an anchor are returned and anchors
+        themselves are excluded; payload/text hydration follows search's
+        compact-snapshot restoration.
+        """
+        if not session_id or not anchor_ids or radius <= 0 or limit <= 0:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT doc_id, text, payload FROM lexical_docs "
+                "WHERE user_id = ? AND collection = ? AND session_id = ? "
+                "ORDER BY rowid",
+                (user_id, collection, session_id),
+            ).fetchall()
+        if len(rows) < 2:
+            return []
+        doc_ids = [str(row["doc_id"]) for row in rows]
+        positions = {doc_id: index for index, doc_id in enumerate(doc_ids)}
+        selected: dict[int, int] = {}
+        for anchor in anchor_ids:
+            index = positions.get(anchor)
+            if index is None:
+                continue
+            for distance in range(1, radius + 1):
+                for neighbor_index in (index - distance, index + distance):
+                    if neighbor_index < 0 or neighbor_index >= len(rows):
+                        continue
+                    doc_id = doc_ids[neighbor_index]
+                    if doc_id in anchor_ids:
+                        continue
+                    if neighbor_index not in selected or distance < selected[neighbor_index]:
+                        selected[neighbor_index] = distance
+        candidates: list[dict[str, Any]] = []
+        for index in sorted(selected, key=lambda idx: (selected[idx], idx))[:limit]:
+            row = rows[index]
+            payload_raw = row["payload"]
+            payload: Optional[dict[str, Any]] = None
+            if isinstance(payload_raw, str) and payload_raw:
+                try:
+                    parsed = json.loads(payload_raw)
+                    if isinstance(parsed, dict):
+                        restored = _restore_snapshot_payload(parsed, row["text"])
+                        payload = restored if isinstance(restored, dict) else parsed
+                except (TypeError, ValueError):
+                    payload = None
+            if payload is None:
+                continue
+            candidates.append(
+                {
+                    "doc_id": str(row["doc_id"]),
+                    "text": str(row["text"]),
+                    "payload": payload,
+                    "distance": selected[index],
+                    "session_id": session_id,
+                }
+            )
+        return candidates
+
+    def _sync_state_locked(self, user_id: str) -> dict[str, Any]:
+        row = self._conn.execute(
+            "SELECT applied_version, initialized FROM lexical_sync_state WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        if row is None:
+            return {"applied_version": 0, "initialized": False}
+        return {
+            "applied_version": int(row["applied_version"]),
+            "initialized": bool(row["initialized"]),
+        }
+
     def get_sync_state(self, user_id: str) -> dict[str, Any]:
         with self._lock:
-            row = self._conn.execute(
-                "SELECT applied_version, initialized FROM lexical_sync_state WHERE user_id = ?",
-                (user_id,),
-            ).fetchone()
-            if row is None:
-                return {"applied_version": 0, "initialized": False}
-            return {
-                "applied_version": int(row["applied_version"]),
-                "initialized": bool(row["initialized"]),
-            }
+            return self._sync_state_locked(user_id)
 
     def _set_sync_state_locked(
         self, user_id: str, *, applied_version: int, initialized: bool
@@ -588,12 +712,80 @@ class PersistentLexicalStore:
         )
 
     def mark_synced(self, user_id: str, *, applied_version: int, initialized: bool = True) -> None:
+        """Set a checkpoint monotonically; direct callers must already have fully synced."""
+        target_version = max(0, int(applied_version))
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
+                current = self._sync_state_locked(user_id)
+                if current["initialized"] and target_version < current["applied_version"]:
+                    raise LexicalCheckpointConflict(
+                        f"Cannot regress lexical checkpoint for {user_id} "
+                        f"from {current['applied_version']} to {target_version}"
+                    )
                 self._set_sync_state_locked(
-                    user_id, applied_version=applied_version, initialized=initialized
+                    user_id, applied_version=target_version, initialized=initialized
                 )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def initialize_checkpoint_if_uninitialized(
+        self, user_id: str, *, applied_version: int
+    ) -> bool:
+        """Atomically mark a fully-materialized local snapshot initialized once."""
+        version = max(0, int(applied_version))
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                current = self._sync_state_locked(user_id)
+                if current["initialized"]:
+                    self._conn.rollback()
+                    return False
+                self._set_sync_state_locked(
+                    user_id, applied_version=version, initialized=True
+                )
+                self._conn.commit()
+                return True
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def replace_all_corpora(
+        self,
+        user_id: str,
+        docs_by_collection: dict[str, list[tuple[str, str, Optional[dict[str, Any]]]]],
+        *,
+        applied_version: Optional[int] = None,
+    ) -> None:
+        """Atomically replace every tenant corpus and checkpoint (bootstrap recovery)."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self._conn.execute(
+                    "SELECT rowid, text, tenant_token FROM lexical_docs WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall()
+                for row in existing:
+                    self._fts_delete_locked(
+                        int(row["rowid"]), str(row["text"]), str(row["tenant_token"])
+                    )
+                self._conn.execute(
+                    "DELETE FROM lexical_docs WHERE user_id = ?", (user_id,)
+                )
+                self._conn.execute(
+                    "DELETE FROM lexical_identifiers WHERE user_id = ?", (user_id,)
+                )
+                for collection, docs in docs_by_collection.items():
+                    for doc_id, text, payload in docs:
+                        self._upsert_locked(user_id, collection, doc_id, text, payload)
+                if applied_version is not None:
+                    self._set_sync_state_locked(
+                        user_id,
+                        applied_version=max(0, int(applied_version)),
+                        initialized=True,
+                    )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -606,11 +798,47 @@ class PersistentLexicalStore:
         deletes: list[tuple[str, Optional[str]]],
         upserts: dict[str, list[tuple[str, str, dict[str, Any]]]],
         applied_version: int,
+        expected_previous_version: Optional[int] = None,
+        allow_initialize: bool = True,
     ) -> None:
-        """Apply a batch of lexical changes and advance the sync version atomically."""
+        """Apply lexical changes and advance the sync checkpoint atomically.
+
+        When ``expected_previous_version`` is supplied the stored checkpoint must
+        equal it inside the same SQLite transaction; concurrent/out-of-order or
+        gapped syncs raise ``LexicalCheckpointConflict`` and roll back both docs
+        and checkpoint.
+        """
+        target_version = max(0, int(applied_version))
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
+                state = self._sync_state_locked(user_id)
+                if expected_previous_version is not None:
+                    expected = max(0, int(expected_previous_version))
+                    if not state["initialized"]:
+                        if not allow_initialize:
+                            raise LexicalCheckpointConflict(
+                                f"Lexical state for {user_id} is not initialized"
+                            )
+                        if expected != 0:
+                            raise LexicalCheckpointConflict(
+                                f"Lexical state for {user_id} uninitialized at "
+                                f"previous_version={expected}"
+                            )
+                    elif state["applied_version"] != expected:
+                        raise LexicalCheckpointConflict(
+                            f"Lexical checkpoint for {user_id} is "
+                            f"{state['applied_version']}, expected {expected}"
+                        )
+                elif not state["initialized"] and not allow_initialize:
+                    raise LexicalCheckpointConflict(
+                        f"Lexical state for {user_id} is not initialized"
+                    )
+                if state["initialized"] and target_version <= state["applied_version"]:
+                    raise LexicalCheckpointConflict(
+                        f"Lexical checkpoint for {user_id} must advance past "
+                        f"{state['applied_version']} (got {target_version})"
+                    )
                 for doc_id, collection in deletes:
                     if collection is None:
                         rows = self._conn.execute(
@@ -712,7 +940,7 @@ class PersistentLexicalStore:
                     f'tenant_token : "{_tenant_token(user_id, collection)}" '
                     f"AND ({expression})"
                 )
-                rankings: list[list[str]] = []
+                rankings: list[list[tuple[str, float]]] = []
                 for table in self._FTS_TABLES:
                     try:
                         rows = self._conn.execute(
@@ -730,13 +958,35 @@ class PersistentLexicalStore:
                     except sqlite3.Error as exc:
                         logger.debug("Lexical FTS5 query failed for %s: %s", table, exc)
                         rows = []
-                    rankings.append([str(row["doc_id"]) for row in rows])
-                # Rank-fuse exact-token and Porter-stemmed postings so queries
-                # benefit from morphological matching without losing exact-term
-                # precision in either direction.
-                for doc_ids in rankings:
-                    for rank, doc_id in enumerate(doc_ids, start=1):
-                        scores[doc_id] = scores.get(doc_id, 0.0) + 1.0 / (60 + rank)
+                    # FTS5 bm25() returns more-negative values for better matches.
+                    strengths = [
+                        (str(row["doc_id"]), max(0.0, -float(row["rank"] or 0.0)))
+                        for row in rows
+                    ]
+                    rankings.append(strengths)
+                # Fuse exact-token and Porter-stemmed postings by best normalized
+                # BM25 strength per document (not additive reciprocal ranks):
+                # the two analyzers are highly correlated for common query terms
+                # (e.g. speaker names), so summing their RRF contributions lets a
+                # document matching only a common token in both analyzers outrank
+                # a document matching a rare morphologically-stemmed term in one.
+                for strengths in rankings:
+                    if not strengths:
+                        continue
+                    top_strength = max(score for _doc_id, score in strengths)
+                    if top_strength <= 0.0:
+                        # Degenerate analyzer score (e.g. tiny synthetic corpus):
+                        # preserve deterministic order with a normalized fallback.
+                        count = len(strengths)
+                        for index, (doc_id, _score) in enumerate(strengths):
+                            normalized = (count - index) / float(count)
+                            if normalized > scores.get(doc_id, -1.0):
+                                scores[doc_id] = normalized
+                        continue
+                    for doc_id, strength in strengths:
+                        normalized = strength / top_strength
+                        if normalized > scores.get(doc_id, -1.0):
+                            scores[doc_id] = normalized
             exact_hits: dict[str, float] = {}
             exact_doc_ids: set[str] = set()
             if query_identifiers:

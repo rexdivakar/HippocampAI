@@ -741,23 +741,56 @@ class EvalHarness:
         source_spans: Mapping[str, dict[str, Any]],
         budgets: Sequence[int],
     ) -> dict[str, dict[str, Any]]:
-        """Measure evidence coverage when answer context is hard-capped by tokens."""
+        """Measure evidence coverage when answer context is hard-capped by tokens.
+
+        Every document selected under a budget is scored together (the previous
+        implementation scored only cutoff=1 even when multiple documents fit).
+        Token usage is validated against the exact serialized answer-context
+        string (``"\n".join("- <text>")``) so separator boundary tokens cannot
+        push a supposedly in-budget context over the hard limit.
+        """
         if not budgets:
             return {}
         lines = [f"- {text}" for text in retrieved_texts]
         line_tokens = [self._count_context_tokens(line) for line in lines]
+        pairs = list(zip(retrieved_ids, retrieved_texts, line_tokens))
         output: dict[str, dict[str, Any]] = {}
         for raw_budget in budgets:
             budget = max(0, int(raw_budget))
             selected_ids: list[str] = []
             selected_texts: list[str] = []
             used = 0
-            for doc_id, text, tokens in zip(retrieved_ids, retrieved_texts, line_tokens):
+            for doc_id, text, tokens in pairs:
                 if used + tokens > budget:
                     continue
                 selected_ids.append(str(doc_id))
                 selected_texts.append(str(text))
                 used += tokens
+
+            # Validate against the actual serialized context (tokenization is
+            # not strictly additive across the newline separators). Trim from
+            # the tail until the hard budget is truly satisfied.
+            serialized_context = "\n".join(f"- {text}" for text in selected_texts)
+            exact_used = (
+                self._count_context_tokens(serialized_context)
+                if serialized_context
+                else 0
+            )
+            while selected_ids and exact_used > budget:
+                selected_ids.pop()
+                selected_texts.pop()
+                serialized_context = "\n".join(
+                    f"- {text}" for text in selected_texts
+                )
+                exact_used = (
+                    self._count_context_tokens(serialized_context)
+                    if serialized_context
+                    else 0
+                )
+            used = exact_used
+
+            selected_count = len(selected_ids)
+            score_cutoff = max(1, selected_count)
             scored = self._score_retrieval(
                 question=question,
                 retrieved_ids=selected_ids,
@@ -766,11 +799,11 @@ class EvalHarness:
                 mem_to_msgs=mem_to_msgs,
                 msg_to_session=msg_to_session,
                 sample_session_ids=sample_session_ids,
-                cutoffs=(1,),
-                k=1,
+                cutoffs=(score_cutoff,),
+                k=score_cutoff,
                 source_spans=source_spans,
             )
-            raw_entry = scored.cutoff_metrics.get("1", {})
+            raw_entry = scored.cutoff_metrics.get(str(score_cutoff), {})
             entry: dict[str, Any] = {
                 key: raw_entry.get(key)
                 for key in (
@@ -792,7 +825,10 @@ class EvalHarness:
                 {
                     "token_budget": budget,
                     "context_tokens_used": used,
-                    "results_included": len(selected_ids),
+                    "context_tokens_within_budget": used <= budget,
+                    "results_included": selected_count,
+                    "selected_results_cutoff": selected_count,
+                    "serialized_context_tokens": exact_used,
                     "tokenizer": self._context_counter_method,
                 }
             )

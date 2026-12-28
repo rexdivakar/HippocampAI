@@ -891,8 +891,9 @@ class MutationStore:
                 return fast_result
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            validated: list[tuple[dict[str, Any], MutationRecord, str]] = []
-            for completion in completions:
+            results: list[Optional[MutationRecord]] = [None] * len(completions)
+            validated: list[tuple[int, dict[str, Any], MutationRecord, str]] = []
+            for index, completion in enumerate(completions):
                 operation_id = str(completion["operation_id"])
                 result = completion.get("result")
                 result_json = json.dumps(result, default=str) if result is not None else None
@@ -905,6 +906,10 @@ class MutationStore:
                 if row is None:
                     raise StaleOperationError(operation_id, "operation_not_found")
                 record = self._row_to_operation(row)
+                if record.status == "completed":
+                    # Idempotent repeat matching complete_operation semantics.
+                    results[index] = record
+                    continue
                 if record.status != "pending":
                     raise StaleOperationError(operation_id, f"operation_status_{record.status}")
                 if fencing_token is not None and record.fencing_token != int(fencing_token):
@@ -930,8 +935,8 @@ class MutationStore:
                         raise StaleOperationError(operation_id, "newer_version_committed")
                     if current_version != int(record.reserved_version) - 1:
                         raise StaleOperationError(operation_id, "reserved_version_gap")
-                validated.append((completion, record, result_json or ""))
-            for completion, record, result_json in validated:
+                validated.append((index, completion, record, result_json or ""))
+            for index, completion, record, result_json in validated:
                 mark_version = completion.get("mark_version")
                 result_value = json.loads(result_json) if result_json else None
                 if mark_version is not None:
@@ -976,7 +981,9 @@ class MutationStore:
                         (result_json or None, now_iso, now_iso, record.operation_id),
                     )
                     if cursor.rowcount != 1:
-                        raise StaleOperationError(record.operation_id, "concurrent_completion")
+                        raise StaleOperationError(
+                            record.operation_id, "concurrent_completion"
+                        )
                     record.status = "completed"
                     record.result = result_value
                     record.completed_at = now
@@ -995,13 +1002,16 @@ class MutationStore:
                         (result_json or None, now_iso, now_iso, record.operation_id),
                     )
                     if cursor.rowcount != 1:
-                        raise StaleOperationError(record.operation_id, "concurrent_completion")
+                        raise StaleOperationError(
+                            record.operation_id, "concurrent_completion"
+                        )
                     record.status = "completed"
                     record.result = result_value
                     record.completed_at = now
                     record.updated_at = now
+                results[index] = record
             conn.commit()
-        return [record for _completion, record, _json in validated]
+        return [record for record in results if record is not None]
 
     def claim_operation(
         self,
