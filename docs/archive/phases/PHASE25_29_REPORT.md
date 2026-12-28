@@ -107,7 +107,7 @@ retrieval/security suites.
 
 Later follow-up work on the same PR (migration head `0005`) is recorded in
 [`PHASE_A_F_EVIDENCE.md`](PHASE_A_F_EVIDENCE.md) and
-[`ADR/0002-retrieval-performance-and-lexical-change-tracking.md`](ADR/0002-retrieval-performance-and-lexical-change-tracking.md).
+[`ADR/0002-retrieval-performance-and-lexical-change-tracking.md`](../../ADR/0002-retrieval-performance-and-lexical-change-tracking.md).
 Highlights: persistent FTS5 lexical store with durable tenant versions/change log
 and incremental catch-up (zero steady-state full-corpus scrolls), routed
 single-collection search, bounded balanced rerank budgets with calibrated gating

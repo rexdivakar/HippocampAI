@@ -17,6 +17,34 @@ Complete guide for backing up and recovering HippocampAI data in production envi
 
 ---
 
+## Coordinated multi-store backup (metadata + Qdrant snapshots + graph)
+
+Use the coordinated bundle commands when you need one verifiable backup across
+metadata, Qdrant vectors and the graph persistence JSON. Redis is intentionally
+excluded because it is a disposable cache rebuilt from durable stores.
+
+```bash
+# Creates metadata/ (SQLite or pg_dump), qdrant/<collection>/<snapshot>,
+# graph/knowledge_graph.json when present, and a checksummed bundle manifest.
+python -m hippocampai.deployment --json backup-all --output /backups/hippocampai-bundle-20261228
+
+# Verify every checksum/integrity check before any live store is modified.
+# Populated metadata targets require --force (a pre-restore copy is written).
+python -m hippocampai.deployment --json restore-all /backups/hippocampai-bundle-20261228 --force
+```
+
+Defaults snapshot both configured Qdrant collections (`COLLECTION_FACTS`,
+`COLLECTION_PREFS`); pass `--collection NAME` to select collections explicitly.
+Qdrant snapshots are created through the server API, streamed to disk with the
+configured API key and SHA-256 hashed; restore uploads them with
+`priority=snapshot` and verifies the restored point count when recorded. Missing
+collections are listed in `qdrant_skipped` rather than silently ignored.
+Derived lexical/span-state SQLite state is backed up and invalidated after
+restore so stale child spans/outboxes cannot be replayed; Qdrant snapshots remain
+whole-collection backups (see forgetting/snapshot purge notes below).
+
+The single-store metadata commands remain available for lighter operations:
+
 ## Metadata database backup and restore (SQLite)
 
 Use the supported metadata CLI for auth/session/audit/jobs SQLite files. Take a
@@ -55,7 +83,7 @@ Qdrant memory records still require Qdrant snapshots/backup tooling. Delete
 cached/local Redis data only as disposable cache state. Backup cleanup only
 touches directories containing a valid `hippocampai-metadata-backup` manifest
 and skips symlinks/unrelated paths. See
-[`PHASE4_DEPLOYMENT_PACKAGING.md`](PHASE4_DEPLOYMENT_PACKAGING.md) for profile
+[`PHASE4_DEPLOYMENT_PACKAGING.md`](archive/phases/PHASE4_DEPLOYMENT_PACKAGING.md) for profile
 and migration details.
 
 Qdrant collection snapshots are whole-collection backups and are not
@@ -462,7 +490,7 @@ cat > ${BACKUP_DIR}/manifest.txt <<EOF
 HippocampAI Backup Manifest
 Timestamp: ${TIMESTAMP}
 Hostname: $(hostname)
-Version: v0.3.0
+Version: v0.6.1
 
 Components:
 - Qdrant Vector DB: $(du -sh ${BACKUP_DIR}/qdrant | awk '{print $1}')
@@ -1145,5 +1173,5 @@ with backup_duration.time():
 
 ---
 
-**Version:** v0.3.0
-**Last Updated:** February 2026
+**Version:** v0.6.1
+**Last Updated:** 2026-12-28

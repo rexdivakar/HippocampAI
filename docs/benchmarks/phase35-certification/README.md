@@ -16,4 +16,4 @@ Metrics/provenance summary files include overall/by-category metrics, bootstrap
 confidence intervals, ingestion throughput, per-question retrieval profile /
 rerank diagnostics, environment/config provenance, and failure records.
 Narrative, Pareto tradeoffs and honest target status:
-[`../../PHASE35_RETRIEVAL_LATENCY_AND_PAYLOAD_OPTIMIZATION.md`](../../PHASE35_RETRIEVAL_LATENCY_AND_PAYLOAD_OPTIMIZATION.md).
+[`../../PHASE35_RETRIEVAL_LATENCY_AND_PAYLOAD_OPTIMIZATION.md`](../../archive/phases/PHASE35_RETRIEVAL_LATENCY_AND_PAYLOAD_OPTIMIZATION.md).

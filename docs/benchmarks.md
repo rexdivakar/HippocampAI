@@ -1,22 +1,74 @@
 # Benchmarks
 
 HippocampAI publishes benchmark evidence only on **actual benchmark datasets**
-with recorded provenance. Synthetic fixtures in `bench/` are unit/CI plumbing
-and internal profiling utilities; they are not published benchmark results and
-must not be cited as industry benchmark scores.
+with recorded provenance. Synthetic fixtures and Phase 68 profiler runs in `bench/`
+are unit/CI plumbing or internal profiling utilities; they are not published
+industry benchmark scores. All primary runs below are **retrieval-only adapted
+protocols** and are **not** end-to-end answer accuracy.
 
-Latest certification:
-[`docs/PHASE46_60_EVIDENCE_AND_CERTIFICATION.md`](PHASE46_60_EVIDENCE_AND_CERTIFICATION.md) ·
-[Phase 60 dashboard](benchmarks/phase60-certification/dashboard/dashboard.md) ·
-[Phase 60 artifacts](benchmarks/phase60-certification/README.md) ·
-[README benchmark charts](assets/charts/) ·
-[Phase 38 narrative](PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md) ·
-[Phase 38 dashboard](benchmarks/phase38-certification/dashboard.md) ·
-[Phase 37 narrative](PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md) ·
-historical [Phase 26 certification](PHASE26_BENCHMARK_CERTIFICATION.md) /
-[dashboard](benchmarks/phase26-certification/dashboard.md).
+Latest certification: [Phase 62–70 artifacts](benchmarks/phase62-70-certification/README.md) ·
+[Phase 62–70 dashboard](benchmarks/phase62-70-certification/dashboard/dashboard.md) ·
+[Phase 62–70 narrative](PHASE62_70_CERTIFICATION.md) ·
+[Phase 66 protocols](PHASE66_BENCHMARK_PROTOCOLS.md) ·
+[Phase 67 competitor readiness](PHASE67_COMPETITOR_READINESS.md) ·
+[Phase 68 scale/concurrency](PHASE68_SCALE_CONCURRENCY.md) ·
+[Phase 69 reliability](PHASE69_RELIABILITY.md) ·
+[historical archive](archive/README.md).
 
-## Phase 60 clean-commit measurements (commit `66fa604`, `dirty=False`)
+The deterministic publication pipeline (`bench/benchmark_manifest.json` →
+`bench/generate_readme_charts.py`) generates these charts from measured
+EvalReport artifacts; thresholds come from
+[`bench/eval/quality_gates.json`](../bench/eval/quality_gates.json). The README
+embeds only the compact summary; detailed charts live on this page.
+
+![Benchmark summary](assets/charts/benchmark-summary.svg)
+
+## Phase 62–70 clean-commit measurements (commit `6965dc8`, `dirty=False`)
+
+Actual-dataset retrieval-only runs (`LLM_PROVIDER=none`, `ENABLE_TELEMETRY=false`,
+`ENABLE_SPAN_VECTORS=false`, `CACHE_BACKEND=local`, balanced defaults, batch 128,
+disposable local Qdrant on `127.0.0.1:6333`, Apple M2 Pro 16 GB). Raw per-question
+reports, P99 summary (`p99_latency.json`) and dashboard/gates are under
+[`benchmarks/phase62-70-certification/`](benchmarks/phase62-70-certification/README.md).
+Fresh same-commit Track A BM25 baselines are included there (tracks are kept
+separate and never merged).
+
+| Dataset | Recall@5 | Recall@20 | Complete evidence@5 | Complete session@5 | Returned evidence@5 (complete) | Context tokens | P50/P95/P99 ms | Ingestion rec/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| LongMemEval-S full 500 | **0.9512** | **0.9914** | **0.9085** | 0.8915 | 0.6191 | 4216.6 | 91.3 / 139.1 / 211.6 | 77.5 |
+| LoCoMo full 1,986 QA | 0.6117 (multi-hop 0.3706) | 0.6894 | 0.5682 | 0.7998 | 0.5682 | 495.7 | 56.9 / 75.6 / 133.8 | 243.7 |
+| BEIR SciFact full native (adapted, 5,183 docs / 300 q) | **0.7329** | **0.8602** | 0.7100 | — | — | 5929.5 | 149.5 / 207.4 / 281.7 | 21.4 |
+
+P99 values are deterministically computed from packaged clean raw per-question
+`latency_ms` by `bench/p99_from_raw.py` (`p99_latency.json`); P50/P95 recomputation
+matches the clean metrics artifacts exactly and no benchmark rerun is implied.
+
+Honest target status: LongMemEval Recall@5/Recall@20/complete-evidence@5 pass;
+complete-session@5 (0.8915 <0.92), complete returned-evidence@5 (0.6191 <0.90),
+mean context tokens (4216.6 >4096), P95 (139.1 >100 ms) and ingestion (77.5 <100
+rec/s) fail. LoCoMo recall/multi-hop (0.6117/0.3706 vs 0.75/0.50), P95 (75.6 vs
+50 ms) and ingestion (243.7 vs 250 rec/s) fail. BEIR SciFact native adapted
+protocol passes its optional gate thresholds and beats fresh BM25
+(R@5 0.7226 / nDCG@10 0.6645) but remains below historical dense/hybrid controls
+(nDCG@10 0.7200/0.7199), and is not an official BEIR leaderboard submission.
+Zero failed queries/samples occurred. Strict LME/LoCoMo gates explicitly record
+`threshold-not-met`; BEIR SciFact BM25 required gate passes. QA/abstention
+accuracy is unevaluated (no answer/judge LLM configured); competitor engines are
+explicitly `BLOCKED`/`blocked_unverified` (no scores fabricated).
+
+### Detailed charts (retrieval-only adapted protocol)
+
+![LongMemEval targets](assets/charts/longmemeval-targets.svg)
+
+![LoCoMo targets](assets/charts/locomo-targets.svg)
+
+![Ingestion throughput and latency](assets/charts/performance-targets.svg)
+
+![Recall vs latency](assets/charts/recall-latency-pareto.svg)
+
+![Controlled baseline comparison](assets/charts/engine-comparison.svg)
+
+## Historical Phase 60 clean-commit measurements (commit `66fa604`, `dirty=False`)
 
 Actual-dataset retrieval-only runs (`LLM_PROVIDER=none`, `ENABLE_TELEMETRY=false`,
 `ENABLE_SPAN_VECTORS=false`, balanced defaults, batch 128; disposable local
@@ -45,9 +97,9 @@ native HippocampAI has higher recall (LME 0.9529 vs 0.9180; LoCoMo 0.6066 vs
 SciFact historical native nDCG remains below dense/hybrid controls, reported
 honestly in README/charts. Task status, negative facet/weight experiments,
 Phase 56/57/58 evidence and external blockers are in
-[`PHASE46_60_EVIDENCE_AND_CERTIFICATION.md`](PHASE46_60_EVIDENCE_AND_CERTIFICATION.md).
+[`PHASE46_60_EVIDENCE_AND_CERTIFICATION.md`](archive/phases/PHASE46_60_EVIDENCE_AND_CERTIFICATION.md).
 
-## Phase 38 clean-commit measurements (commit `9a8714c`)
+## Historical Phase 38 clean-commit measurements (commit `9a8714c`)
 
 Actual-dataset retrieval-only preliminary runs (`LLM_PROVIDER=none`,
 `ENABLE_TELEMETRY=false`, `ENABLE_SPAN_VECTORS=false`, balanced defaults, batch
@@ -76,7 +128,7 @@ mutations, genuine independent multi-hop/alias retrieval, evidence-aware
 diversity, multi-span context packing and actual-data SciFact held-out
 calibration (Brier 0.1985/ECE 0.2548, modest honest result). Span-vectors-enabled
 full certification remains pending. Narrative and blockers:
-[`PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md`](PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md),
+[`PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md`](archive/phases/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md),
 [`MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md`](MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md),
 [`benchmarks/phase38-certification/README.md`](benchmarks/phase38-certification/README.md).
 
@@ -100,7 +152,7 @@ rec/s vs >=100 remain unmet in this run. LoCoMo Recall@5/multi-hop miss
 48.9 ms nominal; environment variance documented); turn ingestion
 214.6 rec/s passes >=200. Zero failed queries/samples. Full notes,
 regional profile tradeoffs and remaining blocked suites:
-[`PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md`](PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md),
+[`PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md`](archive/phases/PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md),
 [`MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md`](MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md),
 [`benchmarks/phase37-certification/README.md`](benchmarks/phase37-certification/README.md).
 
@@ -283,6 +335,6 @@ and regression investigation (latency/microbenchmarks on generated workloads).
 Their generated fixtures are explicitly **synthetic/internal** and must not be
 published as benchmark results or used to claim benchmark targets. Historical
 Phase A–F profiling artifacts are kept only as internal engineering history;
-see the notice at the top of [`docs/PHASE_A_F_EVIDENCE.md`](PHASE_A_F_EVIDENCE.md).
+see the notice at the top of [`docs/PHASE_A_F_EVIDENCE.md`](archive/phases/PHASE_A_F_EVIDENCE.md).
 The CI smoke gate in `.github/workflows/benchmark-gates.yml` runs the actual
 BEIR SciFact controlled baseline, not a synthetic benchmark publication.

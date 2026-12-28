@@ -30,4 +30,4 @@ default false) and is not enabled in these benchmark runs; session-neighbour
 candidate expansion was measured to regress LoCoMo and is off by default.
 Official QA/judge, LongMemEval-M, competitors, scale, ONNX/CoreML and cloud
 certifications remain blocked as listed in the master checklist. Narrative:
-[`../../PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md`](../../PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md).
+[`../../PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md`](../../archive/phases/PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md).

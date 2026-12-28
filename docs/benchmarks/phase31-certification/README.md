@@ -13,4 +13,4 @@ the latest committed certification baseline.
 Metrics/provenance summary files include overall/by-category metrics, bootstrap
 confidence intervals, ingestion throughput, environment/config provenance, and
 failure records. Narrative and honest target status:
-[`../../PHASE31_RETRIEVAL_QUALITY_AND_INGESTION.md`](../../PHASE31_RETRIEVAL_QUALITY_AND_INGESTION.md).
+[`../../PHASE31_RETRIEVAL_QUALITY_AND_INGESTION.md`](../../archive/phases/PHASE31_RETRIEVAL_QUALITY_AND_INGESTION.md).

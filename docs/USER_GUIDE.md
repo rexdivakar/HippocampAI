@@ -196,7 +196,7 @@ COLLECTION_PREFS="preferences"
 # Models
 EMBED_MODEL="BAAI/bge-small-en-v1.5"
 EMBED_QUANTIZED="true"
-RERANKER_MODEL="BAAI/bge-reranker-base"
+RERANKER_MODEL="cross-encoder/ms-marco-MiniLM-L-6-v2"
 
 # LLM Provider
 LLM_PROVIDER="openai"
@@ -204,11 +204,12 @@ LLM_MODEL="gpt-4o-mini"
 OPENAI_API_KEY="your-key"
 
 # Search Settings
+TOP_K_QDRANT="80"
 TOP_K_FINAL="20"
-WEIGHT_SIM="0.55"
-WEIGHT_RERANK="0.20"
-WEIGHT_RECENCY="0.15"
-WEIGHT_IMPORTANCE="0.10"
+WEIGHT_SIM="0.09"
+WEIGHT_RERANK="0.86"
+WEIGHT_RECENCY="0.025"
+WEIGHT_IMPORTANCE="0.025"
 
 # Background Processing
 CELERY_BROKER_URL="redis://localhost:6379/1"

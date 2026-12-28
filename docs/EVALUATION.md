@@ -7,7 +7,7 @@ intervals and protocol labels. Synthetic fixtures exist only for unit tests and
 CI plumbing and are **not** published benchmark results.
 
 Latest measured industry-standard results and limitations:
-[`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](PHASE26_BENCHMARK_CERTIFICATION.md)
+[`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](archive/phases/PHASE26_BENCHMARK_CERTIFICATION.md)
 and [`docs/benchmarks/phase26-certification/dashboard.md`](benchmarks/phase26-certification/dashboard.md).
 
 ## What is measured
@@ -220,7 +220,7 @@ print(report.to_markdown())
 
 ## See also
 
-- [Phase 26 benchmark certification](PHASE26_BENCHMARK_CERTIFICATION.md)
+- [Phase 26 benchmark certification](archive/phases/PHASE26_BENCHMARK_CERTIFICATION.md)
 - [Benchmarks](benchmarks.md)
 - [Providers](PROVIDERS.md) — configuring the optional answer/judge LLM
 - [Gap register](GAP_REGISTER.md)

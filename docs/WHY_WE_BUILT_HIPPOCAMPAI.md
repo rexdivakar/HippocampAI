@@ -187,10 +187,10 @@ Q3 2024  │  🚀 Feature Expansion
          │
 Q4 2024  │  ✨ Polish & Simplification
          │  - Created multiple API styles
-         │  - 102+ methods documented
+         │  - public API methods documented
          │  - 99%+ test coverage
          │
-Today    │  🎉 Production Ready!
+Now      │  Beta — see GAP_REGISTER.md
          │  - 35+ comprehensive docs
          │  - 25+ working examples
          │  - Tested in CI and locally
@@ -259,10 +259,10 @@ Today    │  🎉 Production Ready!
 │  from hippocampai import MemoryClient                    │
 │                                                          │
 │  # Local mode - Direct connection                        │
-│  client = MemoryClient(mode="local")                     │
+│  client = UnifiedMemoryClient(mode="local")                     │
 │                                                          │
 │  # Remote mode - HTTP API                                │
-│  client = MemoryClient(mode="remote",                    │
+│  client = UnifiedMemoryClient(mode="remote",             │
 │                        api_url="http://...")             │
 │                                                          │
 │  # SAME CODE, DIFFERENT DEPLOYMENT! ✨                   │
@@ -278,7 +278,7 @@ Today    │  🎉 Production Ready!
 Core Features
 ═══════════════════════════════════════════════════════════
 
-✅ Total API Methods:          102+ documented
+✅ Total API Methods:          documented in source
 ✅ Memory Types:               6 (fact, preference, goal, habit, event, context)
 ✅ Hybrid Search:              Vector + BM25 + Reranking
 ✅ Version Control:            Full version history & rollback
@@ -303,7 +303,7 @@ results = client.recall("coffee preferences", user_id="alice")
 # Feels more natural, reads better, makes sense! 🧠
 ```
 
-### 5. Production-Ready Quality
+### 5. Engineering Quality (current status in GAP_REGISTER.md)
 
 ```
 Quality Metrics
@@ -312,7 +312,7 @@ Quality Metrics
 │  Type Safety:        100% (0 mypy errors)
 │  Test Coverage:      99%+ (81/82 tests)
 │  Documentation:      35+ comprehensive guides
-│  API Methods:        102+ documented
+│  API Methods:        documented in source
 │  Examples:           25+ working scripts
 │  LLM Providers:      8 supported
 │  Code Quality:       Enterprise-grade
@@ -487,7 +487,7 @@ Enterprise Features Built-In
 We built HippocampAI for developers, not for investors or marketers.
 
 - **Simple when you want simple**: Start in 30 seconds
-- **Powerful when you need power**: 102+ methods available
+- **Powerful when you need power**: public API methods available
 - **No surprises**: 100% type safety, comprehensive docs
 - **Open source**: Own your code, own your data
 
@@ -611,7 +611,7 @@ memory = client.remember("text", user_id="alice", type="preference")
 
 1. **[Quick Start Guide](QUICK_START_SIMPLE.md)** - 30-second quickstart
 2. **[Unified Guide](UNIFIED_GUIDE.md)** - Complete overview
-3. **[API Reference](API_REFERENCE.md)** - All 102+ methods
+3. **[API Reference](API_REFERENCE.md)** - All public methods
 4. **[Examples](../examples)** - 25+ working examples
 
 ---

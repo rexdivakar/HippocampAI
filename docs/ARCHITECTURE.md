@@ -837,9 +837,13 @@ from hippocampai import MemoryClient
 client = MemoryClient()
 
 # Or explicit configuration
+from hippocampai.config import Config
+
 client = MemoryClient(
-    qdrant_url="http://custom-qdrant:6333",
-    redis_url="redis://custom-redis:6379"
+    config=Config(
+        qdrant_url="http://custom-qdrant:6333",
+        redis_url="redis://custom-redis:6379",
+    )
 )
 ```
 

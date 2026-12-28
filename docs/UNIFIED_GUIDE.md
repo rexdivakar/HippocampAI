@@ -3,7 +3,7 @@
 Guide for using, testing, and deploying HippocampAI. Check
 [`GAP_REGISTER.md`](GAP_REGISTER.md) for verified scope and remaining gaps.
 
-## 📑 Table of Contents
+## Table of Contents
 
 1. [Quick Start (30 seconds)](#quick-start)
 2. [API Options (3 styles)](#api-options)
@@ -13,7 +13,7 @@ Guide for using, testing, and deploying HippocampAI. Check
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ### Simplest Possible Usage
 
@@ -32,7 +32,7 @@ results = m.search("preferences", user_id="alice")
 
 ---
 
-## 🎯 API Options
+## API Options
 
 HippocampAI offers **3 different API styles** - choose what works best for you:
 
@@ -65,7 +65,7 @@ session.add_message("assistant", "Hi there!")
 summary = session.get_summary()
 ```
 
-📖 [Full Session API Guide](QUICK_START_SIMPLE.md#session-api)
+📖 [Full Session API Guide](QUICK_START_SIMPLE.md#option-2-session-based-api)
 
 ### 3. Native API
 
@@ -84,7 +84,7 @@ patterns = client.detect_patterns(user_id="alice")
 
 ---
 
-## 🧪 Testing Guide
+## Testing Guide
 
 ### Unified Test Runner
 
@@ -135,11 +135,11 @@ python tests/test_all_features_integration.py
 python tests/test_library_saas_integration.py
 ```
 
-📖 [Full Testing Guide](../tests/README_TESTING.md)
+📖 [Full Testing Guide](TESTING_GUIDE.md)
 
 ---
 
-## 📚 Examples
+## Examples
 
 ### Quick Examples
 
@@ -199,7 +199,7 @@ print(patterns[0].description)  # "Daily standup meetings at 9am"
 
 ---
 
-## 🚀 Deployment
+## Deployment
 
 ### Local Development
 
@@ -243,7 +243,7 @@ docker-compose up -d
 
 ---
 
-## 📖 Documentation Structure
+## Documentation Structure
 
 ```
 HippocampAI/
@@ -267,7 +267,7 @@ HippocampAI/
 
 ---
 
-## 🎓 Learning Path
+## Learning Path
 
 ### Beginner (0-30 minutes)
 1. Read [QUICK_START_SIMPLE.md](QUICK_START_SIMPLE.md)
@@ -282,14 +282,14 @@ HippocampAI/
 4. Run tests: `python tests/run_all_tests.py --quick`
 
 ### Advanced (2+ hours)
-1. Study [docs/API_REFERENCE.md](docs/API_REFERENCE.md)
+1. Study [docs/API_REFERENCE.md](API_REFERENCE.md)
 2. Explore pattern detection and analytics
 3. Learn multi-agent coordination
 4. Deploy to production with SaaS mode
 
 ---
 
-## 🔗 Quick Links
+## Quick Links
 
 | Resource | Link | Description |
 |----------|------|-------------|
@@ -302,7 +302,7 @@ HippocampAI/
 
 ---
 
-## 🆘 Support
+## Support
 
 - 📖 **Documentation**: This guide + `/docs` folder
 - 💻 **Examples**: `/examples` folder (25+ examples)
@@ -312,7 +312,7 @@ HippocampAI/
 
 ---
 
-## ⭐ Why HippocampAI?
+## Why HippocampAI?
 
 1. **🚀 Easiest to start**: 30 seconds to first memory
 2. **🧠 Cognitive**: remember/recall metaphors feel natural

@@ -210,4 +210,86 @@ Validation final stack: full local suite **1482 passed, 24 skipped, 0 failed**
 LME gate explicit threshold-not-met; local BEIR slice gate PASS; local PG batch
 + coordination tests pass. Remaining misses/blockers above stay explicit; no
 fabricated claims. Full narrative:
-[`PHASE46_60_EVIDENCE_AND_CERTIFICATION.md`](PHASE46_60_EVIDENCE_AND_CERTIFICATION.md).
+[`PHASE46_60_EVIDENCE_AND_CERTIFICATION.md`](archive/phases/PHASE46_60_EVIDENCE_AND_CERTIFICATION.md).
+
+## Phase 61–70 update — recovery, benchmark integrity, retrieval/span/lifecycle hardening, reliability and final certification
+
+Base: `main` `5465e00`; PR #112 (`phase61-recover-pr109-changes`) merged
+(`2e60400`) and Phase 62–70 work stacked on `phase62-70-production-optimization`.
+Evidence artifacts:
+`docs/benchmarks/phase62-70-certification/`, charts `docs/assets/charts/`,
+narratives `docs/PHASE66_BENCHMARK_PROTOCOLS.md`,
+`docs/PHASE67_COMPETITOR_READINESS.md`, `docs/PHASE68_SCALE_CONCURRENCY.md`,
+`docs/PHASE69_RELIABILITY.md`, `docs/PHASE62_70_CERTIFICATION.md`, and
+`docs/PHASE61_70_PRODUCTION_CHECKLIST.md`.
+
+| Phase / requirement | Status | Evidence / notes |
+| --- | --- | --- |
+| 61 Recover missing PR #109 changes + security CI | **IMPLEMENTED / TESTED** | PR #112 cherry-picked PR #109 files onto latest main preserving PR #111; verified gitleaks false-positive fingerprints + explicit ignore path; local gitleaks history clean; PR #112 merged remotely (`2e60400`). |
+| 62 Benchmark integrity | **IMPLEMENTED / TESTED** | Provenance config/dataset/model/deps/hardware/git; evaluation classes; strict finite/denominator/QA/failure/coverage and nested category gates; always-publish failure artifacts; workflows fail gates without shell swallowing; `test_phase62_benchmark_integrity.py` 66 targeted pass. |
+| 63 Span indexing performance/correctness | **IMPLEMENTED / TESTED / MEASURED** | Bulk per-scope Qdrant span batching/outbox/cleanup, parent version/digest validation, generation fencing, evidence-preserving preferred span packing; 6 tests; 10-sample ablation removed 6s rebuild (Qdrant P50/P95 127.8/191.9 ms vs 6202/6603), quality matched disabled, ingestion 13.8–15.7 vs 101.6 rec/s; span vectors remain default disabled. |
+| 64 Multi-hop retrieval intelligence | **IMPLEMENTED / TESTED / MEASURED** | Adaptive uncertainty-gated rerank escalation (max 32, deadline-aware), fuzzy/punctuation entity aliases, ISO date temporal matching, comparison variants; negative default/facet/neighbor/context/always-expand changes reverted; 3 tests + 66 targeted; final clean LoCoMo multi-hop 0.3706 (up from 0.3581), overall 0.6117; latency/ingestion tradeoff reported. |
+| 65 Lifecycle intelligence | **IMPLEMENTED / TESTED / PARTIAL** | Dedup self/survivor safety, conflict polarity/word boundaries, TMS update/forget cleanup, bitemporal isolation/as-of/valid-time, staged purge namespaces, raw delete/hard-forget tombstones, resurrection rejection, safe access tracking, feedback cache validation, retention parity, user export/forget; 13 tests + broad suites. Remaining gaps: connected-orphan graph components, true append-only bitemporal history, repeated decay compounding, some procedural/episodic nuances. |
+| 66 Industry benchmarks/protocols | **IMPLEMENTED / TESTED / PARTIAL BLOCKED** | Resources + measured token/cost accounting + CSV scopes; protocol registry verified LongMemEval/LoCoMo/BEIR/MemoryAgentBench/LongMemEval-M/RULER; full BEIR SciFact BM25 5,183/300 verified; MemoryAgentBench local parquet loaders verified (evidence labels absent upstream); QA judge, LongMemEval-M, official MemoryAgentBench/BEIR leaderboard/RULER scoring blocked. |
+| 67 Competitor evaluation | **IMPLEMENTED / TESTED / BLOCKED external** | Pinned Mem0/Zep/LangGraph/Graphiti adapters + blocked Letta/MemOS/Cognee/Supermemory; `python -m bench.eval.engines status\|protocol`; 11 tests; all optional competitors BLOCKED/blocked_unverified locally (packages/credentials/services missing); no scores fabricated. |
+| 68 Performance engineering | **IMPLEMENTED / TESTED / MEASURED / BLOCKED stretch** | 1K/10K/100K cached P50/P95 2.45/2.82, 4.19/5.23, 22.50/26.10 ms; QPS 395.8/235.0/43.9; 100K first-build P95 366.6 ms, peak RSS 708.6 MB; concurrency 1/10/50/100 zero errors, ~252–260 QPS flat; 1M–10M + real HTTP k6/Locust blocked locally with reproduction instructions (no estimates). |
+| 69 Production reliability/deployment | **IMPLEMENTED / TESTED / PARTIAL** | Qdrant degraded recall fallback, Redis startup/mid-flight cache outage fallback, PG auth fail-open/fail-closed, bounded scheduler/job-queue backpressure, mutation-store restart durability/idempotent replay, corrupt backup rejection, Prometheus→OTLP metrics export with redaction/finite/zero/failure handling; 13 tests + 62 targeted; actionlint/zizmor/gitleaks/pip-audit clean runtime; Docker/trivy/live OTLP collector blocked locally. |
+| 70 Final certification/PR delivery | **IMPLEMENTED / TESTED / MEASURED / PARTIAL** | Clean `6965dc8` (`dirty=False`) full LME/LoCoMo/BEIR-native + fresh BM25 baselines; dashboard/gates/raw artifacts/README charts refreshed; full unit suite `1489 passed, 21 skipped, 70 deselected, 0 failed (8m21s)`; ruff/mypy clean; actionlint/zizmor/gitleaks clean; clean runtime pip-audit 0 vulns. Remaining target misses (LME complete-session/returned-evidence/context/latency/ingestion; LoCoMo overall/multi-hop/P95/ingestion; BEIR native adapted below dense/hybrid historical) and all external blockers explicit. |
+
+### Phase 61–70 clean-commit acceptance summary (`6965dc8`, `dirty=False`)
+
+| Metric | LongMemEval-S full 500 | LoCoMo full 1,986 | BEIR SciFact full native |
+| --- | ---: | ---: | ---: |
+| Recall@5 | **0.9512** (PASS >=0.95) | **0.6117** (FAIL >=0.75; multi-hop **0.3706** FAIL >=0.50) | **0.7329** |
+| Recall@20 | **0.9914** (PASS >=0.99) | **0.6894** | **0.8602** |
+| nDCG@10 | 0.9267 | 0.5593 | **0.6776** |
+| Complete evidence@5 | **0.9085** (PASS >=0.90) | **0.5682** | 0.7100 |
+| Complete session@5 | **0.8915** (FAIL >=0.92) | **0.7998** | — |
+| Complete returned-evidence@5 | **0.6191** (FAIL >=0.90) | **0.5682** | — |
+| Mean context tokens | **4216.6** (FAIL <=4096) | **495.7** | 5929.5 |
+| P50 / P95 ms | **91.3 / 139.1** (P95 FAIL <=100) | **56.9 / 75.6** (P95 FAIL <=50) | **149.5 / 207.4** |
+| Ingestion rec/s | **77.5** (FAIL >=100) | **243.7** (FAIL >=250) | **21.4** |
+| Failed queries / samples | **0 / 0** | **0 / 0** | **0 / 0** |
+| Evaluation class | full_certification | full_certification | full_certification |
+
+Same-commit Track A controlled BM25 baselines (separate): LongMemEval-S R@5
+0.9180/R@20 0.9809/nDCG 0.8928/P95 9.2 ms/5573.9 rec/s; LoCoMo R@5 0.4853/
+R@20 0.6358/nDCG 0.4232/P95 5.4 ms/218,961 rec/s; BEIR SciFact R@5 0.7226/
+R@20 0.8259/nDCG 0.6645/P95 176.5 ms/39,821 rec/s. Native engine wins memory
+benchmark recall/evidence and fresh BEIR native nDCG (0.6776) beats BM25
+(0.6645) but remains below historical dense/hybrid controls (0.7200/0.7199);
+latency/ingestion tradeoff remains explicit.
+
+Gates: LongMemEval full `threshold-not-met` (complete-session/returned-evidence),
+LoCoMo full `threshold-not-met` (overall/multi-hop), BEIR SciFact BM25 required
+`PASS`, BEIR SciFact native full optional `PASS` (adapted protocol). Validation:
+`1489 passed, 21 skipped, 70 deselected, 0 failed (8m21s)`; ruff/mypy/actionlint/zizmor/gitleaks clean; clean locked
+runtime pip-audit 0 unallowlisted vulnerabilities (122 deps). External blockers
+(QA judge, LongMemEval-M, MemoryAgentBench QA, official BEIR/RULER,
+competitors, 1M–10M/HTTP load, Docker/trivy/live OTLP, remote CI/CodeQL/Sonar/
+branch protection) remain explicit; no fabricated claims.
+
+## Phase 71–80 update — docs modernization, automation, benchmark publishing, security, retrieval optimization, certification, production reliability and final delivery
+
+Base: `main` `2e60400` (PR #112 merged). Six independent logical PRs target
+`main` directly (no stacked feature-branch ancestry); merge order, PR links,
+before/after, files, evidence and blockers are maintained in
+[`PHASE71_80_PRODUCTION_CHECKLIST.md`](PHASE71_80_PRODUCTION_CHECKLIST.md).
+Detail reports: [`PHASE76_RETRIEVAL_OPTIMIZATION.md`](PHASE76_RETRIEVAL_OPTIMIZATION.md),
+[`PHASE77_BENCHMARKS.md`](PHASE77_BENCHMARKS.md),
+[`PHASE78_COMPETITOR_EVALUATION.md`](PHASE78_COMPETITOR_EVALUATION.md),
+[`PHASE79_PRODUCTION_READINESS.md`](PHASE79_PRODUCTION_READINESS.md).
+
+| Phase / requirement | Status | Evidence / notes |
+| --- | --- | --- |
+| 71 README/docs redesign | **IMPLEMENTED / TESTED** | Concise README (172 lines/~934 words/6 badges) with verified SDK/REST quickstart, requirements/first-run downloads, capabilities, Mermaid architecture, benchmark summary, deploy/community links; canonical docs index and archive separation; zero broken links/anchors. |
+| 72 Docs correctness/automation | **IMPLEMENTED / TESTED** | Schema-generated `docs/CONFIGURATION.md`, docs link/anchor checker, quickstart execution in CI with Qdrant readiness wait, wheel import smoke, corrected constructor/API examples and stale counts/defaults; `test_phase72_documentation.py` 6 tests. |
+| 73 Canonical index/archive | **IMPLEMENTED / TESTED** | Category docs index; historical phase reports archived with non-current banner; provenance/trace redirect pages; current vs historical distinction tested. |
+| 74 Benchmark publishing | **IMPLEMENTED / TESTED** | Explicit manifest, deterministic SHA-256 SVGs/namespace, provenance timestamps not mtimes, repo-relative paths, gate-derived thresholds, blocked comparison footer, compact README summary + detailed benchmark page charts; `test_phase74_benchmark_publishing.py` 5 tests. |
+| 75 Security/CI closure | **IMPLEMENTED / TESTED / PARTIAL** | Three verified gitleaks false positives fingerprinted narrowly (no scan bypass); Sonar quality gate waits/enforces; Gitleaks/Actionlint/Zizmor/pip-audit/Trivy remain blocking; local gitleaks clean, actionlint/zizmor clean, clean locked runtime pip-audit 0 unallowlisted vulns; remote Sonar/CI confirmation pending. |
+| 76 Retrieval/ingestion optimization | **IMPLEMENTED / TESTED / PROFILE-BOUNDED** | U.S./ISO temporal matching, query-plan-aware automatic profile depth, opt-in bounded candidate pruning (default 0) with breakdown metrics, deterministic stub profile artifact (unpruned P50/P95 5.1/5.5ms -> pruned 1.49/1.75ms; top-5 identical on stub), batch/hydration and span concurrency/rebuild/deletion/stale-generation/tenant/parent-fallback regressions; `ENABLE_SPAN_VECTORS=false` retained. |
+| 77 Benchmark certification/metrics | **IMPLEMENTED / TESTED / PARTIAL / UNMET** | P99 propagation into JSON/CSV/Markdown/CI/dashboard; explicit LME/LoCoMo engineering target gates + LoCoMo complete-evidence regression gate; nightly LoCoMo engineering gate enforced; clean `6965dc8` metrics retained; proposed targets FAIL/unresolved; QA/judge/LME-M/MemoryAgentBench/RULER/BEIR leaderboard blocked with no fabrication. |
+| 78 Competitor evaluation readiness | **IMPLEMENTED / TESTED / BLOCKED** | Version-pinned adapter/probes Mem0/Zep/LangGraph/Graphiti/Letta/MemOS/Cognee/Supermemory; Blocked/unverified statuses with exact prerequisites; protocol/engine status JSON artifacts; no competitor scores claimed. |
+| 79 Production reliability | **IMPLEMENTED / TESTED / PARTIAL** | Empty admin service removed; Celery worker/beat healthchecks; periodic expired-lease recovery + fencing; bounded pending queue (`JOBS_MAX_PENDING`) with backpressure; multi-store backup/restore checksum preflight/Qdrant snapshot HTTP transfer/derived invalidation/graph restore; MCP `get_memory` + parity matrix; extras validation; outage/backpressure/scale regressions; coverage below targets, scale/load/Docker/Trivy/OTLP blockers explicit. |
+| 80 Final validation/PR delivery | **IMPLEMENTED / TESTED / PARTIAL** | Full unit/docs/security/benchmark/performance evidence recorded in checklist; six independent PRs targeting `main` merged in dependency order; final `main` verified to contain all completed changes. External blockers and unmet criteria remain explicit. |
+

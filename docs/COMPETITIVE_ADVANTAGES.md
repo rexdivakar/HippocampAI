@@ -25,7 +25,7 @@
 | **Self-hosted (no cloud dependency)** | Yes | Partial (cloud-first) | Partial (cloud-first) | Yes | Yes |
 | **Open source license** | Apache 2.0 | Apache 2.0 | Apache 2.0 | Apache 2.0 | Apache 2.0 |
 | **Zero external DB for graphs** | Yes (NetworkX) | N/A | Requires Neo4j | N/A | Requires Neo4j/FalkorDB |
-| **API methods** | 102+ | ~20 | ~15 | ~30 | ~20 |
+| **API methods** | public API | ~20 | ~15 | ~30 | ~20 |
 
 ---
 
@@ -111,7 +111,7 @@ This is a deliberate trade-off: HippocampAI optimizes for **deployment simplicit
 | Memory triggers | Event-driven webhooks/websocket | Not available |
 | Bi-temporal facts | Time-travel queries | Not available |
 | Embedding migration | Safe background migration | Not available |
-| API completeness | 102+ methods | ~20 methods |
+| API completeness | public API methods | ~20 methods |
 
 **Key insight:** mem0 is a simpler, vector-first memory store. HippocampAI is a full **memory engine** with intelligence, versioning, and multi-signal retrieval.
 
@@ -137,7 +137,7 @@ This is a deliberate trade-off: HippocampAI optimizes for **deployment simplicit
 | Procedural memory | Self-optimizing prompts | Not available |
 | Memory triggers | Event-driven actions | Not available |
 | Relevance feedback | Feedback loop with decay | Not available |
-| API breadth | 102+ methods | ~15 methods |
+| API breadth | public API methods | ~15 methods |
 | Production readiness | Self-hosted, fully open | Cloud-first, SaaS offering under development |
 
 **Key insight:** Zep invests heavily in graph infrastructure (Neo4j). HippocampAI delivers graph-aware retrieval with zero additional infrastructure, plus a broader set of memory intelligence features.
@@ -164,7 +164,7 @@ This is a deliberate trade-off: HippocampAI optimizes for **deployment simplicit
 | Procedural memory | Self-optimizing prompts | Not available |
 | Memory triggers | Event-driven actions | Not available |
 | Flexibility | Works with any framework | Requires Letta agent runtime |
-| API methods | 102+ | ~30 (agent-centric) |
+| API methods | public API | ~30 (agent-centric) |
 
 **Key insight:** Letta is an agent **platform** that includes memory. HippocampAI is a memory **engine** that works with any agent platform. If you want to use LangChain, CrewAI, or your own framework, HippocampAI integrates without requiring a specific agent runtime.
 
@@ -191,7 +191,7 @@ This is a deliberate trade-off: HippocampAI optimizes for **deployment simplicit
 | Relevance feedback | Feedback loop with decay | Not available |
 | Session management | Full session lifecycle | Not available |
 | Multi-agent collaboration | Shared memory spaces | Not available |
-| API completeness | 102+ methods | ~20 methods |
+| API completeness | public API methods | ~20 methods |
 
 **Key insight:** Cognee is strong at knowledge extraction and GraphRAG. HippocampAI offers a broader memory feature set with typed memories, versioning, triggers, and procedural learning.
 
@@ -214,7 +214,7 @@ LangMem is LangChain's memory management solution, tightly coupled to the LangGr
 | Memory version control | Full history + rollback | Not available |
 | Procedural memory | Self-optimizing prompts | Not available |
 | Vendor lock-in | None (Apache 2.0, self-hosted) | Tied to LangChain ecosystem |
-| API completeness | 102+ methods | Limited to LangChain memory interface |
+| API completeness | public API methods | Limited to LangChain memory interface |
 
 **Key insight:** LangMem is convenient if you're already committed to LangChain/LangGraph. HippocampAI provides deeper memory capabilities without ecosystem lock-in, and includes LangChain and LlamaIndex adapters for integration.
 
@@ -408,7 +408,7 @@ HippocampAI stands apart through its **triple-store retrieval architecture** (ve
 
 | Metric | HippocampAI |
 |--------|:-----------:|
-| API methods | 102+ |
+| API methods | public API |
 | Retrieval signals | 3 (vector + BM25 + graph) |
 | Scoring dimensions | 6 (sim, rerank, recency, importance, graph, feedback) |
 | Memory types | 7 |

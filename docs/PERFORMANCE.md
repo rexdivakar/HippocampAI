@@ -8,7 +8,7 @@ fixtures are internal engineering tests and are not published as benchmarks.
 ## Current public evaluation (industry-standard datasets)
 
 The current published certification is
-[`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](PHASE26_BENCHMARK_CERTIFICATION.md)
+[`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](archive/phases/PHASE26_BENCHMARK_CERTIFICATION.md)
 with machine-generated artifacts and dashboard under
 [`docs/benchmarks/phase26-certification/`](benchmarks/phase26-certification/):
 
@@ -53,7 +53,7 @@ bootstrap CIs, raw measurements and failure accounting are in the artifacts.
 
 ## Historical internal Phase A–F profiling (not published benchmarks)
 
-[`docs/PHASE_A_F_EVIDENCE.md`](PHASE_A_F_EVIDENCE.md) contains prior-PR internal
+[`docs/PHASE_A_F_EVIDENCE.md`](archive/phases/PHASE_A_F_EVIDENCE.md) contains prior-PR internal
 engineering profiling (smoke/synthetic/held-out fixtures, small subset and
 before/after latency experiments, cProfile/flamegraph and model-backend
 fallback artifacts). Those rows are retained as internal regression/engineering
@@ -92,7 +92,7 @@ never invoked by the application and is not claimed as an engine speedup.
 ## Reproduce actual benchmark certification
 
 See the full pinned-download and command block in
-[`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](PHASE26_BENCHMARK_CERTIFICATION.md)
+[`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](archive/phases/PHASE26_BENCHMARK_CERTIFICATION.md)
 and [`docs/EVALUATION.md`](EVALUATION.md). The CI smoke gate for the actual BEIR
 SciFact controlled baseline runs via:
 
@@ -101,4 +101,4 @@ gh workflow run benchmark-gates.yml --repo rexdivakar/HippocampAI --ref main
 ```
 
 For isolated external-service baseline procedures, see
-[Phase 2 isolated baseline and profile](PHASE2_BASELINE.md).
+[Phase 2 isolated baseline and profile](archive/phases/PHASE2_BASELINE.md).

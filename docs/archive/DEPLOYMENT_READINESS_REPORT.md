@@ -9,9 +9,9 @@
 > recommendation below — was produced for an earlier codebase and is retained
 > only as history. It is **not** current proof of production readiness and has
 > not been re-validated. Current verified state, tests and remaining gaps are
-> tracked in [`ENGINEERING_PROGRESS.md`](ENGINEERING_PROGRESS.md),
-> [`GAP_REGISTER.md`](GAP_REGISTER.md) and
-> [`PHASE4_DEPLOYMENT_PACKAGING.md`](PHASE4_DEPLOYMENT_PACKAGING.md).
+> tracked in [`ENGINEERING_PROGRESS.md`](../ENGINEERING_PROGRESS.md),
+> [`GAP_REGISTER.md`](../GAP_REGISTER.md) and
+> [`PHASE4_DEPLOYMENT_PACKAGING.md`](phases/PHASE4_DEPLOYMENT_PACKAGING.md).
 
 **Date**: February 11, 2026
 **Version**: 0.3.0
@@ -428,10 +428,10 @@ docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 **Discord**: https://discord.gg/pPSNW9J7gB
 
 **Quick References**:
-- [Getting Started](docs/GETTING_STARTED.md)
-- [API Reference](docs/API_REFERENCE.md)
-- [Configuration Guide](docs/CONFIGURATION.md)
-- [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [Getting Started](../GETTING_STARTED.md)
+- [API Reference](../API_REFERENCE.md)
+- [Configuration Guide](../CONFIGURATION.md)
+- [Troubleshooting](../TROUBLESHOOTING.md)
 
 ---
 
@@ -442,8 +442,8 @@ docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 **Score**: 100% (20/20 checks passed)
 **Status**: ❌ **HISTORICAL ONLY — APPROVAL SUPERSEDED**
 
-**Recommendation**: None — use [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md) and
-[`GAP_REGISTER.md`](GAP_REGISTER.md) for current release decisions.
+**Recommendation**: None — use [`RELEASE_CHECKLIST.md`](../RELEASE_CHECKLIST.md) and
+[`GAP_REGISTER.md`](../GAP_REGISTER.md) for current release decisions.
 
 ---
 

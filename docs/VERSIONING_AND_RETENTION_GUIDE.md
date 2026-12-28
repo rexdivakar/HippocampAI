@@ -1,7 +1,7 @@
 # Versioning & Retention Guide
 
 **Version**: 0.2.5
-**Last Updated**: 2026-02-11
+**Last Updated**: 2026-12-28
 
 ---
 

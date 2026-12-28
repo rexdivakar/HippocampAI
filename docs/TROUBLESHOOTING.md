@@ -110,7 +110,7 @@ python your_app.py
 2. **Reduce batch size:**
 ```bash
 # .env
-EMBED_BATCH_SIZE=8  # Reduce from default 32
+EMBED_BATCH_SIZE=64  # Default: 128
 ```
 
 3. **Use quantized models:**
@@ -343,7 +343,7 @@ REDIS_CACHE_TTL=3600  # Cache TTL in seconds (default: 300)
 2. **Reduce number of candidates:**
 ```bash
 # .env
-TOP_K_QDRANT=50  # Reduce from default 200
+TOP_K_QDRANT=50  # Reduce from default 80
 TOP_K_FINAL=10    # Reduce from default 20
 ```
 
@@ -398,7 +398,7 @@ Process using 8GB+ RAM
 1. **Reduce embedding batch size:**
 ```bash
 # .env
-EMBED_BATCH_SIZE=16  # Reduce from 32
+EMBED_BATCH_SIZE=64  # Reduce from default 128
 ```
 
 2. **Enable quantization:**
@@ -690,7 +690,7 @@ provider = GroqLLM(
     max_retries=3,
     retry_delay=2
 )
-client = MemoryClient(llm_provider=provider)
+client = MemoryClient(llm_provider="groq", allow_cloud=True)
 ```
 
 2. **Use rate limiting:**
@@ -1100,14 +1100,17 @@ python -c "from hippocampai import MemoryClient; MemoryClient().export_graph_to_
 **Q: Can I use multiple LLM providers?**
 A: Yes, switch providers per operation:
 ```python
-from hippocampai.adapters import OllamaLLM, OpenAILLM
+from hippocampai.config import Config
+from hippocampai import MemoryClient
 
-# Use Ollama for most operations (free)
-client = MemoryClient(llm_provider=OllamaLLM())
+# Configure provider via Config/env (use "none" for retrieval-only)
+client = MemoryClient(config=Config(llm_provider="ollama", llm_model="qwen2.5:7b-instruct"))
+facts = client.extract_facts(text)
 
-# Use OpenAI for critical operations
-openai_provider = OpenAILLM(api_key=key)
-facts = client.extract_facts(text, llm_provider=openai_provider)
+# Switch provider via a new Config/client (requires ALLOW_CLOUD and OPENAI_API_KEY)
+openai_client = MemoryClient(
+    config=Config(llm_provider="openai", llm_model="gpt-4o-mini", allow_cloud=True)
+)
 ```
 
 ---
@@ -1169,5 +1172,5 @@ Include this information:
 
 ---
 
-**Version:** v0.3.0
-**Last Updated:** February 2026
+**Version:** v0.6.1
+**Last Updated:** 2026-12-28
