@@ -124,6 +124,7 @@ class Config(BaseSettings):
 
     # Embeddings
     embed_model: str = Field(default="BAAI/bge-small-en-v1.5", validation_alias="EMBED_MODEL")
+    embed_device: str = Field(default="auto", validation_alias="EMBED_DEVICE")
     embed_quantized: bool = Field(default=False, validation_alias="EMBED_QUANTIZED")
     embed_batch_size: int = Field(default=128, validation_alias="EMBED_BATCH_SIZE")
     embed_dimension: int = Field(default=384, validation_alias="EMBED_DIMENSION")
@@ -222,7 +223,7 @@ class Config(BaseSettings):
         default=0.98, ge=0.5, le=1.0, validation_alias="EVIDENCE_DIVERSITY_THRESHOLD"
     )
     retrieval_candidate_prune_limit: int = Field(
-        default=0, ge=0, le=5000, validation_alias="RETRIEVAL_CANDIDATE_PRUNE_LIMIT"
+        default=40, ge=0, le=5000, validation_alias="RETRIEVAL_CANDIDATE_PRUNE_LIMIT"
     )
     adaptive_rerank_escalation: bool = Field(
         default=True, validation_alias="ADAPTIVE_RERANK_ESCALATION"

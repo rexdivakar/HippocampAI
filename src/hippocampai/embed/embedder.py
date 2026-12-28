@@ -4,14 +4,18 @@ import ipaddress
 import logging
 import os
 import threading
-from typing import Any, cast
+from typing import Any, Optional, cast
 from urllib.parse import urlsplit
 from weakref import WeakValueDictionary
 
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
-from hippocampai.utils.model_loading import configure_torch_threads, load_model_local_first
+from hippocampai.utils.model_loading import (
+    configure_torch_threads,
+    load_model_local_first,
+    resolve_model_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,16 +30,20 @@ class Embedder:
         quantized: bool = False,
         dimension: int = 384,
         max_seq_length: int = 512,
+        device: Optional[str] = None,
     ):
         self.model_name = model_name
         self.batch_size = batch_size
         self.dimension = dimension
         configure_torch_threads()
+        requested_device = device or os.getenv("EMBED_DEVICE") or "auto"
+        self.device = resolve_model_device(requested_device)
 
         # Load model. Prefer the local snapshot when already cached; this
         # avoids repeated Hub metadata requests on sentence-transformers 5.x.
         # Quantization is handled by SentenceTransformer internally/inference.
-        self.model = load_model_local_first(SentenceTransformer, model_name)
+        load_kwargs = {"device": self.device} if self.device else {}
+        self.model = load_model_local_first(SentenceTransformer, model_name, **load_kwargs)
         self.max_seq_length = None
         if max_seq_length and hasattr(self.model, "max_seq_length"):
             self.max_seq_length = min(int(max_seq_length), int(self.model.max_seq_length))
@@ -44,7 +52,9 @@ class Embedder:
         if quantized:
             logger.info("Quantized mode enabled - embeddings will use lower precision")
         self.lock = threading.Lock()
-        logger.info(f"Loaded embedder: {model_name}, quantized={quantized}")
+        logger.info(
+            f"Loaded embedder: {model_name}, quantized={quantized}, device={self.device or 'default'}"
+        )
 
     def encode(self, texts: list[str]) -> np.ndarray:
         """Encode texts to embeddings."""
@@ -174,12 +184,13 @@ def create_embedder(config: Any) -> Any:
         quantized=getattr(config, "embed_quantized", False),
         dimension=getattr(config, "embed_dimension", 384),
         max_seq_length=getattr(config, "embed_max_seq_length", 512),
+        device=getattr(config, "embed_device", None),
     )
 
 
-_embedder_instances: WeakValueDictionary[tuple[str, int, bool, int, int], Embedder] = (
-    WeakValueDictionary()
-)
+_embedder_instances: WeakValueDictionary[
+    tuple[str, int, bool, int, int, str], Embedder
+] = WeakValueDictionary()
 _embedder_lock = threading.Lock()
 
 
@@ -189,9 +200,19 @@ def get_embedder(
     quantized: bool = False,
     dimension: int = 384,
     max_seq_length: int = 512,
+    device: Optional[str] = None,
 ) -> Embedder:
     """Share only identically configured models while a caller retains them."""
-    key = (model_name, batch_size, quantized, dimension, int(max_seq_length))
+    requested_device = str(device or os.getenv("EMBED_DEVICE") or "auto")
+    resolved_device = resolve_model_device(requested_device) or "default"
+    key = (
+        model_name,
+        batch_size,
+        quantized,
+        dimension,
+        int(max_seq_length),
+        resolved_device,
+    )
     with _embedder_lock:
         instance = _embedder_instances.get(key)
         if instance is None:
@@ -201,6 +222,7 @@ def get_embedder(
                 quantized=quantized,
                 dimension=dimension,
                 max_seq_length=max_seq_length,
+                device=device,
             )
             _embedder_instances[key] = instance
         return instance

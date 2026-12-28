@@ -162,6 +162,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             quantized=config.embed_quantized,
             batch_size=config.embed_batch_size,
             dimension=config.embed_dimension,
+            max_seq_length=getattr(config, "embed_max_seq_length", 512),
+            device=getattr(config, "embed_device", None),
         )
     reranker = Reranker(
         model_name=config.reranker_model,

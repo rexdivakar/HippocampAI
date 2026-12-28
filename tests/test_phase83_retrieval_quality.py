@@ -148,13 +148,19 @@ def test_result_excerpt_budget_reallocation_is_bounded_and_disabled_for_small_ca
     assert sorted_budgets == {1: 6000, 2: 3600, 3: 1800, 4: 1800, 5: 1800}
     assert Retriever._result_excerpt_budget(
         default_retriever, 0, assistant_intent=False
-    ) == 1900
+    ) == 4200
     assert Retriever._result_excerpt_budget(
         default_retriever, 1, assistant_intent=False
     ) == 2100
     assert Retriever._result_excerpt_budget(
         default_retriever, 2, assistant_intent=False
     ) == 1800
+    assert Retriever._result_excerpt_budget(
+        default_retriever, 5, assistant_intent=False
+    ) == 600
+    assert Retriever._result_excerpt_budget(
+        default_retriever, 9, assistant_intent=True
+    ) == 600
     small = SimpleNamespace(excerpt_max_chars=120)
     for idx in range(5):
         assert Retriever._result_excerpt_budget(small, idx, assistant_intent=True) == 120
