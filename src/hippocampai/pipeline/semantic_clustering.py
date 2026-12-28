@@ -17,6 +17,46 @@ from hippocampai.models.memory import Memory, MemoryType
 
 logger = logging.getLogger(__name__)
 
+_WORD_RE = re.compile(r"\b[a-z]{4,}\b")
+_CATEGORY_PATTERNS: tuple[tuple[MemoryType, tuple[re.Pattern[str], ...]], ...] = (
+    (
+        MemoryType.GOAL,
+        (
+            re.compile(r"\b(want to|plan to|planning to|goal|aim|trying to|working towards)\b"),
+            re.compile(r"\b(will|going to)\b"),
+        ),
+    ),
+    (
+        MemoryType.PREFERENCE,
+        (
+            re.compile(r"\b(love|like|prefer(?:s|red|ring|ences?)?|enjoy|favorite|hate|dislike)\b"),
+            re.compile(r"\b(i want|i need|i wish)(?! to)\b"),
+        ),
+    ),
+    (
+        MemoryType.FACT,
+        (
+            re.compile(r"\b(is|are|was|were|has|have)\b"),
+            re.compile(r"\b(work at|works at|working at|live in|lives in|living in)\b"),
+            re.compile(r"\b(name is|age is|from|born in)\b"),
+        ),
+    ),
+    (
+        MemoryType.HABIT,
+        (
+            re.compile(r"\b(always|usually|often|regularly|every day|daily|weekly)\b"),
+            re.compile(r"\b(routine|habit|practice)\b"),
+        ),
+    ),
+    (
+        MemoryType.EVENT,
+        (
+            re.compile(r"\b(happened|occurred|went to|attended|visited)\b"),
+            re.compile(r"\b(yesterday|last week|last month|on)\b"),
+        ),
+    ),
+)
+
 
 class MemoryCluster:
     """Represents a cluster of semantically similar memories."""
@@ -79,22 +119,34 @@ class SemanticCategorizer:
             "technology": ["software", "app", "computer", "phone", "tech", "digital", "code"],
             "finance": ["money", "bank", "payment", "budget", "invest", "financial", "cost"],
         }
+        self._topic_patterns = {
+            topic: re.compile("|".join(re.escape(keyword) for keyword in keywords))
+            for topic, keywords in self.topic_keywords.items()
+        }
 
-    def suggest_tags(self, memory: Memory, max_tags: int = 5) -> list[str]:
+    def suggest_tags(
+        self,
+        memory: Memory,
+        max_tags: int = 5,
+        *,
+        text_lower: Optional[str] = None,
+    ) -> list[str]:
         """Suggest tags for a memory based on content analysis.
 
         Args:
             memory: Memory to tag
             max_tags: Maximum number of tags to suggest
+            text_lower: Optional pre-lowercased text shared by enrichment.
 
         Returns:
             List of suggested tags
         """
-        text_lower = memory.text.lower()
+        if text_lower is None:
+            text_lower = memory.text.lower()
         suggested = set()
 
         # Extract keywords (nouns, important words)
-        words = re.findall(r"\b[a-z]{4,}\b", text_lower)
+        words = _WORD_RE.findall(text_lower)
         word_counts = Counter(words)
 
         # Add most common meaningful words
@@ -102,9 +154,10 @@ class SemanticCategorizer:
             if word not in {"that", "this", "with", "from", "have", "been", "were"}:
                 suggested.add(word)
 
-        # Add topic-based tags
-        for topic, keywords in self.topic_keywords.items():
-            if any(kw in text_lower for kw in keywords):
+        # Add topic-based tags (compiled alternation preserves substring match
+        # semantics while scanning each document once per topic).
+        for topic, pattern in self._topic_patterns.items():
+            if pattern.search(text_lower):
                 suggested.add(topic)
 
         # Add type-based tag
@@ -137,48 +190,27 @@ Tags:"""
             logger.warning(f"LLM tag suggestion failed: {e}")
             return []
 
-    def assign_category(self, memory: Memory) -> MemoryType:
+    def assign_category(
+        self, memory: Memory, *, text_lower: Optional[str] = None
+    ) -> MemoryType:
         """Auto-assign or refine memory category.
 
         Args:
             memory: Memory to categorize
+            text_lower: Optional pre-lowercased text shared by enrichment.
 
         Returns:
             Suggested MemoryType
         """
-        text_lower = memory.text.lower()
+        if text_lower is None:
+            text_lower = memory.text.lower()
 
-        # Pattern-based category detection
-        # Note: Order matters - more specific patterns first
-        category_patterns = {
-            MemoryType.GOAL: [
-                r"\b(want to|plan to|planning to|goal|aim|trying to|working towards)\b",
-                r"\b(will|going to)\b",
-            ],
-            MemoryType.PREFERENCE: [
-                r"\b(love|like|prefer(?:s|red|ring|ences?)?|enjoy|favorite|hate|dislike)\b",
-                r"\b(i want|i need|i wish)(?! to)\b",  # Exclude "want to" which is a goal
-            ],
-            MemoryType.FACT: [
-                r"\b(is|are|was|were|has|have)\b",
-                r"\b(work at|works at|working at|live in|lives in|living in)\b",
-                r"\b(name is|age is|from|born in)\b",
-            ],
-            MemoryType.HABIT: [
-                r"\b(always|usually|often|regularly|every day|daily|weekly)\b",
-                r"\b(routine|habit|practice)\b",
-            ],
-            MemoryType.EVENT: [
-                r"\b(happened|occurred|went to|attended|visited)\b",
-                r"\b(yesterday|last week|last month|on)\b",
-            ],
-        }
-
-        # Score each category
+        # Score each precompiled category pattern (same order and regex
+        # semantics as the inline patterns, avoiding repeated re compilation).
         scores: dict[MemoryType, int] = defaultdict(int)
-        for category, patterns in category_patterns.items():
+        for category, patterns in _CATEGORY_PATTERNS:
             for pattern in patterns:
-                if re.search(pattern, text_lower):
+                if pattern.search(text_lower):
                     scores[category] += 1
 
         # Use LLM if available and scores are unclear (but only if LLM is working)
@@ -436,10 +468,11 @@ Category (respond with only the category name):"""
         Returns:
             Enriched memory with tags and refined category
         """
+        text_lower = memory.text.lower()
         enriched = memory.model_copy(deep=True)
 
         # Always verify/correct category using pattern-based detection
-        suggested_type = self.assign_category(memory)
+        suggested_type = self.assign_category(memory, text_lower=text_lower)
 
         # Apply the suggested type if it's different from current type
         # Pattern-based detection is more accurate than user-provided type
@@ -450,12 +483,13 @@ Category (respond with only the category name):"""
             enriched.type = suggested_type
 
         # Add suggested tags if none exist
-        # Use enriched memory so tags reflect the corrected type
+        # Use enriched memory so tags reflect the corrected type; reuse the
+        # single lowercase pass computed above.
         if not enriched.tags:
-            enriched.tags = self.suggest_tags(enriched)
+            enriched.tags = self.suggest_tags(enriched, text_lower=text_lower)
         else:
             # Add additional suggested tags
-            suggested = self.suggest_tags(enriched)
+            suggested = self.suggest_tags(enriched, text_lower=text_lower)
             existing_tags = set(enriched.tags)
             new_tags = [tag for tag in suggested if tag not in existing_tags]
             enriched.tags.extend(new_tags[:3])  # Add up to 3 new tags

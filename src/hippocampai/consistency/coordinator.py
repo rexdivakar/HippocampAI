@@ -93,18 +93,34 @@ class MemoryMutationCoordinator:
         ):
             return list(batch_fn(requests))
         records: list[MutationRecord] = []
-        for request in requests:
-            record, _created = self.begin(
-                user_id=str(request["user_id"]),
-                memory_id=str(request["memory_id"]),
-                operation="create",
-                payload=request["payload"],
-                request_digest=request.get("request_digest"),
-                claim_owner=request.get("claim_owner"),
-                lease_seconds=request.get("lease_seconds"),
-                batch_id=request.get("batch_id"),
-            )
-            records.append(record)
+        try:
+            for request in requests:
+                record, _created = self.begin(
+                    user_id=str(request["user_id"]),
+                    memory_id=str(request["memory_id"]),
+                    operation="create",
+                    payload=request["payload"],
+                    request_digest=request.get("request_digest"),
+                    claim_owner=request.get("claim_owner"),
+                    lease_seconds=request.get("lease_seconds"),
+                    batch_id=request.get("batch_id"),
+                )
+                records.append(record)
+        except Exception:
+            # Non-batch/Postgres fallback: no Qdrant write occurred; compensate
+            # any reservations created earlier in this batch so reconciliation
+            # never replays a partially reserved request set.
+            for record in records:
+                try:
+                    self.store.compensate_operation(
+                        record.operation_id, reason="batch_begin_failed_before_write"
+                    )
+                except Exception:  # noqa: BLE001 - best effort cleanup; lease expiry remains
+                    logger.warning(
+                        "Could not compensate partially reserved batch operation %s",
+                        record.operation_id,
+                    )
+            raise
         return records
 
     def complete_many(

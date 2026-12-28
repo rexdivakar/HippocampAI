@@ -290,6 +290,21 @@ class MemoryClient:
             max_query_chars=int(getattr(self.config, "rerank_max_query_chars", 160)),
         )
 
+        lexical_db_path = resolve_lexical_db_path(self.config)
+        span_index = None
+        if bool(getattr(self.config, "enable_span_vectors", False)):
+            span_db_path = getattr(self.config, "span_vector_db_path", None) or (
+                f"{lexical_db_path}.spans.db" if lexical_db_path else None
+            )
+            if not span_db_path:
+                sqlite_path = str(getattr(self.config, "sqlite_path", "") or "")
+                if sqlite_path and sqlite_path != ":memory:":
+                    span_db_path = f"{sqlite_path}.spans.db"
+            if span_db_path:
+                from hippocampai.hierarchy.span_index import SpanVectorIndex
+
+                span_index = SpanVectorIndex(str(span_db_path))
+
         self.retriever = HybridRetriever(
             qdrant_store=self.qdrant,
             embedder=self.embedder,
@@ -312,8 +327,9 @@ class MemoryClient:
             bm25_max_bytes=getattr(self.config, "bm25_max_bytes", 64 * 1024 * 1024),
             bm25_max_documents=getattr(self.config, "bm25_max_documents", 200000),
             profile=getattr(self.config, "retrieval_profile", "balanced"),
-            lexical_db_path=resolve_lexical_db_path(self.config),
+            lexical_db_path=lexical_db_path,
             lexical_cache_kib=int(getattr(self.config, "lexical_cache_kib", 32768)),
+            span_index=span_index,
             rerank_gating=bool(getattr(self.config, "rerank_gating", True)),
             rerank_exact_bypass=bool(getattr(self.config, "rerank_exact_bypass", True)),
             rerank_deadline_ms=float(getattr(self.config, "rerank_deadline_ms", 150.0)),
@@ -831,7 +847,11 @@ class MemoryClient:
                     payload=restored.model_dump(mode="json"),
                 )
                 self.retriever.update_in_corpus(
-                    restored.id, restored.text, collection, user_id=restored.user_id
+                    restored.id,
+                    restored.text,
+                    collection,
+                    user_id=restored.user_id,
+                    payload=restored.model_dump(mode="json"),
                 )
                 self.kv_store.set_memory(restored.id, restored.model_dump(mode="json"))
         except Exception as exc:  # noqa: BLE001
@@ -940,13 +960,7 @@ class MemoryClient:
                     memory.id, collection, memory.user_id, coordinator
                 )
                 raise
-            try:
-                durable_version = int(
-                    coordinator.store.get_user_write_version(memory.user_id)
-                )
-            except Exception:  # noqa: BLE001
-                durable_version = 0
-            self.retriever.mark_lexical_synced(memory.user_id, durable_version)
+            self.retriever.finalize_lexical_write(memory.user_id)
         self._index_provenance_references(memory)
         return memory, collection
 
@@ -2033,7 +2047,11 @@ class MemoryClient:
                     raise RuntimeError(f"Qdrant did not update memory {memory_id}")
                 if text is not None:
                     self.retriever.update_in_corpus(
-                        memory_id, memory.text, collection, user_id=memory.user_id
+                        memory_id,
+                        memory.text,
+                        collection,
+                        user_id=memory.user_id,
+                        payload=memory.model_dump(mode="json"),
                     )
             except Exception as exc:
                 if coordinator is not None and durable_operation_id is not None:
@@ -3297,6 +3315,15 @@ class MemoryClient:
             raise_on_error=raise_on_error,
         )
 
+    def preload_reranker(self) -> dict[str, Any]:
+        """Load/warm the configured reranker before latency-sensitive recall."""
+        reranker = getattr(self, "reranker", None)
+        if reranker is None or not hasattr(reranker, "preload"):
+            return {"ready": False, "reason": "reranker unavailable"}
+        ready = bool(reranker.preload())
+        stats = reranker.stats() if hasattr(reranker, "stats") else {}
+        return {"ready": ready, **stats}
+
     def get_memory(self, memory_id: str, raise_on_error: bool = False) -> Optional[Memory]:
         """
         Get a single memory by ID.
@@ -3843,21 +3870,6 @@ class MemoryClient:
                                     succeeded.append(item)
                                 except Exception as item_error:  # noqa: BLE001
                                     failed_items.append((item, item_error))
-                    if failed_items:
-                        for item, failed_exc in failed_items:
-                            if coordinator is not None and item["durable_id"] is not None:
-                                try:
-                                    coordinator.fail(
-                                        item["durable_id"],
-                                        str(failed_exc),
-                                        retryable=True,
-                                        fencing_token=item["fencing_token"],
-                                        owner=item["owner"],
-                                    )
-                                except StaleOperationError:
-                                    pass
-                        raise failed_items[0][1]
-
                     if coordinator is not None:
                         completion_items = [
                             item
@@ -3909,23 +3921,26 @@ class MemoryClient:
                     for item in succeeded:
                         results[item["slot"]] = item["memory"]
 
+                    if failed_items:
+                        for item, failed_exc in failed_items:
+                            if coordinator is not None and item["durable_id"] is not None:
+                                try:
+                                    coordinator.fail(
+                                        item["durable_id"],
+                                        str(failed_exc),
+                                        retryable=True,
+                                        fencing_token=item["fencing_token"],
+                                        owner=item["owner"],
+                                    )
+                                except StaleOperationError:
+                                    pass
+                        raise failed_items[0][1]
+
             created_memories: list[Memory] = [
                 memory for memory in results if memory is not None
             ]
             if succeeded:
                 self._clear_recreated_collection_lexical()
-                applied_versions: dict[str, int] = {}
-                if coordinator is not None:
-                    for item in succeeded:
-                        uid = str(item["memory"].user_id)
-                        if uid in applied_versions:
-                            continue
-                        try:
-                            applied_versions[uid] = int(
-                                coordinator.store.get_user_write_version(uid)
-                            )
-                        except Exception:  # noqa: BLE001
-                            continue
                 self.retriever.add_many_to_corpus(
                     [
                         (
@@ -3939,9 +3954,10 @@ class MemoryClient:
                             },
                         )
                         for item in succeeded
-                    ],
-                    applied_versions=applied_versions,
+                    ]
                 )
+                for uid in sorted({str(item["memory"].user_id) for item in succeeded}):
+                    self.retriever.finalize_lexical_write(uid)
                 for item in succeeded:
                     memory = item["memory"]
                     # New UUID memories without lineage references need no

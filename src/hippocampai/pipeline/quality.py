@@ -85,35 +85,35 @@ def _tokens(text: str) -> set[str]:
     }
 
 
+_INJECTION_PREFILTER_PATTERN = (
+    r"ignore|reveal|print|show|leak|must|system|developer|jailbreak|"
+    r"do\s+anything\s+now|act\s+as|exfiltrate|send|upload"
+)
+_INJECTION_PREFILTER = re.compile(_INJECTION_PREFILTER_PATTERN, re.IGNORECASE)
+# ASCII-only fast path: lowercasing ASCII is exactly equivalent to IGNORECASE
+# for these ASCII literal/whitespace patterns, and avoids the slower Unicode
+# case-insensitive engine on multi-KB ingestion documents. Non-ASCII input
+# retains the original IGNORECASE prefilter so all Unicode-whitespace matches
+# are preserved.
+_INJECTION_PREFILTER_ASCII = re.compile(_INJECTION_PREFILTER_PATTERN)
+
+
 def detect_prompt_injection(text: str) -> list[str]:
-    """Return matched injection indicator names for *text* (empty when clean)."""
+    """Return matched injection indicator names for *text* (empty when clean).
+
+    Every indicator pattern below necessarily contains at least one literal
+    trigger alternative. The prefilter uses regex IGNORECASE and ``\s+`` with
+    the exact same Unicode semantics as the full patterns, so any positive
+    match is preserved (including flexible whitespace and Unicode whitespace)
+    while clean multi-KB documents avoid five backtracking regex scans.
+    """
     raw = text or ""
     if not raw:
         return []
-    # Every conservative pattern requires at least one literal trigger token.
-    # A casefolded substring prefilter avoids running five regex scans (including
-    # backtracking patterns) over multi-KB conversation documents that contain
-    # none of the indicator vocabulary.
-    lowered = raw.casefold()
-    if not any(
-        token in lowered
-        for token in (
-            "ignore",
-            "reveal",
-            "print",
-            "show",
-            "leak",
-            "must",
-            "system",
-            "developer",
-            "jailbreak",
-            "do anything now",
-            "act as",
-            "exfiltrate",
-            "send",
-            "upload",
-        )
-    ):
+    if raw.isascii():
+        if _INJECTION_PREFILTER_ASCII.search(raw.lower()) is None:
+            return []
+    elif _INJECTION_PREFILTER.search(raw) is None:
         return []
     matches: list[str] = []
     for name, pattern in _INJECTION_PATTERNS:

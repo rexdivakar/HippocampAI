@@ -129,38 +129,47 @@ We publish only results measured on **actual benchmark datasets** with recorded
 provenance; synthetic fixtures are internal test/profiling utilities and are not
 published benchmark claims.
 
-**Latest branch retrieval/ingestion measurements (Phase 31):** full actual
-LongMemEval-S and LoCoMo reruns measured LongMemEval Recall@5 0.9374 /
-Recall@20 0.9941, LoCoMo Recall@5 0.6848 (multi-hop 0.4021), mean context
-4,043 actual tokens (LongMemEval) / 522 (LoCoMo), LongMemEval session ingestion
-80.98 rec/s, LoCoMo 177.0 rec/s, with 0 failed queries/samples. Latency,
-LongMemEval recall/completeness and LongMemEval ingestion targets remain unmet
-and are documented honestly in
-[`docs/PHASE31_RETRIEVAL_QUALITY_AND_INGESTION.md`](docs/PHASE31_RETRIEVAL_QUALITY_AND_INGESTION.md).
+**Latest clean-commit retrieval/ingestion measurements (Phase 37, commit `f49dffe`):**
+full actual LongMemEval-S and LoCoMo reruns (retrieval-only, `LLM_PROVIDER=none`,
+`ENABLE_TELEMETRY=false`, batch 128) measured LongMemEval-S Recall@5
+0.9501 / Recall@20 0.9904, complete evidence@5 0.9064, complete
+session@5 0.8894 (target >=0.92), complete returned-evidence@5
+0.4447 (separate excerpt-accounting target), mean context
+3947.5 tokens, P50/P95 70.8/207.1 ms, session ingestion
+83.0 rec/s; LoCoMo full 1,986 QA Recall@5 0.6119 (target >=0.75),
+multi-hop Recall@5 0.3569 (target >=0.50), Recall@20 0.6809, mean
+context 491.2 tokens, P50/P95 44.5/54.6 ms (target <=50 ms
+nominal; environment variance historically measured), turn ingestion
+214.6 rec/s (target >=200 PASS), with zero failed queries/samples.
+LongMemEval Recall@5/Recall@20/complete-evidence@5 and LoCoMo ingestion targets
+pass; complete-session/returned-evidence, LoCoMo recall/multi-hop/P95 and
+LongMemEval ingestion/P95 targets remain unmet where shown. Details, negative
+results and remaining blocked suites (official QA/judge, LongMemEval-M,
+competitors, scale, ONNX/CoreML) are recorded in
+[`docs/PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md`](docs/PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md)
+and [`docs/MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md`](docs/MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md).
 
-**Latest certification:** [benchmark certification report](docs/PHASE26_BENCHMARK_CERTIFICATION.md) ·
-[dashboard](docs/benchmarks/phase26-certification/dashboard.md) ·
-[raw JSON/CSV/Markdown artifacts](docs/benchmarks/phase26-certification/artifacts/)
+**Latest certification:** [Phase 37 certification artifacts](docs/benchmarks/phase37-certification/) ·
+[Phase 37 dashboard](docs/benchmarks/phase37-certification/dashboard.md) ·
+[Phase 37 narrative](docs/PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md) ·
+[historical Phase 26 certification report](docs/PHASE26_BENCHMARK_CERTIFICATION.md) ·
+[Phase 26 dashboard](docs/benchmarks/phase26-certification/dashboard.md)
 
-| Actual dataset (retrieval-only adapted protocol) | Track / engine | Recall@5 | Recall@20 | Complete session@5 / @20 | P50/P95 ms |
-| --- | --- | ---: | ---: | --- | --- |
-| LongMemEval-S cleaned, full 500 questions | B native — HippocampAI | 0.927 | 0.991 | 0.868 / 0.977 | 202.0 / 264.9 |
-| LongMemEval-S cleaned, full 500 questions | A controlled — BM25 sparse | 0.918 | 0.981 | 0.834 / 0.955 | 8.4 / 9.0 |
-| LoCoMo, all 10 conversations / 1,986 QA | B native — HippocampAI | 0.429 | 0.604 | 0.812 / 0.920 | 56.0 / 70.9 |
-| BEIR SciFact, 5,183 docs / 300 queries | A controlled — Qdrant dense-only | 0.765 | 0.875 | n/a | 34.0 / 38.5 |
-| BEIR SciFact, 5,183 docs / 300 queries | B native — HippocampAI | 0.739 | 0.839 | n/a | 80.3 / 192.6 |
+| Actual dataset (retrieval-only adapted protocol) | Track / engine | Recall@5 | Recall@20 | Complete session@5 / @20 | Returned evidence@5 (complete) | P50/P95 ms |
+| --- | --- | ---: | ---: | --- | --- | --- |
+| LongMemEval-S cleaned, full 500 questions | B native — HippocampAI | 0.9501 | 0.9904 | 0.8894 / 0.9809 | 0.4447 | 70.8 / 207.1 |
+| LoCoMo, all 10 conversations / 1,986 QA | B native — HippocampAI | 0.6119 | 0.6809 | 0.7973 / 0.9093 | 0.5682 | 44.5 / 54.6 |
+| BEIR SciFact, 5,183 docs / 300 queries | B native — HippocampAI | 0.739 | 0.839 | n/a | n/a | 80.3 / 192.6 |
 
-These are adapted retrieval-only measurements on a single CPU host, not
+The SciFact row is the prior clean-slice native gate; Phase 37 did not re-run
+BEIR. These are adapted retrieval-only measurements on a single CPU host, not
 official answer-accuracy leaderboards; end-to-end QA/abstention requires an
 answer/judge LLM and is not claimed locally. Tracks A (controlled retrieval) and
-B (native engine) are never merged into one leaderboard. LongMemEval Recall@5
-and Recall@20 targets pass; complete multi-session coverage passes at @20 but
-misses 90% at @5. MTEB, VectorDBBench, ANN-Benchmarks, SWE-bench Verified,
-RULER, k6/Locust and competitor native engines remain blocked by unavailable
-external packages/datasets/credentials; see the certification report for honest
-blocker artifacts and limitations. Old synthetic/fixed-subset comparison
-publication is retired.
-
+B (native engine) are never merged into one leaderboard. MTEB, VectorDBBench,
+ANN-Benchmarks, SWE-bench Verified, RULER, k6/Locust, LongMemEval-M, full BEIR
+NFCorpus/FiQA and competitor native engines remain blocked by unavailable
+external packages/datasets/credentials; see the certification report and
+checklist for honest blocker artifacts and limitations.
 
 
 ## Key Features

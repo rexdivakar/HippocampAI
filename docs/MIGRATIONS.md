@@ -230,3 +230,29 @@ Benchmark runs are isolated and disposable:
 - Batch APIs are additive; PostgreSQL mutation stores keep per-item fallback
   semantics. Existing pending mutation rows remain compatible.
 
+
+### Phase 37 lexical schema v3, span-vector index and correctness hardening
+
+- `lexical_docs` gains a nullable `session_id` column and
+  `idx_lexical_docs_session` index; existing rows are populated once from the
+  persisted compact snapshot payload on first open (`PRAGMA user_version = 3`).
+  This is automatic, non-destructive, and does not change the lexical
+  checkpoint state. Rollback can leave/ignore the additive column and index.
+- `SpanVectorIndex` is an opt-in derived SQLite file
+  (`ENABLE_SPAN_VECTORS=true`; defaults to `<LEXICAL_DB_PATH>.spans.db` or
+  `SPAN_VECTOR_DB_PATH`). It stores only span offsets, exact-slice SHA-256,
+  span embeddings and provenance—never duplicated raw evidence. Disabling the
+  flag or deleting that derived file loses only the child-span index; parent
+  Qdrant memories, lexical state and hierarchy metadata remain authoritative
+  and can be re-indexed by re-enabling and recalling the tenant.
+- Multi-span hierarchy excerpts add optional provenance fields (`char_ranges`,
+  `multi_span_joined`, `char_start`/`char_end` when contiguous) and span-vector
+  evidence in `breakdown`; additive JSON only.
+- Lexical FTS5 search now fuses exact-token and Porter-stemmed BM25 strengths by
+  per-document maximum rather than summing correlated reciprocal ranks. No
+  index rebuild or schema change is required; rollback is behavior-only.
+- Prompt-injection prefilter adds an ASCII lowercased fast scan with the same
+  regex/IGNORECASE/Unicode-whitespace semantics; behavior-only, no migration.
+- Batch mutation completions remain idempotent for already-completed records,
+  validate the entire batch atomically, and compensate partial reservations in
+  non-batch/PostgreSQL fallback; existing tables/rows require no migration.
