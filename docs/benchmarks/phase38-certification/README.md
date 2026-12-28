@@ -40,4 +40,4 @@ inference variance claim. Span-vectors-enabled full-dataset certification was
 not run and remains pending. Official QA/judge, LongMemEval-M, competitors,
 100K–10M/concurrency 128–256, full BEIR, ONNX/CoreML and cloud/Sonar remain
 blocked as tracked in the checklist. Narrative:
-[`docs/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md`](../../PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md).
+[`docs/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md`](../../archive/phases/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md).

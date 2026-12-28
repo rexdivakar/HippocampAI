@@ -135,15 +135,10 @@ docker-compose up -d
 Enterprise-grade with managed AI providers:
 
 ```python
-from hippocampai import MemoryClient
-from hippocampai.adapters import GroqLLM
+from hippocampai import UnifiedMemoryClient
 
-# Production SaaS setup
-client = MemoryClient(
-    llm_provider=GroqLLM(api_key="your-key"),
-    mode="remote",
-    api_url="http://your-server:8000"
-)
+# Production SaaS setup (remote API; local provider config uses MemoryClient)
+client = UnifiedMemoryClient(mode="remote", api_url="http://your-server:8000")
 ```
 
 **Use Case**: Enterprise applications, managed AI services

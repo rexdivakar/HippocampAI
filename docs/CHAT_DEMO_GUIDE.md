@@ -242,9 +242,9 @@ Edit `chat.py` initialization:
 
 ```python
 self.memory_client = MemoryClient(
-    llm_provider=self.llm,
-    qdrant_url="http://localhost:6333"  # Default
-    # qdrant_url="https://your-cloud-instance.com"  # Cloud
+    llm_provider="groq",        # provider name; GROQ_API_KEY from environment
+    allow_cloud=True,
+    qdrant_url="http://localhost:6333",
 )
 ```
 
@@ -257,11 +257,8 @@ docker run -d -p 6379:6379 redis:7.2-alpine
 # Set environment variable
 export REDIS_URL="redis://localhost:6379"
 
-# Edit chat.py initialization
-self.memory_client = MemoryClient(
-    llm_provider=self.llm,
-    redis_url=os.getenv("REDIS_URL")
-)
+# Redis is configured through REDIS_URL (read via Config); do not pass it to MemoryClient
+# export REDIS_URL="redis://localhost:6379"
 ```
 
 ---
@@ -360,8 +357,8 @@ alice> /stats
 
 ### 1. Initialization
 ```python
-# Creates memory client with Groq LLM
-self.memory_client = MemoryClient(llm_provider=self.llm)
+# Creates memory client using configured Groq provider (GROQ_API_KEY in env)
+self.memory_client = MemoryClient(llm_provider="groq", allow_cloud=True)
 
 # Creates a session for this conversation
 self.session = self.memory_client.create_session(user_id=user_id)
@@ -542,9 +539,9 @@ graph = client.export_graph_to_json(user_id)
 ## 📚 Related Documentation
 
 - [Getting Started Guide](GETTING_STARTED.md) - Basic HippocampAI setup
-- [Library Complete Reference](LIBRARY_COMPLETE_REFERENCE.md) - All 102+ methods
+- [Library Complete Reference](LIBRARY_COMPLETE_REFERENCE.md) - All public methods
 - [Session Management](SESSION_MANAGEMENT.md) - Session features
-- [Intelligence Features](FEATURES.md#intelligence-features) - Fact extraction
+- [Intelligence Features](FEATURES.md) - Fact extraction
 - [Examples Directory](../examples/) - 15+ code examples
 
 ---

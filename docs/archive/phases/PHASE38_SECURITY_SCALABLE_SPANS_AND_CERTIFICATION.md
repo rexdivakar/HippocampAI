@@ -238,7 +238,7 @@ variants and device/load state.
 - Tests added: `tests/test_phase38_security_correctness.py` (9 tests),
   `tests/test_phase40_retrieval_intelligence.py` (5 tests),
   `tests/test_phase38_postgres_batch.py` (1 optional live PG integration test).
-- ADR: [`ADR/0011-phase38-security-scalable-spans-and-retrieval.md`](ADR/0011-phase38-security-scalable-spans-and-retrieval.md).
+- ADR: [`ADR/0011-phase38-security-scalable-spans-and-retrieval.md`](../../ADR/0011-phase38-security-scalable-spans-and-retrieval.md).
 - Migration/rollback: `docs/MIGRATIONS.md` Phase 38 section; additive config and
   derived SQLite/Qdrant collections only; disabling `ENABLE_SPAN_VECTORS` and/or
   deleting the derived span collection/state file loses only rebuildable child

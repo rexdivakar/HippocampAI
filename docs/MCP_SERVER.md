@@ -49,7 +49,7 @@ If the host cannot find `hippocampai-mcp`, use its absolute path (`which hippoca
 | `--transport` / `MCP_TRANSPORT` | No | `stdio` (default), `streamable-http`, or `sse` |
 | `--host` / `MCP_HOST`, `--port` / `MCP_PORT` | No | Bind address for remote transports (default `127.0.0.1:8000`) |
 | `MCP_AUTH_TOKEN` | Required for non-loopback remote binds | Static bearer token required on every HTTP request; pass via environment, never CLI args |
-| `--read-only` / `MCP_READ_ONLY` | No | Expose only `recall` and `get_memories` |
+| `--read-only` / `MCP_READ_ONLY` | No | Expose only `recall`, `get_memories` and `get_memory` |
 | `--allowed-tools` / `MCP_ALLOWED_TOOLS` | No | Comma-separated tool allowlist, intersected with read-only restrictions when both are set |
 
 Remote example:
@@ -73,6 +73,7 @@ first run also downloads the embedding and reranker models.
 | `remember` | Store a memory, with optional `type`, `importance` (0-10), `tags` and `ttl_days` |
 | `recall` | Search memories by meaning and keywords |
 | `get_memories` | List memories, newest first, optionally by `type` or `tags` |
+| `get_memory` | Fetch one owned memory by id |
 | `update_memory` | Change the `text`, `importance` or `tags` of one memory |
 | `delete_memory` | Permanently delete one memory |
 

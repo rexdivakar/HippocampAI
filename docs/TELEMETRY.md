@@ -685,12 +685,25 @@ client.export_telemetry_otlp(
 
 # Langfuse OTLP endpoint (LANGFUSE_HOST / LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY)
 client.export_telemetry_langfuse()
+
+# Prometheus metrics -> OTLP/HTTP metrics JSON (uses /v1/metrics and the
+# prometheus_client parser when installed, with a dependency-free fallback)
+client.export_metrics_otlp(
+    endpoint="http://localhost:4318",
+    headers={"Authorization": "Bearer collector-token"},
+)
+
+# Or env: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT / OTEL_EXPORTER_OTLP_METRICS_HEADERS
+# (falls back to generic OTEL_EXPORTER_OTLP_ENDPOINT / OTEL_EXPORTER_OTLP_HEADERS).
 ```
 
 `hippocampai.telemetry_export.build_otlp_payload()` maps memory operation spans,
 their events, LLM invocations and upstream attempt spans with deterministic hex
 IDs, typed attributes, parent links and OTLP status codes. Secret-bearing
 headers are supplied by the caller/environment and are not stored in telemetry.
+Prometheus-to-OTLP metrics conversion preserves sparse/zero series and
+failure/error labels, omits NaN/Inf values, and redacts secret label/resource
+attribute values via the shared redaction helpers.
 
 ## Next Steps
 

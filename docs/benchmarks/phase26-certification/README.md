@@ -3,7 +3,7 @@
 Only actual benchmark datasets are published here. Synthetic fixtures and
 historical Phase A–F profiling are internal and excluded.
 
-- Narrative and target status: [`../../PHASE26_BENCHMARK_CERTIFICATION.md`](../../PHASE26_BENCHMARK_CERTIFICATION.md)
+- Narrative and target status: [`../../PHASE26_BENCHMARK_CERTIFICATION.md`](../../archive/phases/PHASE26_BENCHMARK_CERTIFICATION.md)
 - Dashboard: [`dashboard.md`](dashboard.md) · [`dashboard.json`](dashboard.json) · [`dashboard.csv`](dashboard.csv) · [`dashboard_categories.csv`](dashboard_categories.csv)
 - Per-run reports: `artifacts/<dataset>_<engine>/report.{json,md,csv}` and `report.summary.csv`
 - Blocked optional suite statuses: `optional_suite_status/`

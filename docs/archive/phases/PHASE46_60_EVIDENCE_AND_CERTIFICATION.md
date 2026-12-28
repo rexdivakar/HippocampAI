@@ -13,8 +13,8 @@ Stacked PR branches:
 This report records what was implemented, measured and validated, including
 negative experiments, unmet targets and external blockers. No unmeasured suite
 is labelled passed. Machine-readable evidence is under
-[`docs/benchmarks/phase60-certification/`](benchmarks/phase60-certification/README.md);
-charts under [`docs/assets/charts/`](assets/charts/).
+[`docs/benchmarks/phase60-certification/`](../../benchmarks/phase60-certification/README.md);
+charts under [`docs/assets/charts/`](../../assets/charts).
 
 ## 1. Baseline independently verified
 

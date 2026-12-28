@@ -4,9 +4,24 @@ This file is the persistent resume point for multi-session modernization work.
 Update it after each completed phase, PR, or blocker. Never mark work verified
 without running the referenced tests/checks.
 
-- **Baseline:** `main` at `f07764c` (Phases 1–29/A–F merged through PR #95); active branch `phase26-industry-benchmarks` carries Phase 26 benchmark certification, retrieval routing/cutoff fixes and audit logging fix.
-- **Current phase:** Phase 31 retrieval quality, token efficiency and ingestion throughput on branch `phase30-retrieval-quality` from main `3d54d6d`; see `docs/PHASE31_RETRIEVAL_QUALITY_AND_INGESTION.md`, `docs/ADR/0004-retrieval-quality-token-efficiency-and-ingestion.md`, `docs/PHASE28_CORRECTNESS_AND_BENCHMARK_PLAN.md`, `docs/PHASE26_BENCHMARK_CERTIFICATION.md`, `docs/GAP_REGISTER.md`.
-- **Last updated:** 2026-12-27
+- **Baseline:** `main` at `2e60400` (PR #112 merged; Phases 1–61 delivered through earlier PRs). Local branch `phase62-70-production-optimization` carries Phases 62–80 work, delivered to `main` as six independent logical PRs (no stacked-PR ancestry); merge order and PR links are tracked in [`PHASE71_80_PRODUCTION_CHECKLIST.md`](PHASE71_80_PRODUCTION_CHECKLIST.md).
+- **Current status (2026-12-28):** Phases 62–70 clean-commit certification artifacts exist on `6965dc8` (`dirty=False`, retrieval-only adapted protocols; benchmark target misses and QA/competitor/scale blockers remain explicit). Phases 71–80 README/docs modernization, docs automation, deterministic benchmark publishing, security/CI closure, retrieval optimization profile, benchmark certification/competitor probes, production reliability (worker recovery/backpressure/multi-store backup/MCP parity/extras validation) and final validation are recorded in [`PHASE71_80_PRODUCTION_CHECKLIST.md`](PHASE71_80_PRODUCTION_CHECKLIST.md), [`PHASE77_BENCHMARKS.md`](PHASE77_BENCHMARKS.md), [`PHASE78_COMPETITOR_EVALUATION.md`](PHASE78_COMPETITOR_EVALUATION.md), [`PHASE79_PRODUCTION_READINESS.md`](PHASE79_PRODUCTION_READINESS.md), [`PHASE76_RETRIEVAL_OPTIMIZATION.md`](PHASE76_RETRIEVAL_OPTIMIZATION.md), [`PHASE62_70_CERTIFICATION.md`](PHASE62_70_CERTIFICATION.md), and [`docs/benchmarks.md`](benchmarks.md). Historical entries below are retained for traceability; old phase reports live under `docs/archive/`.
+- **Last updated:** 2026-12-28
+
+## Phase 71–80 delivery snapshot
+
+| Phase | Status | Primary evidence |
+| --- | --- | --- |
+| 71 README/docs redesign | IMPLEMENTED / TESTED | `README.md` (concise landing page), `docs/QUICKSTART.md`, `docs/DEPLOYMENT.md`, `docs/README.md`; Phase 72 docs tests |
+| 72 Docs correctness/automation | IMPLEMENTED / TESTED | `scripts/check_docs.py`, `scripts/generate_config_reference.py`, `scripts/verify_quickstart.py`, `docs/CONFIGURATION.md`, CI docs job; `tests/test_phase72_documentation.py` |
+| 73 Canonical index/archive | IMPLEMENTED / TESTED | `docs/README.md`, `docs/archive/README.md`, archived `docs/archive/phases/**`; docs tests/checker |
+| 74 Benchmark publishing | IMPLEMENTED / TESTED | `bench/benchmark_manifest.json`, deterministic `bench/generate_readme_charts.py`, `docs/assets/charts/*`, `docs/benchmarks.md`; `tests/test_phase74_benchmark_publishing.py` |
+| 75 Security/CI closure | IMPLEMENTED / TESTED / PARTIAL | `.gitleaksignore` narrow fingerprints, enforced `sonar_scan.yml` quality gate, blocking security workflows; `tests/test_phase75_security_ci.py`; remote Sonar/CI confirmation pending |
+| 76 Retrieval/ingestion optimization | IMPLEMENTED / TESTED / PROFILE-BOUNDED | `docs/PHASE76_RETRIEVAL_OPTIMIZATION.md`, `bench/phase76_profile.py` artifact, temporal/auto-depth/pruning config & tests; span vectors remain default off, pruning default off |
+| 77 Benchmark certification/metrics | IMPLEMENTED / TESTED / PARTIAL / UNMET | `docs/PHASE77_BENCHMARKS.md`, P99 propagation, explicit engineering/regression gates, nightly LoCoMo engineering gate; proposed targets still FAIL and QA blocked |
+| 78 Competitor readiness | IMPLEMENTED / TESTED / BLOCKED | `docs/PHASE78_COMPETITOR_EVALUATION.md`, `bench/eval/engines/*`, competitor probe JSON artifacts; no competitor scores claimed |
+| 79 Production reliability | IMPLEMENTED / TESTED / PARTIAL | `docs/PHASE79_PRODUCTION_READINESS.md`, admin UI removed, worker healthchecks/lease recovery/bounded queue, multi-store backup/restore, MCP `get_memory`/parity, extras validation; coverage/scale blockers listed |
+| 80 Final validation/PR delivery | IMPLEMENTED / TESTED / PARTIAL | `docs/PHASE71_80_PRODUCTION_CHECKLIST.md` with fixes/files/evidence/before-after/blockers/unmet criteria, PR links, merge order and validation summary |
 
 ## Phase 26 benchmark certification snapshot
 

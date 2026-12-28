@@ -2,7 +2,7 @@
 
 **Complete guide to deploying, configuring, and using HippocampAI as a SaaS platform**
 
-Last Updated: 2026-02-11
+Last Updated: 2026-12-28
 
 ---
 
@@ -72,7 +72,7 @@ docker-compose ps
 
 **Services Started:**
 - API Server: http://127.0.0.1:8000 (FastAPI with Swagger UI)
-- Admin Dashboard: http://127.0.0.1:3001
+- Web UI (includes operations/admin pages): http://127.0.0.1:81
 - Flower (Celery): http://127.0.0.1:5555 (required password)
 - Grafana: http://127.0.0.1:3002 (required password)
 - Prometheus: http://127.0.0.1:9090
@@ -99,7 +99,7 @@ a strong password (minimum 12 characters) before signing in:
 DB_TYPE=postgres ADMIN_PASSWORD='<strong-password>' python scripts/init_admin.py
 ```
 
-Then open http://localhost:3001 and sign in with `admin@hippocampai.com`
+Then open http://localhost:81 and sign in with `admin@hippocampai.com`
 (or the `ADMIN_EMAIL` you supplied).
 
 ### 4. Create Users and API Keys
@@ -263,7 +263,7 @@ X-RateLimit-Reset: 1699564800
 ### Creating Users
 
 **Via Admin Dashboard:**
-1. Login at http://localhost:3001
+1. Login at http://localhost:81
 2. Navigate to "Users" tab
 3. Click "Create User"
 4. Fill in details and select tier
@@ -420,7 +420,7 @@ DELETE /v1/memories/{memory_id}
 
 ### Complete API Documentation
 
-For complete API reference including all 102+ library methods and 56 REST endpoints, see:
+For complete API reference including all public library methods and REST endpoints, see:
 - [API Reference](API_REFERENCE.md) - Complete API documentation
 - [Library Complete Reference](LIBRARY_COMPLETE_REFERENCE.md) - All library methods
 - Interactive Swagger UI: http://localhost:8000/docs
@@ -469,9 +469,9 @@ from hippocampai import (
 from hippocampai.adapters import GroqLLM
 from hippocampai.embed.embedder import Embedder
 
-# Initialize
-llm = GroqLLM(api_key="your-api-key")
-client = MemoryClient(llm_provider=llm)
+# Initialize (provider names/config; GROQ_API_KEY comes from env)
+llm = GroqLLM(api_key=os.getenv("GROQ_API_KEY"))
+client = MemoryClient(llm_provider="groq", allow_cloud=True)
 embedder = Embedder()
 
 automation = AutomationController(
@@ -633,7 +633,7 @@ Access dashboards at http://localhost:3000
 
 ### Admin Dashboard
 
-Access at http://localhost:3001
+Access the operations/admin pages in the React frontend at http://localhost:81 (for example `/operations` and `/health`)
 
 **Features:**
 - User management
@@ -770,12 +770,12 @@ docker exec hippocampai-api env | grep USER_AUTH
 ### Admin UI Not Loading
 
 ```bash
-# Check if admin service is running
-docker-compose ps admin
+# Check if the frontend service is running
+docker-compose ps frontend
 
-# Verify port 3001 is not in use
+# Verify port 81 is not in use
 # Check nginx logs
-docker-compose logs admin
+docker-compose logs frontend
 ```
 
 ### PostgreSQL Connection Errors
@@ -927,7 +927,7 @@ Both modes use the same codebase and can be switched with a single environment v
 
 ## Next Steps
 
-1. **Integrate into FastAPI App** - See [Integration Guide](SAAS_INTEGRATION_GUIDE.md)
+1. **Integrate into FastAPI App** - See [Integration Guide](SAAS_GUIDE.md)
 2. **Set Up Monitoring** - Configure Prometheus and Grafana
 3. **Enable Production Mode** - Set USER_AUTH_ENABLED=true
 4. **Deploy with TLS** - Use nginx or Caddy as reverse proxy
@@ -937,9 +937,9 @@ Both modes use the same codebase and can be switched with a single environment v
 ## Related Documentation
 
 - [API Reference](API_REFERENCE.md) - Complete API documentation
-- [Library Complete Reference](LIBRARY_COMPLETE_REFERENCE.md) - All 102+ library methods
+- [Library Complete Reference](LIBRARY_COMPLETE_REFERENCE.md) - All public library methods
 - [Celery Guide](CELERY_GUIDE.md) - Background task processing
-- [Monitoring Guide](MONITORING.md) - Observability and metrics
+- [Monitoring Guide](MONITORING_INTEGRATION_GUIDE.md) - Observability and metrics
 - [Security Guide](SECURITY.md) - Security best practices
 
 ---

@@ -90,7 +90,7 @@ dimension checks; do not mix incompatible vectors in a collection.
 ## Benchmarks and performance
 
 Published results are restricted to actual benchmark datasets with recorded
-provenance: [`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](PHASE26_BENCHMARK_CERTIFICATION.md)
+provenance: [`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](archive/phases/PHASE26_BENCHMARK_CERTIFICATION.md)
 and the generated artifacts/dashboard under `docs/benchmarks/phase26-certification/`.
 Synthetic fixtures and the retired `benchmark-results` / `comparison-results`
 publication workflows are internal engineering diagnostics only and are not

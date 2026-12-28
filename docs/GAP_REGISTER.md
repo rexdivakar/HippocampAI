@@ -1,5 +1,40 @@
 # Gap register against ChatGPT production-hardening review
 
+> **Status: historical gap ledger with current-status pointers.** Baseline below
+> is preserved for traceability. Phases 61–80 baseline is `main` at `2e60400`
+> (PR #112 merged) plus six independent Phase 71–80 logical PRs; exact PR links
+> and merge order live in [PHASE71_80_PRODUCTION_CHECKLIST.md](PHASE71_80_PRODUCTION_CHECKLIST.md).
+> Current evidence: [PHASE62_70_CERTIFICATION.md](PHASE62_70_CERTIFICATION.md),
+> [PHASE71_80_PRODUCTION_CHECKLIST.md](PHASE71_80_PRODUCTION_CHECKLIST.md),
+> [PHASE77_BENCHMARKS.md](PHASE77_BENCHMARKS.md), [PHASE78_COMPETITOR_EVALUATION.md](PHASE78_COMPETITOR_EVALUATION.md),
+> [PHASE79_PRODUCTION_READINESS.md](PHASE79_PRODUCTION_READINESS.md), [benchmarks.md](benchmarks.md),
+> [PHASE61_70_PRODUCTION_CHECKLIST.md](PHASE61_70_PRODUCTION_CHECKLIST.md)
+> and generated [CONFIGURATION.md](CONFIGURATION.md). Historical phase reports
+> live in [archive/README.md](archive/README.md).
+
+## Phase 71–80 closure notes (supersede older OPEN items below)
+
+- **Closed:** README/docs modernization and zero broken links/anchors (Phase 71–73);
+  generated config reference, quickstart execution and CI docs/wheel checks (Phase 72);
+  manifest-driven deterministic chart publishing with centralized gates/provenance (Phase 74);
+  gitleaks false-positive fingerprints + enforced Sonar quality gate (Phase 75);
+  temporal normalization, plan-aware automatic profile and opt-in bounded pruning (Phase 76);
+  P99 propagation + explicit engineering/regression gates (Phase 77);
+  competitor availability/protocol probes with explicit blocked status (Phase 78);
+  empty admin UI service removed, Celery worker/beat healthchecks, periodic expired-lease
+  recovery, bounded durable pending queue, multi-store metadata+Qdrant+graph backup/restore,
+  MCP `get_memory` + parity matrix, extras validation (Phase 79).
+- **Still OPEN/UNMET/BLOCKED:** benchmark targets (LME R@5/session/returned/P95/ingestion;
+  LoCoMo R@5/multi-hop/P95) remain FAIL; QA/judge LLM, LongMemEval-M, MemoryAgentBench QA,
+  BEIR leaderboard/RULER scoring blocked; real competitor runs blocked (no packages/
+  credentials/services); 1M/10M scale and real HTTP k6/Locust load blocked (100K measured);
+  coverage targets core >90%/overall >85% below target; Docker/Trivy/go/live OTLP collector
+  unavailable locally; remote Sonar/CodeQL/branch-protection confirmation pending; SQLite
+  durable jobs remain single-owner in distributed profile (use PostgreSQL/Celery for multi-worker).
+  Specific historical rows below (e.g. DATA-3 full orchestration, ARCH-6 MCP admin parity)
+  are superseded by this note: job admin remains REST-only by design in MCP, and multi-store
+  backup orchestration is implemented via `backup-all`/`restore-all`.
+
 Baseline verified on `main` at `a3761be` (Phases 1–20 merged through PRs #64–#89; no open PRs; remaining items are external/blocked or future roadmap).
 Status values: **FIXED/VERIFIED** (implemented and locally tested), **PARTIAL**
 (existing/implemented path with material gaps), **OPEN** (not implemented or

@@ -2,6 +2,96 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-28 — Phases 61–70: production optimization, benchmark integrity and honest certification
+
+### Fixed / Security
+- **Phase 61 recovery/security** (PR #112, merged): recovered PR #109
+  benchmark-integrity/certification files onto latest `main` without duplicating
+  PR #108 or reverting PR #111; fixed gitleaks false positives with verified
+  commit/line fingerprints in `.gitleaksignore`, source fixture split, and an
+  explicit `--gitleaks-ignore-path` in `.github/workflows/security.yml`.
+- **Phase 62 benchmark integrity** (`2c40f23`): provenance now enforces config
+  SHA-256, dataset version/revision/SHA-256, model identity/revision,
+  dependency versions, hardware, git commit/dirty; evaluation classes separate
+  synthetic/smoke/diagnostic/full; gates reject NaN/Inf, missing/invalid
+  denominators, failures, stale/incomplete provenance and nested category metric
+  paths; failure artifacts are published on every run; nightly/gate workflows no
+  longer swallow failures with shell fallbacks.
+- **Phase 63 span indexing** (`16ea702`): bulk per-scope Qdrant span
+  delete/upsert/count batching, batch outbox completion/failure, superseded-row
+  protection, stale-span cleanup, parent version/text-digest validation,
+  quarantine-safe verification, evidence-preserving preferred span packing/
+  expansion and configurable span query limits. 10-sample ablation eliminated
+  first-query rebuild latency (Qdrant P50/P95 ~127.8/191.9 ms vs ~6202/6603 ms)
+  and matched disabled retrieval quality, but ingestion stayed ~13.8–15.7 vs
+  ~101.6 rec/s; `ENABLE_SPAN_VECTORS=false` remains the default and full
+  span-enabled certification is not claimed.
+- **Phase 64 retrieval intelligence** (`3461b5f`): adaptive uncertainty-gated
+  rerank escalation (12 extra candidates, max 32, deadline-aware), entity alias
+  fuzzy/punctuation normalization, ISO date temporal matching and comparison
+  entity-focus variants. Ablation rejected larger always-expand rerank budgets
+  (worse P95 ~93 ms), negative aggregation-session diversity, neighbor
+  injection, context expansion and facet-expansion defaults.
+- **Phase 65 lifecycle correctness** (`7eb1521`): dedup self-match/survivor
+  safety, conflict word-boundary/polarity fixes, TMS update cleanup/forget,
+  bitemporal exact filters/user isolation/as-of reconstruction, lifecycle purge
+  namespaces and scoped content verification, raw soft-deleted/retracted delete
+  and hard-forget tombstone escalation, resurrection rejection, targeted access
+  tracking/restore payload, feedback stale-cache/no-secret validation, retention
+  parity and user export/forget; 13 new lifecycle/concurrency tests plus broad
+  lifecycle suites pass. Remaining gaps documented (connected-orphan graph
+  components, true append-only bitemporal history, repeated decay compounding,
+  some procedural/episodic nuances).
+- **Phase 66 protocols/metrics** (`ea612a7`): resource (peak RSS/CPU/wall) and
+  measured token/cost accounting (optional proxy USD only when explicit rates
+  configured), markdown/CSV resource/cost scopes, protocol status registry for
+  LongMemEval/LoCoMo/BEIR/MemoryAgentBench/LongMemEval-M/RULER; full BEIR
+  SciFact BM25 5,183 docs/300 q verified; MemoryAgentBench local parquet loaders
+  verified with evidence labels absent upstream.
+- **Phase 67 competitor readiness** (`8864e62`): version-pinned
+  Mem0/Zep/LangGraph/Graphiti definitions, explicit blocked adapters for
+  Letta/MemOS/Cognee/Supermemory, `python -m bench.eval.engines status|protocol`
+  probes; unavailable engines explicitly `BLOCKED`/`blocked_unverified` with
+  reproduction steps, never mocked.
+- **Phase 68 scale/concurrency** (`6e373cd`, `de6c4d6`): 1K/10K/100K cached
+  keyword retrieval P50/P95 2.45/2.82, 4.19/5.23, 22.50/26.10 ms; QPS
+  395.8/235.0/43.9; concurrency 1/10/50/100 zero errors/isolation failures with
+  flat ~252–260 QPS (Python/GIL limitation); 1M–10M and k6/Locust HTTP load
+  tests explicitly BLOCKED locally with no estimates.
+- **Phase 69 reliability/deployment** (`6b8cc05`): Qdrant→lexical degraded
+  recall fallback, Redis startup auto/strict behavior and mid-flight cache
+  outage bypass with local BM25 version fallback, PostgreSQL auth degraded/
+  fail-closed behavior, bounded span scheduler/job queue backpressure, crash/
+  restart mutation-store durability and idempotent replay, corrupt backup
+  restore rejection, Prometheus→OTLP/HTTP JSON metrics export with
+  `prometheus_client` + dependency-free fallback, finite/zero/failure-label
+  handling and secret redaction; some non-trivial mypy fixes applied in Phase
+  70. 13 reliability tests passed; actionlint/zizmor/gitleaks clean; clean
+  locked runtime `pip-audit` 0 unallowlisted vulnerabilities (122 deps).
+- **Phase 70 clean certification** (`6965dc8` benchmark commit, `dirty=False`;
+  docs/type-fix commits follow): full unit/regression suite
+  `1489 passed, 21 skipped, 70 deselected, 0 failed (8m21s)`; ruff clean, mypy clean (256 files), actionlint/zizmor/
+  gitleaks clean; clean locked runtime pip-audit 0 vulnerabilities; fresh
+  actual-dataset artifacts under `docs/benchmarks/phase62-70-certification/`,
+  dashboard/gates/raw gz, refreshed README charts, fresh same-commit Track A
+  BM25 baselines. Final retrieval-only results: LongMemEval-S full 500 Recall@5
+  **0.9512**, Recall@20 **0.9914**, complete evidence@5 **0.9085**, complete
+  session@5 **0.8915** (FAIL target), complete returned-evidence@5 **0.6191**
+  (FAIL target), context **4216.6** (FAIL <=4096), P50/P95 **91.3/139.1 ms**
+  (P95 FAIL <=100), ingestion **77.5 rec/s** (FAIL >=100), 0 failed; LoCoMo
+  full 1,986 Recall@5 **0.6117** (multi-hop **0.3706**), Recall@20 **0.6894**,
+  complete evidence@5 **0.5682**, complete session@5 **0.7998**, P50/P95
+  **56.9/75.6 ms** (FAIL <=50), ingestion **243.7 rec/s** (FAIL >=250), 0
+  failed; BEIR SciFact full native adapted protocol Recall@5 **0.7329**,
+  nDCG@10 **0.6776**, 0 failed (optional gate PASS; beats fresh BM25 0.6645
+  nDCG/0.7226 R@5, below historical dense/hybrid 0.7200/0.7199; not an official
+  leaderboard submission). Strict full LME/LoCoMo gates explicitly record
+  `threshold-not-met`; BEIR SciFact BM25 required gate PASS. QA/judge LLM,
+  LongMemEval-M, MemoryAgentBench QA, official BEIR leaderboard/RULER,
+  real competitor runs, 1M–10M, HTTP load tests, Docker/trivy/live OTLP
+  collector and remote CI/CodeQL/Sonar/branch-protection remain explicit
+  blockers; no unmeasured result is claimed.
+
 ## 2026-12-28 — Phases 46–60: span correctness, benchmark integrity, evidence and final certification
 
 ### Fixed / Security

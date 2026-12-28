@@ -1,6 +1,6 @@
 # HippocampAI API Reference
 
-Complete API reference for HippocampAI v0.5.0. This document covers all public methods in `MemoryClient`, `AsyncMemoryClient`, and `UnifiedMemoryClient`.
+Complete API reference for HippocampAI v0.6.1 (last updated 2026-12-28). This document covers all public methods in `MemoryClient`, `AsyncMemoryClient`, and `UnifiedMemoryClient`.
 
 ## Table of Contents
 
@@ -15,10 +15,10 @@ Complete API reference for HippocampAI v0.5.0. This document covers all public m
 - [Graph & Relationships](#graph--relationships)
 - [Version Control & Audit](#version-control--audit)
 - [Analytics & Insights](#analytics--insights)
-- [Feedback](#feedback) **NEW v0.5.0**
-- [Triggers](#triggers) **NEW v0.5.0**
-- [Procedural Memory](#procedural-memory) **NEW v0.5.0**
-- [Embedding Migration](#embedding-migration) **NEW v0.5.0**
+- [Feedback](#feedback)
+- [Triggers](#triggers)
+- [Procedural Memory](#procedural-memory)
+- [Embedding Migration](#embedding-migration)
 - [Prospective Memory](#prospective-memory) **NEW v0.5.1**
 - [Telemetry & Monitoring](#telemetry--monitoring)
 - [Background Jobs](#background-jobs)
@@ -35,31 +35,52 @@ Complete API reference for HippocampAI v0.5.0. This document covers all public m
 from hippocampai import MemoryClient
 
 client = MemoryClient(
-    qdrant_url: str = "http://localhost:6333",
-    redis_url: str = "redis://localhost:6379",
-    llm_provider: Optional[LLMProvider] = None,
-    config: Optional[Config] = None,
-    **kwargs
+    qdrant_url: str | None = None,
+    qdrant_api_key: str | None = None,
+    collection_facts: str | None = None,
+    collection_prefs: str | None = None,
+    embed_model: str | None = None,
+    embed_quantized: bool | None = None,
+    reranker_model: str | None = None,
+    bm25_backend: str | None = None,
+    llm_provider: str | None = None,
+    llm_model: str | None = None,
+    hnsw_M: int | None = None,
+    ef_construction: int | None = None,
+    ef_search: int | None = None,
+    weights: dict[str, float] | None = None,
+    half_lives: dict[str, int] | None = None,
+    allow_cloud: bool | None = None,
+    config: Config | None = None,
+    enable_telemetry: bool | None = None,
+    user_auth: bool | None = None,
+    api_key: str | None = None,
 )
 ```
 
 **Parameters:**
-- `qdrant_url` (str): Qdrant vector database URL. Default: `"http://localhost:6333"`
-- `redis_url` (str): Redis cache URL. Default: `"redis://localhost:6379"`
-- `llm_provider` (BaseLLM): LLM provider instance (OllamaLLM, OpenAILLM, GroqLLM, AnthropicLLM)
-- `config` (Config): Configuration object. If not provided, loads from environment
-- `**kwargs`: Additional config overrides (weights, top_k, etc.)
+- `qdrant_url` / `qdrant_api_key`: Qdrant endpoint and optional API key (defaults come from `Config`/environment).
+- `collection_facts`, `collection_prefs`, `embed_model`, `embed_quantized`, `reranker_model`, `bm25_backend`, `llm_provider`, `llm_model`, HNSW and weight/half-life overrides map to `Config` fields.
+- `llm_provider` is a provider **name** (`"ollama"`, `"openai"`, `"groq"`, `"anthropic"`, `"none"`), not an adapter object; cloud providers require `allow_cloud=True` and the provider env API key.
+- `config`: optional `Config` instance; environment variables still apply to fields not overridden.
+- `enable_telemetry`, `user_auth`, `api_key`: local telemetry and remote-auth client settings.
+- Redis URL is configured via env `REDIS_URL` / `Config(redis_url=...)` (not a `MemoryClient` argument).
 
 **Returns:** MemoryClient instance
 
 **Example:**
 ```python
 from hippocampai import MemoryClient
-from hippocampai.adapters import OllamaLLM
+from hippocampai.config import Config
 
 client = MemoryClient(
-    llm_provider=OllamaLLM(base_url="http://localhost:11434"),
-    qdrant_url="http://localhost:6333"
+    config=Config(
+        qdrant_url="http://localhost:6333",
+        redis_url="redis://localhost:6379",
+        llm_provider="ollama",
+        llm_model="qwen2.5:7b-instruct",
+        allow_cloud=False,
+    )
 )
 ```
 
@@ -75,7 +96,7 @@ client = MemoryClient.from_preset(
 ```
 
 **Parameters:**
-- `preset` (PresetType): Preset configuration name. Options: `"local"`, `"cloud"`, `"production"`
+- `preset` (PresetType): Preset configuration name. Options: `"local"`, `"cloud"`, `"production"`, `"development"`
 - `**overrides`: Override any preset configuration values
 
 **Returns:** MemoryClient instance
@@ -149,6 +170,8 @@ print(f"Importance: {memory.importance}")
 ```
 
 ---
+
+## Memory Retrieval
 
 ### recall()
 
@@ -1177,7 +1200,7 @@ trends = client.analyze_trends(
 
 ## Feedback
 
-**NEW in v0.5.0** Memory relevance feedback endpoints.
+Memory relevance feedback endpoints.
 
 ### POST /v1/memories/{memory_id}/feedback
 
@@ -1232,7 +1255,7 @@ curl "http://localhost:8000/v1/feedback/stats?user_id=alice"
 
 ## Triggers
 
-**NEW in v0.5.0** Event-driven trigger endpoints.
+Event-driven trigger endpoints.
 
 ### POST /v1/triggers
 
@@ -1303,7 +1326,7 @@ curl "http://localhost:8000/v1/triggers/trg_abc/history"
 
 ## Procedural Memory
 
-**NEW in v0.5.0** Procedural rule management endpoints. All endpoints require `ENABLE_PROCEDURAL_MEMORY=true`.
+Procedural rule management endpoints. All endpoints require `ENABLE_PROCEDURAL_MEMORY=true`.
 
 ### GET /v1/procedural/rules
 
@@ -1372,20 +1395,24 @@ result = response.json()
 
 ---
 
-### PUT /v1/procedural/rules/{rule_id}/feedback
+### POST /v1/procedural/rules/{rule_id}/quarantine
 
-Update rule effectiveness.
+Quarantine a procedural rule so it is excluded from prompt injection (owner
+scoped; requires write permission).
 
-```python
-import httpx
-
-response = httpx.put("http://localhost:8000/v1/procedural/rules/rule_1/feedback", json={
-    "was_successful": True
-})
-# {"id": "rule_1", "success_rate": 0.91, "updated_at": "2026-02-10T15:30:00Z"}
+```bash
+curl -X POST http://localhost:8000/v1/procedural/rules/rule_1/quarantine \
+  -H "X-User-Auth: false"
 ```
 
----
+### POST /v1/procedural/rules/{rule_id}/release
+
+Release a previously quarantined procedural rule back to active use.
+
+```bash
+curl -X POST http://localhost:8000/v1/procedural/rules/rule_1/release \
+  -H "X-User-Auth: false"
+```
 
 ### POST /v1/procedural/consolidate
 
@@ -1400,7 +1427,7 @@ curl -X POST "http://localhost:8000/v1/procedural/consolidate?user_id=alice"
 
 ## Embedding Migration
 
-**NEW in v0.5.0** Embedding model migration endpoints.
+Embedding model migration endpoints.
 
 ### POST /v1/admin/embeddings/migrate
 
@@ -1459,7 +1486,7 @@ curl -X POST http://localhost:8000/v1/admin/embeddings/migration/mig_abc/cancel
 
 ## Prospective Memory
 
-**NEW in v0.5.1** Prospective memory enables AI agents to remember to perform intended actions at the right time or context.
+Prospective memory enables AI agents to remember to perform intended actions at the right time or context.
 
 ### ProspectiveMemoryManager (client.prospective)
 
@@ -1846,5 +1873,5 @@ See [CONFIGURATION.md](CONFIGURATION.md) for complete configuration options.
 
 ---
 
-**Version:** v0.5.0
-**Last Updated:** February 2026
+**Version:** v0.6.1
+**Last Updated:** 2026-12-28

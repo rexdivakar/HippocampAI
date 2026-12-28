@@ -18,12 +18,12 @@ This document describes memory management features in HippocampAI, including cor
 8. [Session Management](#session-management)
 9. [Temporal Reasoning](#temporal-reasoning)
 10. [Cross-Session Insights](#cross-session-insights)
-11. [Real-Time Incremental Knowledge Graph](#real-time-incremental-knowledge-graph) **NEW v0.5.0**
-12. [Graph-Aware Retrieval](#graph-aware-retrieval) **NEW v0.5.0**
-13. [Memory Relevance Feedback Loop](#memory-relevance-feedback-loop) **NEW v0.5.0**
-14. [Memory Triggers / Event-Driven Actions](#memory-triggers--event-driven-actions) **NEW v0.5.0**
-15. [Procedural Memory / Prompt Self-Optimization](#procedural-memory--prompt-self-optimization) **NEW v0.5.0**
-16. [Embedding Model Migration](#embedding-model-migration) **NEW v0.5.0**
+11. [Real-Time Incremental Knowledge Graph](#real-time-incremental-knowledge-graph)
+12. [Graph-Aware Retrieval](#graph-aware-retrieval)
+13. [Memory Relevance Feedback Loop](#memory-relevance-feedback-loop)
+14. [Memory Triggers / Event-Driven Actions](#memory-triggers--event-driven-actions)
+15. [Procedural Memory / Prompt Self-Optimization](#procedural-memory--prompt-self-optimization)
+16. [Embedding Model Migration](#embedding-model-migration)
 17. [Prospective Memory / Remembering to Remember](#prospective-memory--remembering-to-remember) **NEW v0.5.1**
 18. [Storage & Caching](#storage--caching)
 19. [Monitoring & Telemetry](#monitoring--telemetry)
@@ -2310,7 +2310,7 @@ report = {
 
 ## Real-Time Incremental Knowledge Graph
 
-**NEW in v0.5.0** Automatic entity and relationship extraction on every `remember()` call, building a persistent knowledge graph alongside the vector store.
+Automatic entity and relationship extraction on every `remember()` call, building a persistent knowledge graph alongside the vector store.
 
 ### Overview
 
@@ -2402,7 +2402,7 @@ memory = client.remember(
 
 ## Graph-Aware Retrieval
 
-**NEW in v0.5.0** Augment vector + BM25 retrieval with graph-based scoring for deeper contextual recall.
+Augment vector + BM25 retrieval with graph-based scoring for deeper contextual recall.
 
 ### Overview
 
@@ -2450,7 +2450,7 @@ for r in results:
 
 ## Memory Relevance Feedback Loop
 
-**NEW in v0.5.0** Collect user feedback on retrieved memories to improve future retrieval quality.
+Collect user feedback on retrieved memories to improve future retrieval quality.
 
 ### Overview
 
@@ -2505,7 +2505,7 @@ client.rate_recall(
 
 ## Memory Triggers / Event-Driven Actions
 
-**NEW in v0.5.0** Register triggers that fire actions (webhooks, websocket messages, logs) when memory events occur.
+Register triggers that fire actions (webhooks, websocket messages, logs) when memory events occur.
 
 ### Overview
 
@@ -2577,7 +2577,7 @@ print(f"Trigger created: {trigger['id']}")
 
 ## Procedural Memory / Prompt Self-Optimization
 
-**NEW in v0.5.0** Extract, store, and inject behavioral rules that optimize LLM prompts based on interaction history.
+Extract, store, and inject behavioral rules that optimize LLM prompts based on interaction history.
 
 ### Overview
 
@@ -2642,7 +2642,7 @@ print(result["prompt"])
 
 ## Embedding Model Migration
 
-**NEW in v0.5.0** Safely migrate all stored embeddings when changing the embedding model.
+Safely migrate all stored embeddings when changing the embedding model.
 
 ### Overview
 
@@ -2703,7 +2703,7 @@ print(f"Failed: {status.json()['failed_count']}")
 
 ## Prospective Memory / Remembering to Remember
 
-**NEW in v0.5.1** Prospective memory enables AI agents to "remember to remember" performing intended actions at the right time or context in the future.
+Prospective memory enables AI agents to "remember to remember" performing intended actions at the right time or context in the future.
 
 ### Overview
 

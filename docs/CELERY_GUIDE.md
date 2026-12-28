@@ -2,7 +2,7 @@
 
 **Complete guide to using Celery for distributed background task processing in HippocampAI**
 
-Last Updated: 2026-02-11
+Last Updated: 2026-12-28
 
 ---
 
@@ -76,10 +76,10 @@ Open your browser to http://localhost:5555
 
 **Via Python Client:**
 ```python
-from hippocampai import MemoryClient
+from hippocampai import UnifiedMemoryClient
 
-# Initialize client in remote mode
-client = MemoryClient(mode="remote", api_url="http://localhost:8000")
+# Remote API client mode
+client = UnifiedMemoryClient(mode="remote", api_url="http://localhost:8000")
 
 # Submit background task
 task_id = client.submit_deduplication_task(user_id="user123")
@@ -871,7 +871,7 @@ def test_task_with_worker():
 ## Related Documentation
 
 - [SAAS_GUIDE.md](SAAS_GUIDE.md) - SaaS deployment and automation
-- [MONITORING.md](MONITORING.md) - System-wide monitoring
+- [MONITORING.md](MONITORING_INTEGRATION_GUIDE.md) - System-wide monitoring
 - [API_REFERENCE.md](API_REFERENCE.md) - Complete API documentation
 - [USER_GUIDE.md](USER_GUIDE.md) - Production deployment guide
 

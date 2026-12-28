@@ -1,7 +1,7 @@
 # HippocampAI Dashboard - Complete UI Guide
 
-**Version**: v0.5.0
-**Last Updated**: 2026-02-11
+**Version**: v0.6.1
+**Last Updated**: 2026-12-28
 
 ---
 

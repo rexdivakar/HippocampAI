@@ -554,7 +554,7 @@ from hippocampai.client import MemoryClient
 from hippocampai.multiagent.collaboration import CollaborationManager
 
 # Create agents
-client = MemoryClient(user_id="user_id")
+client = MemoryClient()
 agent1 = client.create_agent("Agent 1", role="assistant")
 agent2 = client.create_agent("Agent 2", role="assistant")
 

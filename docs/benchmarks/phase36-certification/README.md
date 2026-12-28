@@ -16,4 +16,4 @@ rec/s (target >=100 still unmet) and LoCoMo ingestion 156.8 -> 191.1 rec/s.
 LoCoMo retrieval P95 in this run showed MPS/environment variance (81.1 ms vs
 Phase 35 48.9 ms on unchanged retrieval code); both measurements are retained
 honestly and clean-commit recertification is needed. Narrative:
-[`../../PHASE36_INGESTION_THROUGHPUT_OPTIMIZATION.md`](../../PHASE36_INGESTION_THROUGHPUT_OPTIMIZATION.md).
+[`../../PHASE36_INGESTION_THROUGHPUT_OPTIMIZATION.md`](../../archive/phases/PHASE36_INGESTION_THROUGHPUT_OPTIMIZATION.md).

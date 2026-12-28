@@ -2,7 +2,7 @@
 
 **Complete guide to memory quality, health monitoring, tracking, and conflict resolution**
 
-Last Updated: 2026-02-11
+Last Updated: 2026-12-28
 
 ---
 
@@ -993,7 +993,7 @@ traces = collector.get_traces(operation_type, limit=10)
 
 - [GETTING_STARTED.md](GETTING_STARTED.md) - Setup and basic usage
 - [API_REFERENCE.md](API_REFERENCE.md) - Complete API documentation
-- [MONITORING.md](MONITORING.md) - System-wide monitoring
+- [MONITORING.md](MONITORING_INTEGRATION_GUIDE.md) - System-wide monitoring
 - [USER_GUIDE.md](USER_GUIDE.md) - Production deployment guide
 
 ---

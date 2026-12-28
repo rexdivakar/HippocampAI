@@ -1,14 +1,15 @@
 # HippocampAI Library Complete Function Reference
 
-**Version**: v0.3.0
-**Last Updated**: 2026-02-11
-**Total Functions**: 102+
+**Version**: v0.6.1
+**Last Updated**: 2026-12-28
 
-Complete reference for all HippocampAI library functions with usage examples.
+Complete reference for public HippocampAI library functions with usage examples.
+The source code and `docs/API_REFERENCE.md` are the source of truth for signatures;
+this guide is retained for examples and feature walkthroughs.
 
 ---
 
-## 📋 Table of Contents
+## Table of Contents
 
 1. [Initialization & Configuration](#initialization--configuration)
 2. [Core Memory Operations](#core-memory-operations)
@@ -47,7 +48,7 @@ Complete reference for all HippocampAI library functions with usage examples.
 
 ---
 
-## 🚀 Initialization & Configuration
+## Initialization & Configuration
 
 ### MemoryClient(...)
 
@@ -58,21 +59,35 @@ Initialize the memory client.
 ```python
 def __init__(
     self,
-    qdrant_url: str = "http://localhost:6333",
-    redis_url: str = "redis://localhost:6379",
-    llm_provider: Optional[BaseLLM] = None,
+    qdrant_url: Optional[str] = None,
+    qdrant_api_key: Optional[str] = None,
+    collection_facts: Optional[str] = None,
+    collection_prefs: Optional[str] = None,
+    embed_model: Optional[str] = None,
+    embed_quantized: Optional[bool] = None,
+    reranker_model: Optional[str] = None,
+    bm25_backend: Optional[str] = None,
+    llm_provider: Optional[str] = None,
+    llm_model: Optional[str] = None,
+    hnsw_M: Optional[int] = None,
+    ef_construction: Optional[int] = None,
+    ef_search: Optional[int] = None,
+    weights: Optional[dict[str, float]] = None,
+    half_lives: Optional[dict[str, int]] = None,
+    allow_cloud: Optional[bool] = None,
     config: Optional[Config] = None,
-    **kwargs
+    enable_telemetry: Optional[bool] = None,
+    user_auth: Optional[bool] = None,
+    api_key: Optional[str] = None,
 )
 ```
 
 **Parameters:**
 
-- `qdrant_url` (str): Qdrant vector database URL
-- `redis_url` (str): Redis cache URL
-- `llm_provider` (BaseLLM): LLM provider instance (OllamaLLM, GroqLLM, etc.)
-- `config` (Config): Configuration object
-- `**kwargs`: Additional config overrides (weights, top_k, etc.)
+- `qdrant_url`, `qdrant_api_key`, `collection_facts`, `collection_prefs`: storage overrides.
+- `embed_model`, `reranker_model`, `bm25_backend`, `llm_provider`/`llm_model`: model/provider names.
+- `config`: optional `Config` (Redis and other settings come from `Config`/environment).
+- `allow_cloud`, `user_auth`, `api_key`, `enable_telemetry`: provider consent and client auth/telemetry.
 
 **Returns:** MemoryClient instance
 
@@ -80,22 +95,25 @@ def __init__(
 
 ```python
 from hippocampai import MemoryClient
-from hippocampai.adapters import OllamaLLM
+from hippocampai.config import Config
 
 # Basic initialization
 client = MemoryClient()
 
-# With LLM provider
+# With local Ollama provider and Config overrides
 client = MemoryClient(
-    llm_provider=OllamaLLM(base_url="http://localhost:11434")
+    config=Config(
+        qdrant_url="http://localhost:6333",
+        redis_url="redis://localhost:6379",
+        llm_provider="ollama",
+        llm_model="qwen2.5:7b-instruct",
+        allow_cloud=False,
+    )
 )
 
-# With full configuration
+# Runtime weight overrides
 client = MemoryClient(
-    qdrant_url="http://localhost:6333",
-    redis_url="redis://localhost:6379",
-    llm_provider=OllamaLLM(),
-    weights={"sim": 0.6, "rerank": 0.2, "recency": 0.1, "importance": 0.1}
+    config=Config(weights={"sim": 0.6, "rerank": 0.2, "recency": 0.1, "importance": 0.1})
 )
 ```
 
@@ -118,7 +136,7 @@ def from_preset(
 
 **Parameters:**
 
-- `preset` (PresetType): "local", "cloud", "performance", or "quality"
+- `preset` (PresetType): "local", "cloud", "production", or "development"
 - `**overrides`: Override specific settings
 
 **Returns:** Configured MemoryClient
@@ -129,19 +147,20 @@ def from_preset(
 # Local development preset
 client = MemoryClient.from_preset("local")
 
-# Cloud preset with overrides
+# Cloud preset with overrides (set GROQ_API_KEY / ALLOW_CLOUD via env/Config)
 client = MemoryClient.from_preset(
     "cloud",
-    llm_provider=GroqLLM(api_key="your-key")
+    llm_provider="groq",
+    allow_cloud=True,
 )
 
-# Performance-optimized preset
-client = MemoryClient.from_preset("performance")
+# Production-optimized preset
+client = MemoryClient.from_preset("production")
 ```
 
 ---
 
-## 💾 Core Memory Operations
+## Core Memory Operations
 
 ### remember(...)
 
@@ -321,14 +340,14 @@ for mem in memories:
     print(f"- {mem.text} (type: {mem.type.value})")
 
 # Output:
-# - User enjoys green tea in the morning (type: preference)
-# - User prefers tea without sugar (type: preference)
-# - User exercises at 6 AM before work (type: habit)
+# User enjoys green tea in the morning (type: preference)
+# User prefers tea without sugar (type: preference)
+# User exercises at 6 AM before work (type: habit)
 ```
 
 ---
 
-## 🔍 Memory Retrieval & Search
+## Memory Retrieval & Search
 
 ### get_memories(...)
 
@@ -449,27 +468,23 @@ print(f"By tags: {stats['by_tags']}")
 print(f"Average importance: {stats['avg_importance']:.2f}")
 
 # Example output:
-# {
-#     "total_memories": 150,
-#     "total_characters": 45000,
-#     "total_tokens": 12000,
-#     "by_type": {
-#         "fact": {"count": 80, "chars": 24000, "tokens": 6400},
-#         "preference": {"count": 50, "chars": 15000, "tokens": 4000},
-#         "goal": {"count": 20, "chars": 6000, "tokens": 1600}
-#     },
-#     "by_tags": {
-#         "work": 45,
-#         "personal": 35,
-#         "tech": 30
-#     },
-#     "avg_importance": 7.2
-# }
+# # total_memories": 150,
+# total_characters": 45000,
+# total_tokens": 12000,
+# by_type": {
+# fact": {"count": 80, "chars": 24000, "tokens": 6400},
+# preference": {"count": 50, "chars": 15000, "tokens": 4000},
+# goal": {"count": 20, "chars": 6000, "tokens": 1600}
+# # by_tags": {
+# work": 45,
+# personal": 35,
+# tech": 30
+# # avg_importance": 7.2
 ```
 
 ---
 
-## ✏️ Memory Management
+## Memory Management
 
 ### update_memory(...)
 
@@ -591,7 +606,7 @@ print(f"Expired {count} total memories")
 
 ---
 
-## 📦 Batch Operations
+## Batch Operations
 
 ### add_memories(...)
 
@@ -672,7 +687,7 @@ print(f"Deleted {deleted_count} memories")
 
 ---
 
-## 🕸️ Graph & Relationships
+## Graph & Relationships
 
 ### add_relationship(...)
 
@@ -716,12 +731,12 @@ client.add_relationship(
 )
 
 # Supported relationship types:
-# - RelationType.RELATED_TO
-# - RelationType.CAUSES
-# - RelationType.CONTRADICTS
-# - RelationType.SUPPORTS
-# - RelationType.TEMPORAL_BEFORE
-# - RelationType.TEMPORAL_AFTER
+# RelationType.RELATED_TO
+# RelationType.CAUSES
+# RelationType.CONTRADICTS
+# RelationType.SUPPORTS
+# RelationType.TEMPORAL_BEFORE
+# RelationType.TEMPORAL_AFTER
 ```
 
 ---
@@ -849,7 +864,7 @@ print(f"Imported {stats['relationships']} relationships")
 
 ---
 
-## 📜 Version Control & Audit
+## Version Control & Audit
 
 ### get_memory_history(...)
 
@@ -988,7 +1003,7 @@ print(f"Created snapshot: {snapshot_id}")
 
 ---
 
-## 🗂️ Session Management
+## Session Management
 
 ### create_session(...)
 
@@ -1189,7 +1204,7 @@ sessions = client.search_sessions(
 
 ---
 
-## 🧠 Intelligence Features
+## Intelligence Features
 
 ### extract_facts(...)
 
@@ -1388,7 +1403,7 @@ for fact in inferred:
 
 ---
 
-## ⏰ Temporal Analytics
+## Temporal Analytics
 
 ### get_memories_by_time_range(...)
 
@@ -1479,8 +1494,7 @@ print(narrative)
 
 # Output:
 # My Month in Review
-# =================
-#
+# #
 # During this month, you focused on completing the project proposal...
 # On November 1st, you decided to learn Rust...
 # Throughout the month, you maintained your preference for...
@@ -1639,7 +1653,7 @@ print(f"Busiest time period: {stats['busiest_period']}")
 
 ---
 
-## 🔍 Cross-Session Insights
+## Cross-Session Insights
 
 ### detect_patterns(...)
 
@@ -1838,7 +1852,7 @@ for trend in trends:
 
 ---
 
-## 🏷️ Semantic Clustering
+## Semantic Clustering
 
 ### cluster_user_memories(...)
 
@@ -1882,9 +1896,9 @@ for cluster in clusters:
 # Size: 15 memories
 # Tags: ['programming', 'languages', 'tech']
 # Sample memories:
-#   - I love Python programming
-#   - JavaScript is great for web dev
-#   - Learning Rust for systems programming
+# I love Python programming
+# JavaScript is great for web dev
+# Learning Rust for systems programming
 ```
 
 ---
@@ -1961,7 +1975,7 @@ for shift in shifts:
 
 ---
 
-## 👥 Multi-Agent Features
+## Multi-Agent Features
 
 ### create_agent_space(...)
 
@@ -2081,7 +2095,7 @@ shared_memories = client.get_shared_memory_context(
 
 ---
 
-## ⏱️ Scheduling & Automation
+## Scheduling & Automation
 
 ### start_scheduler(...)
 
@@ -2195,7 +2209,7 @@ print(f"Applied decay to {updated} memories")
 
 ---
 
-## 📊 Telemetry & Monitoring
+## Telemetry & Monitoring
 
 ### get_telemetry_metrics(...)
 
@@ -2295,7 +2309,7 @@ with open('telemetry_export.json', 'w') as f:
 
 ---
 
-## 🛠️ Utility Functions
+## Utility Functions
 
 ### inject_context(...)
 
@@ -2338,11 +2352,11 @@ print(enhanced_prompt)
 
 # Output:
 # Based on what I know about you:
-# - You prefer oat milk in your coffee
-# - You work remotely on Tuesdays
-# - You enjoy green tea in the morning
-# - You exercise at 6 AM
-# - You prefer dark mode
+# You prefer oat milk in your coffee
+# You work remotely on Tuesdays
+# You enjoy green tea in the morning
+# You exercise at 6 AM
+# You prefer dark mode
 #
 # What are my preferences?
 ```
@@ -2377,18 +2391,18 @@ print(f"Reconciled {len(reconciled)} memories")
 
 ---
 
-## 📝 Complete Usage Example
+## Complete Usage Example
 
 Here's a comprehensive example using multiple features:
 
 ```python
 from hippocampai import MemoryClient
-from hippocampai.adapters import OllamaLLM
+from hippocampai.config import Config
 from hippocampai.models.temporal import TimeRange
 
-# Initialize
+# Initialize with local Ollama (LLM_PROVIDER/LLM_MODEL env also supported)
 client = MemoryClient(
-    llm_provider=OllamaLLM(base_url="http://localhost:11434")
+    config=Config(llm_provider="ollama", llm_model="qwen2.5:7b-instruct")
 )
 
 # Create session
@@ -2466,7 +2480,7 @@ client.export_graph_to_json(
 
 ---
 
-## 📚 Additional Resources
+## Additional Resources
 
 - **[API Reference](API_REFERENCE.md)** - REST API documentation
 - **[SaaS Guide](SAAS_GUIDE.md)** - Complete SaaS platform guide
@@ -2476,7 +2490,6 @@ client.export_graph_to_json(
 
 ---
 
-**Last Updated**: 2026-02-11
-**Library Version**: v0.3.0
-**Total Functions**: 102+
-**Status**: Production Ready
+**Last Updated**: 2026-12-28
+**Library Version**: v0.6.1
+**Status**: Beta — see [GAP_REGISTER.md](GAP_REGISTER.md)
