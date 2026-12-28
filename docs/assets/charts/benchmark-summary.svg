@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="718" viewBox="0 0 1040 718" role="img" aria-label="HippocampAI benchmark summary (actual datasets, retrieval-only)">
+<rect width="1040" height="718" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+<text x="54" y="34" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="21" font-weight="700" fill="#1f2328">HippocampAI benchmark summary (actual datasets, retrieval-only)</text>
+<text x="54" y="58" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">Commit 6965dc8 · full_certification · measured 2026-12-28 · adapted protocol · Track B native engine</text>
+<text x="54" y="98" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#57606a">Benchmark / metric</text>
+<text x="339" y="98" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#57606a">Measured</text>
+<text x="519" y="98" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#57606a">Target</text>
+<text x="689" y="98" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#57606a">Status</text>
+<text x="804" y="98" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#57606a">Protocol</text>
+<rect x="42" y="107" width="956" height="29" rx="5" fill="#f6f8fa"/>
+<text x="54" y="128" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#1f2328">LongMemEval Recall@5</text>
+<text x="339" y="128" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">95.1%</text>
+<text x="519" y="128" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">95.0%</text>
+<text x="689" y="128" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#1a7f37">PASS</text>
+<text x="804" y="128" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">retrieval</text>
+<text x="54" y="159" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#1f2328">LongMemEval Recall@20</text>
+<text x="339" y="159" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">99.1%</text>
+<text x="519" y="159" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">99.0%</text>
+<text x="689" y="159" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#1a7f37">PASS</text>
+<text x="804" y="159" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">retrieval</text>
+<rect x="42" y="169" width="956" height="29" rx="5" fill="#f6f8fa"/>
+<text x="54" y="190" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#1f2328">LongMemEval complete evidence@5</text>
+<text x="339" y="190" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">90.9%</text>
+<text x="519" y="190" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">90.0%</text>
+<text x="689" y="190" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#1a7f37">PASS</text>
+<text x="804" y="190" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">retrieval</text>
+<text x="54" y="221" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#1f2328">LongMemEval complete session@5</text>
+<text x="339" y="221" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">89.1%</text>
+<text x="519" y="221" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">92.0%</text>
+<text x="689" y="221" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#cf222e">FAIL</text>
+<text x="804" y="221" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">retrieval</text>
+<rect x="42" y="231" width="956" height="29" rx="5" fill="#f6f8fa"/>
+<text x="54" y="252" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#1f2328">LongMemEval returned evidence@5</text>
+<text x="339" y="252" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">61.9%</text>
+<text x="519" y="252" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">90.0%</text>
+<text x="689" y="252" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#cf222e">FAIL</text>
+<text x="804" y="252" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">retrieval</text>
+<text x="54" y="283" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#1f2328">LongMemEval mean context tokens</text>
+<text x="339" y="283" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">4216.6 tok</text>
+<text x="519" y="283" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">≤ 4096 tok</text>
+<text x="689" y="283" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#cf222e">FAIL</text>
+<text x="804" y="283" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">context</text>
+<rect x="42" y="293" width="956" height="29" rx="5" fill="#f6f8fa"/>
+<text x="54" y="314" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#1f2328">LongMemEval P95 latency</text>
+<text x="339" y="314" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">139.1 ms</text>
+<text x="519" y="314" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">≤ 100.0 ms</text>
+<text x="689" y="314" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#cf222e">FAIL</text>
+<text x="804" y="314" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">latency</text>
+<text x="54" y="345" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#1f2328">LongMemEval ingestion</text>
+<text x="339" y="345" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">77.5 rec/s</text>
+<text x="519" y="345" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">≥ 100.0 rec/s</text>
+<text x="689" y="345" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#cf222e">FAIL</text>
+<text x="804" y="345" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">ingestion</text>
+<rect x="42" y="355" width="956" height="29" rx="5" fill="#f6f8fa"/>
+<text x="54" y="376" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#1f2328">LoCoMo Recall@5</text>
+<text x="339" y="376" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">61.2%</text>
+<text x="519" y="376" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">75.0%</text>
+<text x="689" y="376" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#cf222e">FAIL</text>
+<text x="804" y="376" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">retrieval</text>
+<text x="54" y="407" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#1f2328">LoCoMo multi-hop Recall@5</text>
+<text x="339" y="407" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">37.1%</text>
+<text x="519" y="407" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">50.0%</text>
+<text x="689" y="407" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#cf222e">FAIL</text>
+<text x="804" y="407" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">retrieval</text>
+<rect x="42" y="417" width="956" height="29" rx="5" fill="#f6f8fa"/>
+<text x="54" y="438" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#1f2328">LoCoMo P95 latency</text>
+<text x="339" y="438" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">75.6 ms</text>
+<text x="519" y="438" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">≤ 50.0 ms</text>
+<text x="689" y="438" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#cf222e">FAIL</text>
+<text x="804" y="438" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">latency</text>
+<text x="54" y="469" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#1f2328">LoCoMo ingestion</text>
+<text x="339" y="469" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">243.7 rec/s</text>
+<text x="519" y="469" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">≥ 250.0 rec/s</text>
+<text x="689" y="469" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#cf222e">FAIL</text>
+<text x="804" y="469" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">ingestion</text>
+<rect x="42" y="479" width="956" height="29" rx="5" fill="#f6f8fa"/>
+<text x="54" y="500" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#1f2328">BEIR SciFact nDCG@10 (adapted)</text>
+<text x="339" y="500" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">67.8%</text>
+<text x="519" y="500" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">50.0%</text>
+<text x="689" y="500" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#1a7f37">PASS</text>
+<text x="804" y="500" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">retrieval</text>
+<text x="54" y="531" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#1f2328">BEIR SciFact Recall@5 (adapted)</text>
+<text x="339" y="531" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">73.3%</text>
+<text x="519" y="531" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">50.0%</text>
+<text x="689" y="531" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#1a7f37">PASS</text>
+<text x="804" y="531" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">retrieval</text>
+<text x="54" y="562" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" font-weight="700" fill="#1f2328">Blocked / unmeasured comparisons (no scores claimed)</text>
+<text x="54" y="584" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">Official QA answer/judge accuracy (LongMemEval/LoCoMo/MemoryAgentBench): BLOCKED</text>
+<text x="54" y="606" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">LongMemEval-M: BLOCKED</text>
+<text x="54" y="628" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">Competitor engine runs (Mem0, Zep, LangGraph, Graphiti, Letta, MemOS, Cognee, Supermemory): BLOCKED</text>
+<text x="54" y="650" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">1M-10M scale and real HTTP k6/Locust load tests: BLOCKED</text>
+<text x="54" y="700" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11.5" fill="#57606a">Actual-dataset retrieval-only adapted protocol; green = target met, red = missed, blue = informational. This is not end-to-end answer accuracy.</text>
+</svg>
