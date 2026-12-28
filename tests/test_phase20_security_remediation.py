@@ -464,10 +464,10 @@ class TestDockerAndRepoHygiene:
         assert "continue-on-error: true" not in ci.split("Mypy", 1)[1]
         assert Path(".trivyignore").exists()
         assert Path(".pip-audit-ignore").exists()
-        # Optional report-only Sonar workflow is retained after workflow restoration.
+        # Sonar workflow is retained and waits for the quality gate result.
         sonar = Path(".github/workflows/sonar_scan.yml")
         assert sonar.exists()
-        assert "qualitygate.wait=false" in sonar.read_text()
+        assert "qualitygate.wait=true" in sonar.read_text()
         assert (
             "persist-credentials: false"
             in Path(".github/workflows/memory-comparison.yml").read_text()

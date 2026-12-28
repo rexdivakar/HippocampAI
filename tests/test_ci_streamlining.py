@@ -69,7 +69,7 @@ def test_scheduled_and_manual_workflows_stay_off_pr_hot_path():
     assert "QDRANT_TEST_NAMESPACE" in cloud
     assert "cleanup_qdrant_test_collections.py" in cloud
     sonar = _text("sonar_scan.yml")
-    assert "qualitygate.wait=false" in sonar
+    assert "qualitygate.wait=true" in sonar
     assert "persist-credentials: false" in sonar
 
 

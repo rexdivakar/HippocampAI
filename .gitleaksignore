@@ -30,3 +30,26 @@ f07764c9c873cc0c82bfc4a494bd71dddd7c1446:tests/test_phase31_security_providers.p
 96c3ec56314940ce787c2e9402948bcc34c898a0:tests/test_phase47_observability_metrics.py:generic-api-key:223
 9a584590f4bac12f994d19d31c2aec0f1e27c953:docs/benchmarks/phase60-certification/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2582
 9a584590f4bac12f994d19d31c2aec0f1e27c953:docs/benchmarks/phase60-certification/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:2989
+
+# Phase 75: verified non-secret false positives on rebased main commits from
+# PR #112 (same content as the older fingerprints above, new commit hashes).
+# ea9506d: check_gates.py tokenizer-estimate constant usage.
+# 4875fc7: benchmark provenance token-counting metadata (non-secret).
+ea9506d9704bd09c260e70b5d31634a47d4f7d90:bench/eval/check_gates.py:generic-api-key:430
+4875fc7d3adc1ee25d83858b126ca0a1ed322393:docs/benchmarks/phase60-certification/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2582
+4875fc7d3adc1ee25d83858b126ca0a1ed322393:docs/benchmarks/phase60-certification/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:2989
+
+# Phase 70 certification baselines (commit 4ab21b9): verified non-secret
+# token-counting provenance strings (`token_counter_method`/`context_token_counting`).
+4ab21b9560a038b03889fa2a8e9164fc3d8904ba:docs/benchmarks/phase62-70-certification/baselines/beir_scifact_bm25_metrics.json:generic-api-key:463
+4ab21b9560a038b03889fa2a8e9164fc3d8904ba:docs/benchmarks/phase62-70-certification/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2445
+4ab21b9560a038b03889fa2a8e9164fc3d8904ba:docs/benchmarks/phase62-70-certification/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2597
+4ab21b9560a038b03889fa2a8e9164fc3d8904ba:docs/benchmarks/phase62-70-certification/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:2852
+4ab21b9560a038b03889fa2a8e9164fc3d8904ba:docs/benchmarks/phase62-70-certification/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:3004
+
+# Phase 62-70 certification baselines PR branch commit (verified token-counting metadata).
+9a19bbebaec896d6a8a4c99b73ecb85deac55a46:docs/benchmarks/phase62-70-certification/baselines/beir_scifact_bm25_metrics.json:generic-api-key:463
+9a19bbebaec896d6a8a4c99b73ecb85deac55a46:docs/benchmarks/phase62-70-certification/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2445
+9a19bbebaec896d6a8a4c99b73ecb85deac55a46:docs/benchmarks/phase62-70-certification/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2597
+9a19bbebaec896d6a8a4c99b73ecb85deac55a46:docs/benchmarks/phase62-70-certification/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:2852
+9a19bbebaec896d6a8a4c99b73ecb85deac55a46:docs/benchmarks/phase62-70-certification/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:3004
