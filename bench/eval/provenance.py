@@ -11,7 +11,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 
 def sha256_file(path: str | Path) -> str:
@@ -162,6 +162,17 @@ _ENV_KEYS = (
     "COLLECTION_PREFS",
     "ANSWER_TOKENIZER_MODEL",
     "RETRIEVAL_EXCERPT_MAX_CHARS",
+    "RETRIEVAL_FACTS_WEIGHT",
+    "RETRIEVAL_PREFS_WEIGHT",
+    "SPAN_INDEX_SYNC_MODE",
+    "SPAN_INDEX_SYNC_QUEUE_SIZE",
+    "SPAN_INDEX_SYNC_MAX_BATCHES",
+    "SPAN_INDEX_SYNC_STEP_BUDGET_MS",
+    "SPAN_INDEX_SYNC_WAIT_TIMEOUT_MS",
+    "SPAN_INDEX_REBUILD_PAGE_SIZE",
+    "SPAN_INDEX_EMBED_BATCH_SPANS",
+    "SPAN_INDEX_EMBED_BATCH_CHARS",
+    "SPAN_INDEX_COORDINATION_BACKEND",
     "EMBED_MAX_SEQ_LENGTH",
     "EMBED_BATCH_SIZE",
     "RETRIEVAL_SEARCH_WORKERS",
@@ -232,6 +243,17 @@ def engine_settings(engine: Any) -> dict[str, Any]:
         "rerank_concurrency",
         "retrieval_search_workers",
         "retrieval_excerpt_max_chars",
+        "retrieval_facts_weight",
+        "retrieval_prefs_weight",
+        "span_index_sync_mode",
+        "span_index_sync_queue_size",
+        "span_index_sync_max_batches",
+        "span_index_sync_step_budget_ms",
+        "span_index_sync_wait_timeout_ms",
+        "span_index_rebuild_page_size",
+        "span_index_embed_batch_spans",
+        "span_index_embed_batch_chars",
+        "span_index_coordination_backend",
         "enable_span_vectors",
         "span_vector_backend",
         "span_vector_model_id",
@@ -278,6 +300,63 @@ def hardware_info() -> dict[str, Any]:
         "cpu_count": os.cpu_count(),
         "memory_bytes": _memory_bytes(),
     }
+
+
+def ranking_protocol_details(
+    *,
+    requested_k: int,
+    cutoffs: Sequence[int],
+    configured_k: Optional[int] = None,
+    protocol: str = "shared_depth",
+) -> dict[str, Any]:
+    """Describe how retrieval depth relates to reported metric cutoffs.
+
+    The current harness issues one retrieval request at ``requested_k`` (the
+    largest required cutoff) and computes lower-cutoff metrics by slicing that
+    same ranking. This is a *shared-depth* ranking protocol: lower-cutoff
+    metrics are prefixes of one ranked list, not independent lower-k retrieval
+    requests. Labelling it explicitly prevents k-specific metrics from being
+    mistaken for actual retrieval at each requested k.
+    """
+    normalized_cutoffs = [int(cut) for cut in cutoffs]
+    details: dict[str, Any] = {
+        "protocol": protocol,
+        "requested_k": int(requested_k),
+        "cutoffs": normalized_cutoffs,
+        "independent_k_requests": False,
+    }
+    if configured_k is not None:
+        details["configured_k"] = int(configured_k)
+    if protocol == "shared_depth":
+        details["note"] = (
+            "Single retrieval request at requested_k="
+            f"{int(requested_k)}; metrics at cutoffs {normalized_cutoffs} are "
+            "prefix slices of that shared ranking, not independent k-specific "
+            "retrieval requests."
+        )
+    return details
+
+
+def apply_ranking_protocol(
+    provenance: dict[str, Any],
+    *,
+    requested_k: int,
+    cutoffs: Sequence[int],
+    configured_k: Optional[int] = None,
+    protocol: str = "shared_depth",
+) -> dict[str, Any]:
+    """Attach explicit ranking-protocol labels to a provenance mapping."""
+    details = ranking_protocol_details(
+        requested_k=requested_k,
+        cutoffs=cutoffs,
+        configured_k=configured_k,
+        protocol=protocol,
+    )
+    provenance["ranking_protocol"] = protocol
+    provenance["ranking_protocol_details"] = details
+    provenance["requested_k"] = details["requested_k"]
+    provenance["cutoffs"] = list(details["cutoffs"])
+    return provenance
 
 
 def collect_provenance(

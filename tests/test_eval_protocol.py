@@ -5,6 +5,8 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +21,14 @@ from bench.eval.datasets import (
     LocomoDataset,
     LongMemEvalDataset,
 )
-from bench.eval.harness import EvalConfig, EvalHarness
+from bench.eval.harness import (
+    EvalConfig,
+    EvalHarness,
+    _call_with_timeout,
+    configure_timeout_executor,
+    shutdown_timeout_executor,
+    timeout_executor_stats,
+)
 from bench.eval.judge import (
     LLMJudge,
     longmemeval_judge_prompt,
@@ -676,3 +685,156 @@ def test_explicit_qa_request_fails_when_no_judge_llm_is_configured(monkeypatch):
     monkeypatch.setattr(run_eval, "_build_judge", lambda: None)
     # Explicit QA must fail rather than silently downgrading to retrieval-only.
     assert run_eval.main(["--dataset", "synthetic", "--k", "5"]) == 2
+
+
+def _wait_for_timeout_pool_idle(timeout: float = 3.0) -> dict[str, object]:
+    deadline = time.time() + timeout
+    stats = timeout_executor_stats()
+    while (stats.get("inflight") or 0) and time.time() < deadline:
+        time.sleep(0.01)
+        stats = timeout_executor_stats()
+    return stats
+
+
+def test_timeout_executor_bounded_worker_reuse():
+    shutdown_timeout_executor(wait=True)
+    try:
+        stats = configure_timeout_executor(max_workers=2)
+        assert stats["max_workers"] == 2
+        thread_ids: set[int] = set()
+        for index in range(6):
+            def work(value: int = index) -> int:
+                thread_ids.add(threading.get_ident())
+                return value
+
+            result, elapsed_ms, error = _call_with_timeout(work, timeout_sec=2.0)
+            assert result == index
+            assert error is None
+            assert elapsed_ms >= 0.0
+        assert 1 <= len(thread_ids) <= 2
+        stats = _wait_for_timeout_pool_idle()
+        assert stats["submitted"] >= 6
+        assert stats["completed"] >= 6
+        assert stats["timeouts"] == 0
+        assert stats["abandoned_workers"] == 0
+        assert stats["threads"] <= 2
+    finally:
+        shutdown_timeout_executor(wait=True)
+
+
+def test_timeout_return_abandoned_tracking_and_subsequent_call_work():
+    shutdown_timeout_executor(wait=True)
+    release = threading.Event()
+    started = threading.Event()
+    try:
+        configure_timeout_executor(max_workers=2)
+        started_at = time.perf_counter()
+
+        def slow() -> str:
+            started.set()
+            release.wait(5.0)
+            return "slow"
+
+        result, elapsed_ms, error = _call_with_timeout(slow, timeout_sec=0.05)
+        assert result is None
+        assert error is not None and "timeout" in error
+        assert started.wait(1.0)
+        assert 40.0 <= elapsed_ms < 1500.0
+        assert (time.perf_counter() - started_at) < 1.5
+
+        stats = timeout_executor_stats()
+        assert stats["max_workers"] == 2
+        assert stats["timeouts"] == 1
+        assert stats["abandoned_workers"] == 1
+        assert stats["active_workers"] == 1
+
+        # One slot is occupied by the abandoned worker; another reused worker
+        # still serves subsequent calls without creating a third thread.
+        result2, _elapsed2, error2 = _call_with_timeout(lambda: "ok", timeout_sec=2.0)
+        assert result2 == "ok"
+        assert error2 is None
+        stats = timeout_executor_stats()
+        assert stats["threads"] <= 2
+        assert stats["abandoned_workers"] == 1
+    finally:
+        release.set()
+        stats = _wait_for_timeout_pool_idle()
+        assert stats["abandoned_workers"] == 0
+        assert stats["active_workers"] == 0
+        shutdown_timeout_executor(wait=True)
+
+
+def test_timeout_executor_does_not_create_unbounded_threads():
+    shutdown_timeout_executor(wait=True)
+    release = threading.Event()
+    try:
+        configure_timeout_executor(max_workers=2)
+        baseline = threading.active_count()
+        for _ in range(8):
+            result, _elapsed, error = _call_with_timeout(
+                lambda: release.wait(5.0), timeout_sec=0.02
+            )
+            assert result is None
+            assert error is not None and "timeout" in error
+        stats = timeout_executor_stats()
+        assert stats["max_workers"] == 2
+        assert stats["threads"] <= 2
+        assert stats["abandoned_workers"] <= 2
+        assert stats["active_workers"] <= 2
+        assert stats["inflight"] <= 2
+        assert stats["timeouts"] == 8
+        assert stats["degraded"] == 0
+        assert threading.active_count() <= baseline + 2
+        # queued calls were cancelled rather than accumulating background work
+        assert stats["cancelled"] >= 6
+    finally:
+        release.set()
+        _wait_for_timeout_pool_idle()
+        shutdown_timeout_executor(wait=True)
+
+
+def test_shared_depth_ranking_protocol_is_explicitly_labeled():
+    requested_k: list[int] = []
+
+    class RecordingClient(_FakeClient):
+        def recall(self, query: str, user_id: str, k: int):
+            requested_k.append(k)
+            return super().recall(query, user_id, k)
+
+    sample = EvalSample(
+        "shared-depth",
+        [EvalSession("s1", [EvalMessage("alice", "fact", "m1")])],
+        [EvalQuestion("q", "query", "fact", "single_hop", ["m1"], evidence_sessions=["s1"])],
+    )
+    report = EvalHarness(RecordingClient(), engine_name="fake").run(
+        _Dataset(sample),
+        EvalConfig(
+            k=10,
+            do_qa=False,
+            cutoffs=(1, 5, 10, 20),
+            stats_samples=5,
+            result_label="preliminary",
+            fairness_track="B_native_memory_engine",
+        ),
+    )
+    # One request at the shared maximum depth; lower cutoffs are prefix slices.
+    assert requested_k == [20]
+    assert report.ranking_protocol == "shared_depth"
+    assert report.ranking_requested_k == 20
+    provenance = report.provenance
+    assert provenance["ranking_protocol"] == "shared_depth"
+    details = provenance["ranking_protocol_details"]
+    assert details["protocol"] == "shared_depth"
+    assert details["requested_k"] == 20
+    assert details["cutoffs"] == [1, 5, 10, 20]
+    assert details["configured_k"] == 10
+    assert details["independent_k_requests"] is False
+    assert "prefix slices" in details["note"]
+    markdown = report.to_markdown()
+    assert "Ranking protocol:** shared_depth" in markdown
+    assert "requested_k=20" in markdown
+    assert "not independent k-specific requests" in markdown
+    data = json.loads(json.dumps(report.to_dict(), allow_nan=False))
+    assert data["ranking_protocol"] == "shared_depth"
+    assert data["ranking_requested_k"] == 20
+    assert data["provenance"]["ranking_protocol_details"]["requested_k"] == 20
