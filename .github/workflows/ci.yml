@@ -228,7 +228,15 @@ jobs:
           python -m pip install -e '.[dev,saas]' pytest-cov "qdrant-client==1.20.1; python_version < '3.11'" "qdrant-client==1.21.0; python_version >= '3.11'"
       - name: Run integration-marked tests
         run: |
-          pytest tests/ -m integration --timeout=120 -q --tb=short
+          pytest tests/ -m integration --timeout=120 -q --tb=short --cov=src --cov-report=xml:integration-coverage.xml
+      - name: Upload integration-coverage
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: integration-coverage
+          path: integration-coverage.xml
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: true
   docs:
     name: Documentation and quickstart validation
     runs-on: ubuntu-latest
