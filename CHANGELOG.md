@@ -48,6 +48,18 @@ All notable changes to HippocampAI. Dates use UTC.
   `tests/test_phase37_retrieval_intelligence.py` (8 tests).
 - Measured opt-in session-neighbour candidate expansion regressed LoCoMo
   (Recall@5 0.6076 -> 0.5991); kept off by default and documented honestly.
+- Clean-commit full-dataset measurements (commit `f49dffe`, preliminary
+  retrieval-only, zero failures): LongMemEval Recall@5 0.9501 /
+  Recall@20 0.9904 / complete evidence@5 0.9064 /
+  complete session@5 0.8894 / returned-evidence complete@5
+  0.4447 / context 3947.5 tokens / P50-P95
+  70.8-207.1 ms / ingestion 83.0 rec/s;
+  LoCoMo Recall@5 0.6119 (multi-hop 0.3569) / Recall@20
+  0.6809 / complete evidence@5 0.5682 / P50-P95
+  44.5-54.6 ms / ingestion 214.6 rec/s.
+  Artifacts: `docs/benchmarks/phase37-certification/` and
+  `docs/PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md`; unmet targets
+  documented honestly.
 
 ## 2026-12-27 — Phase 36: ingestion throughput optimizations
 

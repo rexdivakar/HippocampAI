@@ -6,12 +6,41 @@ and internal profiling utilities; they are not published benchmark results and
 must not be cited as industry benchmark scores.
 
 Latest certification:
-[`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](PHASE26_BENCHMARK_CERTIFICATION.md) ·
-[`dashboard.md`](benchmarks/phase26-certification/dashboard.md) ·
-`dashboard.json` / `dashboard.csv` / `dashboard_categories.csv` under
-`docs/benchmarks/phase26-certification/`.
+[`docs/PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md`](PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md) ·
+[Phase 37 dashboard](benchmarks/phase37-certification/dashboard.md) ·
+[Phase 37 artifacts](benchmarks/phase37-certification/README.md) ·
+historical [Phase 26 certification](PHASE26_BENCHMARK_CERTIFICATION.md) /
+[dashboard](benchmarks/phase26-certification/dashboard.md).
 
-## Latest industry-standard results (actual datasets)
+## Phase 37 clean-commit measurements (commit `f49dffe`)
+
+Actual-dataset retrieval-only preliminary runs (`LLM_PROVIDER=none`,
+`ENABLE_TELEMETRY=false`, balanced defaults, batch 128; local disposable
+Qdrant/Redis, M-series CPU/MPS). Provenance records `dirty=False` on commit
+`f49dffe`.
+
+| Dataset | Recall@5 | Recall@20 | Complete evidence@5 | Complete session@5 | Returned evidence@5 (complete) | Context tokens | P50/P95 ms | Ingestion rec/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| LongMemEval-S full 500 | 0.9501 | 0.9904 | 0.9064 | 0.8894 | 0.4447 | 3947.5 | 70.8 / 207.1 | 83.0 |
+| LoCoMo full 1,986 QA | 0.6119 (multi-hop 0.3569) | 0.6809 | 0.5682 | 0.7973 | 0.5682 | 491.2 | 44.5 / 54.6 | 214.6 |
+
+Honest status: LongMemEval Recall@5/Recall@20/complete-evidence@5 pass;
+complete-session@5 and returned-evidence@5 miss their targets, P95
+207.1 ms vs <=100 and ingestion 83.0
+rec/s vs >=100 remain unmet in this run. LoCoMo Recall@5/multi-hop miss
+0.75/0.50; P95 54.6 ms misses <=50 nominal (Phase 35 measured
+48.9 ms nominal; environment variance documented); turn ingestion
+214.6 rec/s passes >=200. Zero failed queries/samples. Full notes,
+regional profile tradeoffs and remaining blocked suites:
+[`PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md`](PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md),
+[`MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md`](MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md),
+[`benchmarks/phase37-certification/README.md`](benchmarks/phase37-certification/README.md).
+
+Historical Phase 26 baseline tables follow below; do not compare across
+protocol/result labels or merge tracks.
+
+## Phase 26 baseline results (historical artifacts, actual datasets)
+
 
 All published runs are **adapted retrieval-only** protocols on CPU (Apple M2
 Pro, 10 CPUs, 16 GB RAM, local disposable Qdrant, `LLM_PROVIDER=none`,

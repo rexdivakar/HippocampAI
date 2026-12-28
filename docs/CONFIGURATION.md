@@ -69,7 +69,11 @@ QDRANT_API_KEY=your-qdrant-cloud-api-key
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `BM25_BACKEND` | str | `rank-bm25` | BM25 implementation backend |
+| `BM25_BACKEND` | str | `auto` (`rank-bm25` legacy alias) | BM25 implementation backend (`auto`, `fts5`, `rank-bm25`) |
+| `LEXICAL_DB_PATH` | str, optional | derived beside SQLite DB | Persistent FTS5 lexical SQLite database path |
+| `LEXICAL_CACHE_KIB` | int | `32768` | SQLite page cache budget for persistent lexical snapshots |
+| `ENABLE_SPAN_VECTORS` | bool | `false` | Opt-in derived child-span SQLite vector index (higher ingestion cost) |
+| `SPAN_VECTOR_DB_PATH` | str, optional | `<LEXICAL_DB_PATH>.spans.db` | Derived child-span vector database path when enabled |
 
 ### LLM Providers
 
