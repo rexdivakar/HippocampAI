@@ -137,6 +137,9 @@ dmypy.json
 !docs/benchmarks/phase26-certification/**/*.json
 !docs/benchmarks/phase31-certification/**/*.csv
 !docs/benchmarks/phase31-certification/**/*.json
+!docs/benchmarks/phase62-70-certification/**/*.csv
+!docs/benchmarks/phase62-70-certification/**/*.json
+!bench/benchmark_manifest.json
 !bench/eval/quality_gates.json
 !src/hippocampai/retrieval/calibration.json
 !bench/calibration/pre_rerank_calibration.json

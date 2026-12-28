@@ -74,6 +74,8 @@ jobs:
         run: ruff check . --output-format=github
       - name: Mypy (blocking with documented baseline config)
         run: python -m mypy src --ignore-missing-imports
+      - name: Validate optional dependency extras
+        run: python scripts/validate_extras.py
   test:
     name: Test and Lint (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
@@ -227,6 +229,56 @@ jobs:
       - name: Run integration-marked tests
         run: |
           pytest tests/ -m integration --timeout=120 -q --tb=short
+  docs:
+    name: Documentation and quickstart validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.20.4
+        env:
+          QDRANT__SERVICE__API_KEY: ci-local-only-not-a-secret
+        ports:
+          - 6333:6333
+    env:
+      QDRANT_URL: http://127.0.0.1:6333
+      QDRANT_API_KEY: ci-local-only-not-a-secret
+      USER_AUTH_ENABLED: "false"
+      ALLOW_CLOUD: "false"
+      LLM_PROVIDER: none
+      TOKENIZERS_PARALLELISM: "false"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Wait for local Qdrant
+        run: |
+          for attempt in $(seq 1 60); do
+            echo "Qdrant readiness check: $attempt/60"
+            if curl -fsS --max-time 2 -H "api-key: $QDRANT_API_KEY" "$QDRANT_URL/collections" >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Local Qdrant did not become ready"
+          exit 1
+      - name: Install project and docs validation dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev,saas]'
+      - name: Validate documentation links, anchors and generated config reference
+        run: |
+          python scripts/check_docs.py
+          python scripts/generate_config_reference.py --check
+      - name: Execute primary SDK and REST quickstart examples
+        run: python scripts/verify_quickstart.py
+
   build:
     name: Build Package
     runs-on: ubuntu-latest
@@ -255,7 +307,7 @@ jobs:
           "$RUNNER_TEMP/wheel-test/bin/python" -m pip install dist/*.whl
           "$RUNNER_TEMP/wheel-test/bin/python" -m pip check
           cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/wheel-test/bin/python" -c 'from importlib.metadata import version; print(version("hippocampai")); import hippocampai'
+          "$RUNNER_TEMP/wheel-test/bin/python" -c 'from importlib.metadata import version; print(version("hippocampai")); import hippocampai; from hippocampai import MemoryClient, Config; from hippocampai.config import Config as CoreConfig; assert MemoryClient and Config and CoreConfig'
       - name: Upload python-package-distributions
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
