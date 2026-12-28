@@ -1231,6 +1231,188 @@ class SpanIndexStateStore:
                 self._conn.rollback()
                 raise
 
+    def enqueue_outbox_batch(
+        self,
+        entries: list[dict[str, Any]],
+        *,
+        max_attempts: int = 5,
+    ) -> list[str]:
+        """Enqueue many durable span intents in one SQLite transaction.
+
+        Preserves one operation id per input entry and supersedes older pending
+        intents for the same memory so retried batch writes remain idempotent.
+        """
+        if not entries:
+            return []
+        now = _now_iso()
+        operation_ids: list[str] = []
+        rows: list[tuple[Any, ...]] = []
+        supersede: list[tuple[str, str, str, str]] = []
+        for entry in entries:
+            user_id = str(entry["user_id"])
+            collection = str(entry["collection"])
+            memory_id = str(entry["memory_id"])
+            action = str(entry.get("action") or "upsert")
+            if action not in {"upsert", "delete"}:
+                raise ValueError(f"Unsupported span outbox action: {action}")
+            operation_id = str(entry.get("operation_id") or uuid.uuid4())
+            operation_ids.append(operation_id)
+            supersede.append((now, user_id, collection, memory_id))
+            rows.append(
+                (
+                    operation_id,
+                    user_id,
+                    collection,
+                    memory_id,
+                    action,
+                    max(1, int(entry.get("max_attempts") or max_attempts)),
+                    json.dumps(entry.get("metadata") or {}, default=str),
+                    now,
+                    now,
+                )
+            )
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                # Deduplicate supersede statements by scope/memory while keeping
+                # order deterministic; one statement per scope/memory is enough
+                # even when a batch contains repeated writes to the same id.
+                for item in dict.fromkeys(supersede):
+                    self._conn.execute(
+                        """
+                        UPDATE span_index_outbox
+                        SET status = 'superseded', updated_at = ?, lease_owner = NULL,
+                            lease_expires_at = NULL
+                        WHERE user_id = ? AND collection = ? AND memory_id = ?
+                          AND status = 'pending'
+                        """,
+                        item,
+                    )
+                self._conn.executemany(
+                    """
+                    INSERT INTO span_index_outbox (
+                        operation_id, user_id, collection, memory_id, action, status,
+                        attempts, max_attempts, metadata, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)
+                    """,
+                    rows,
+                )
+                self._conn.commit()
+                return operation_ids
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def complete_unleased_outbox_batch(self, operation_ids: list[str]) -> list[str]:
+        """Complete many immediately-attempted pending rows in one transaction.
+
+        Returns only operation ids that were actually pending and transitioned
+        to ``completed`` so callers never record already-superseded or missing
+        intents as applied.
+        """
+        ids = [str(item) for item in operation_ids if item]
+        if not ids:
+            return []
+        now = _now_iso()
+        completed: list[str] = []
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                for start in range(0, len(ids), 400):
+                    chunk = ids[start : start + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = self._conn.execute(
+                        f"""
+                        SELECT operation_id FROM span_index_outbox
+                        WHERE operation_id IN ({placeholders}) AND status = 'pending'
+                        """,
+                        tuple(chunk),
+                    ).fetchall()
+                    if not rows:
+                        continue
+                    done_ids = [str(row["operation_id"]) for row in rows]
+                    placeholders_done = ",".join("?" for _ in done_ids)
+                    cursor = self._conn.execute(
+                        f"""
+                        UPDATE span_index_outbox
+                        SET status = 'completed', attempts = attempts + 1,
+                            completed_at = ?, updated_at = ?, last_error = NULL,
+                            lease_owner = NULL, lease_expires_at = NULL
+                        WHERE operation_id IN ({placeholders_done}) AND status = 'pending'
+                        """,
+                        (now, now, *done_ids),
+                    )
+                    if int(cursor.rowcount or 0) == len(done_ids):
+                        completed.extend(done_ids)
+                    else:
+                        # A concurrent writer changed state between select/update;
+                        # read authoritative completed rows for this chunk.
+                        verified = self._conn.execute(
+                            f"""
+                            SELECT operation_id FROM span_index_outbox
+                            WHERE operation_id IN ({placeholders_done})
+                              AND status = 'completed' AND updated_at = ?
+                            """,
+                            (*done_ids, now),
+                        ).fetchall()
+                        completed.extend(str(row["operation_id"]) for row in verified)
+                self._conn.commit()
+                return completed
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def fail_unleased_outbox_batch(
+        self,
+        operation_ids: list[str],
+        error: str,
+        *,
+        retry: bool = True,
+    ) -> dict[str, int]:
+        """Record failures for many immediate outbox attempts in one transaction.
+
+        Superseded/completed rows are never resurrected into retryable state: a
+        late failure from an older intent must not overwrite a newer write or
+        deletion that already superseded it.
+        """
+        ids = [str(item) for item in operation_ids if item]
+        counts = {"pending": 0, "failed": 0, "other": 0}
+        if not ids:
+            return counts
+        now = _now_iso()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                for start in range(0, len(ids), 400):
+                    chunk = ids[start : start + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = self._conn.execute(
+                        f"SELECT * FROM span_index_outbox WHERE operation_id IN ({placeholders})",
+                        tuple(chunk),
+                    ).fetchall()
+                    for row in rows:
+                        if row["status"] != "pending":
+                            counts["other"] += 1
+                            continue
+                        attempts = int(row["attempts"] or 0) + 1
+                        exhausted = not retry or attempts >= int(row["max_attempts"] or 5)
+                        status = "failed" if exhausted else "pending"
+                        self._conn.execute(
+                            """
+                            UPDATE span_index_outbox
+                            SET status = ?, attempts = ?, last_error = ?, updated_at = ?,
+                                lease_owner = NULL, lease_expires_at = NULL
+                            WHERE operation_id = ? AND status = 'pending'
+                            """,
+                            (status, attempts, str(error)[:2000], now, row["operation_id"]),
+                        )
+                        counts[status] += 1
+                self._conn.commit()
+                return counts
+            except Exception:
+                self._conn.rollback()
+                raise
+
     def requeue_expired_outbox(self) -> int:
         now = datetime.now(timezone.utc)
         now_iso = now.isoformat()
@@ -1388,9 +1570,12 @@ class SpanIndexStateStore:
                     "SELECT * FROM span_index_outbox WHERE operation_id = ?",
                     (operation_id,),
                 ).fetchone()
-                if row is None or row["status"] not in {"pending", "superseded"}:
+                if row is None:
                     self._conn.rollback()
-                    return str(row["status"]) if row is not None else "missing"
+                    return "missing"
+                if row["status"] != "pending":
+                    self._conn.rollback()
+                    return str(row["status"])
                 attempts = int(row["attempts"] or 0) + 1
                 exhausted = not retry or attempts >= int(row["max_attempts"] or 5)
                 status = "failed" if exhausted else "pending"
@@ -1399,7 +1584,7 @@ class SpanIndexStateStore:
                     UPDATE span_index_outbox
                     SET status = ?, attempts = ?, last_error = ?, updated_at = ?,
                         lease_owner = NULL, lease_expires_at = NULL
-                    WHERE operation_id = ?
+                    WHERE operation_id = ? AND status = 'pending'
                     """,
                     (status, attempts, str(error)[:2000], now, operation_id),
                 )

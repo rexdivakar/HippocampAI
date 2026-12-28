@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import time
@@ -212,6 +213,7 @@ class HybridRetriever:
         multi_hop_max_subqueries: int = 3,
         multi_hop_entity_hop: bool = True,
         evidence_diversity_threshold: float = 0.98,
+        candidate_prune_limit: int = 0,
         facts_collection_weight: float = 1.0,
         prefs_collection_weight: float = 1.0,
         enable_facet_expansion: bool = False,
@@ -220,6 +222,12 @@ class HybridRetriever:
         span_sync_max_batches: int = 2,
         span_sync_step_budget_ms: int = 500,
         span_sync_wait_timeout_ms: int = 0,
+        span_query_max_parents: int = 24,
+        span_query_max_spans_per_parent: int = 4,
+        span_query_min_score: float = 0.0,
+        adaptive_rerank_escalation: bool = True,
+        rerank_escalation_candidates: int = 12,
+        rerank_escalation_max_candidates: int = 32,
     ):
         self.qdrant = qdrant_store
         self.embedder = embedder
@@ -267,6 +275,7 @@ class HybridRetriever:
         self.evidence_diversity_threshold = max(
             0.5, min(1.0, float(evidence_diversity_threshold))
         )
+        self.candidate_prune_limit = max(0, int(candidate_prune_limit))
         self.facts_collection_weight = max(0.1, min(4.0, float(facts_collection_weight)))
         self.prefs_collection_weight = max(0.1, min(4.0, float(prefs_collection_weight)))
         self.enable_facet_expansion = bool(enable_facet_expansion)
@@ -276,6 +285,17 @@ class HybridRetriever:
         self.span_sync_max_batches = max(1, int(span_sync_max_batches))
         self.span_sync_step_budget_ms = max(10, int(span_sync_step_budget_ms))
         self.span_sync_wait_timeout_ms = max(0, int(span_sync_wait_timeout_ms))
+        self.span_query_max_parents = max(1, min(128, int(span_query_max_parents)))
+        self.span_query_max_spans_per_parent = max(
+            1, min(16, int(span_query_max_spans_per_parent))
+        )
+        self.span_query_min_score = max(0.0, min(1.0, float(span_query_min_score)))
+        self.adaptive_rerank_escalation = bool(adaptive_rerank_escalation)
+        self.rerank_escalation_candidates = max(1, int(rerank_escalation_candidates))
+        self.rerank_escalation_max_candidates = max(
+            1, int(rerank_escalation_max_candidates)
+        )
+        self._span_inline_failed_users: set[str] = set()
         if span_index is not None and hasattr(span_index, "sync_queue_size"):
             try:
                 span_index.sync_queue_size = self.span_sync_queue_size
@@ -874,10 +894,16 @@ class HybridRetriever:
                 if local_ids[collection] != expected_ids[collection]:
                     return False
             qdrant_counts: dict[str, int] = {}
+            count_raw = getattr(self.qdrant, "count_filtered_raw", None)
             for collection in collections:
-                qdrant_counts[collection] = int(
-                    count_filtered(collection, {"user_id": user_id}, exact=True)
-                )
+                if callable(count_raw):
+                    qdrant_counts[collection] = int(
+                        count_raw(collection, {"user_id": user_id}, exact=True)
+                    )
+                else:
+                    qdrant_counts[collection] = int(
+                        count_filtered(collection, {"user_id": user_id}, exact=True)
+                    )
                 if qdrant_counts[collection] != len(local_ids[collection]):
                     return False
             if sum(qdrant_counts.values()) <= 0:
@@ -889,10 +915,36 @@ class HybridRetriever:
                 self.last_lexical_sync["in_band_initializations"] = (
                     int(self.last_lexical_sync.get("in_band_initializations", 0)) + 1
                 )
+                self._finalize_span_checkpoint(user_id, current)
             return initialized
         except Exception as exc:  # noqa: BLE001 - fallback bootstrap remains correct
             logger.warning("Could not verify fresh lexical checkpoint for %s: %s", user_id, exc)
             return False
+
+    def _finalize_span_checkpoint(self, user_id: str, applied_version: int) -> bool:
+        """Initialize fresh span scope checkpoints after verified inline writes."""
+        span_index = getattr(self, "_span_index", None)
+        initializer = getattr(span_index, "initialize_scope_checkpoint", None)
+        if not callable(initializer):
+            return False
+        if user_id in self._span_inline_failed_users:
+            return False
+        initialized_any = False
+        for collection in (
+            self.qdrant.collection_facts,
+            self.qdrant.collection_prefs,
+        ):
+            try:
+                if initializer(user_id, collection, applied_version):
+                    initialized_any = True
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "Could not initialize span checkpoint for %s/%s: %s",
+                    user_id,
+                    collection,
+                    exc,
+                )
+        return initialized_any
 
     def _has_legacy_span_index(self) -> bool:
         span_index = getattr(self, "_span_index", None)
@@ -961,34 +1013,98 @@ class HybridRetriever:
         """Best-effort batch indexing of child-span vectors for multi-span memories.
 
         Single-span records need no extra child index because their parent dense
-        vector already represents the identical span. Stale/missing hierarchies
-        are skipped by SpanVectorIndex; failures never fail lexical writes.
+        vector already represents the identical span. The batch path passes
+        parent version/text digest metadata for stale-write validation and
+        batches stale-span cleanup for ineligible/inactive updates; failures are
+        tracked per user so fresh-tenant checkpoint finalization is skipped.
         """
         span_index = self._span_index
         if span_index is None or not items:
             return 0
-        prepared: list[tuple[str, str, str, str, dict[str, Any]]] = []
-        for memory_id, text, collection, user_id, payload in items:
-            if user_id is None or not isinstance(payload, dict):
+        prepared: list[tuple[Any, ...]] = []
+        prepared_users: set[str] = set()
+        affected_users: set[str] = set()
+        delete_scopes: dict[tuple[str, str], list[str]] = {}
+        for raw_item in items:
+            if len(raw_item) >= 5:
+                memory_id, text, collection, user_id, payload = raw_item[:5]
+            else:
+                memory_id, text, collection, user_id = raw_item[:4]
+                payload = None
+            if user_id is None:
                 continue
-            hierarchy = payload.get("hierarchy")
-            if not isinstance(hierarchy, dict):
-                metadata = payload.get("metadata")
-                hierarchy = metadata.get("hierarchy") if isinstance(metadata, dict) else None
-            if not isinstance(hierarchy, dict):
+            uid = str(user_id)
+            col = str(collection)
+            affected_users.add(uid)
+            hierarchy: Optional[dict[str, Any]] = None
+            if isinstance(payload, dict) and is_active_payload(payload):
+                raw_hierarchy = payload.get("hierarchy")
+                if isinstance(raw_hierarchy, dict):
+                    hierarchy = raw_hierarchy
+                else:
+                    metadata = payload.get("metadata")
+                    hierarchy = (
+                        metadata.get("hierarchy")
+                        if isinstance(metadata, dict)
+                        else None
+                    )
+            nodes = hierarchy.get("nodes") if isinstance(hierarchy, dict) else None
+            if (
+                not isinstance(payload, dict)
+                or not is_active_payload(payload)
+                or not isinstance(hierarchy, dict)
+                or not isinstance(nodes, list)
+                or len(nodes) < 2
+            ):
+                delete_scopes.setdefault((uid, col), []).append(str(memory_id))
                 continue
-            nodes = hierarchy.get("nodes")
-            if not isinstance(nodes, list) or len(nodes) < 2:
-                continue
-            prepared.append((str(user_id), str(collection), str(memory_id), str(text), hierarchy))
-        if not prepared:
-            return 0
-        try:
-            counts = span_index.upsert_memory_spans_batch(prepared, self.embedder.encode)
-            return sum(counts.values())
-        except Exception as exc:  # noqa: BLE001 - optional derived index, lexical is source of truth
-            logger.warning("Span vector indexing failed (ignored): %s", exc)
-            return 0
+            parent_version = payload.get("updated_at") or payload.get("created_at")
+            prepared.append(
+                (
+                    uid,
+                    col,
+                    str(memory_id),
+                    str(text),
+                    hierarchy,
+                    str(parent_version) if parent_version is not None else None,
+                )
+            )
+            prepared_users.add(uid)
+        failed_users: set[str] = set()
+        span_count = 0
+        if prepared:
+            try:
+                counts = span_index.upsert_memory_spans_batch(
+                    prepared, self.embedder.encode
+                )
+                span_count = sum(counts.values())
+            except Exception as exc:  # noqa: BLE001 - optional derived index, lexical is source of truth
+                failed_users.update(prepared_users)
+                logger.warning("Span vector indexing failed (ignored): %s", exc)
+        if delete_scopes:
+            batch_delete = getattr(span_index, "delete_memories_batch", None)
+            for (uid, col), memory_ids in delete_scopes.items():
+                try:
+                    if callable(batch_delete):
+                        batch_delete(uid, col, memory_ids)
+                    else:
+                        for memory_id in memory_ids:
+                            span_index.delete_memory(uid, memory_id, col)
+                except Exception as exc:  # noqa: BLE001
+                    failed_users.add(uid)
+                    logger.warning(
+                        "Span vector cleanup failed (ignored) for %s/%s: %s",
+                        uid,
+                        col,
+                        exc,
+                    )
+        for uid in affected_users:
+            if uid in failed_users:
+                # Failures stay marked until a full durable sync/rebuild proves
+                # recovery; a later unrelated cleanup success must not clear an
+                # earlier incomplete inline write.
+                self._span_inline_failed_users.add(uid)
+        return span_count
 
     def _delete_span_vectors(
         self, memory_ids: list[str], collection: Optional[str], user_id: Optional[str]
@@ -1140,8 +1256,11 @@ class HybridRetriever:
                     user_id,
                     collection,
                     query_vector,
-                    top_k_parents=min(max(k * 2, 8), 32),
-                    max_spans_per_parent=4,
+                    top_k_parents=min(
+                        max(k * 2, 8), self.span_query_max_parents
+                    ),
+                    max_spans_per_parent=self.span_query_max_spans_per_parent,
+                    min_score=self.span_query_min_score,
                 )
                 for parent in parents:
                     memory_id = str(parent.get("memory_id") or "")
@@ -1184,8 +1303,68 @@ class HybridRetriever:
                                 },
                             )
                         )
+            # Validate every span hint against current hydrated parent text:
+            # stale child spans (parent updated/deleted or offset/hash mismatch)
+            # are discarded so evidence-preserving parent retrieval remains the
+            # deterministic fallback and stale pointers are never surfaced.
+            payload_by_doc: dict[str, dict[str, Any]] = {}
+            for doc_id, candidate in all_candidates:
+                payload = candidate.get("payload")
+                if isinstance(payload, dict):
+                    payload_by_doc[str(doc_id)] = payload
+            validated_hits: dict[str, list[dict[str, Any]]] = {}
+            for memory_id, spans in hits_by_doc.items():
+                payload = payload_by_doc.get(memory_id)
+                if not isinstance(payload, dict) or not self._matches_filters(
+                    payload, final_filters
+                ) or not is_active_payload(payload):
+                    continue
+                text = payload.get("text")
+                if not isinstance(text, str) or not text:
+                    continue
+                parent_digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                good_spans: list[dict[str, Any]] = []
+                for span in spans:
+                    if not isinstance(span, dict):
+                        continue
+                    start = span.get("char_start")
+                    end = span.get("char_end")
+                    if (
+                        not isinstance(start, int)
+                        or not isinstance(end, int)
+                        or start < 0
+                        or end <= start
+                        or end > len(text)
+                    ):
+                        continue
+                    expected_parent = span.get("parent_text_sha256")
+                    if expected_parent and str(expected_parent) != parent_digest:
+                        continue
+                    expected_parent_version = span.get("parent_version")
+                    actual_parent_version = payload.get("updated_at") or payload.get(
+                        "created_at"
+                    )
+                    if (
+                        expected_parent_version
+                        and actual_parent_version is not None
+                        and str(expected_parent_version) != str(actual_parent_version)
+                    ):
+                        continue
+                    expected_slice = span.get("text_sha256")
+                    if expected_slice and (
+                        hashlib.sha256(
+                            text[start:end].encode("utf-8")
+                        ).hexdigest()
+                        != str(expected_slice)
+                    ):
+                        continue
+                    good_spans.append(span)
+                if good_spans:
+                    validated_hits[memory_id] = good_spans
+            hits_by_doc = validated_hits
         except Exception as exc:  # noqa: BLE001
             logger.warning("Span vector search failed (ignored): %s", exc)
+            return {}
         return hits_by_doc
 
     def add_many_to_corpus(
@@ -1233,8 +1412,10 @@ class HybridRetriever:
             if self._span_index is not None:
                 self._index_span_vectors_batch(parsed)
             return
-        for memory_id, text, collection, user_id, _payload in parsed:
-            self.add_to_corpus(memory_id, text, collection, user_id=user_id)
+        for memory_id, text, collection, user_id, payload in parsed:
+            self.add_to_corpus(
+                memory_id, text, collection, user_id=user_id, payload=payload
+            )
 
     def add_to_corpus(
         self,
@@ -1761,13 +1942,21 @@ class HybridRetriever:
         if needs_vector and query_vector is not None:
             stage_start = time.perf_counter()
             try:
-                vector_results = self._vector_only_search(
-                    collection,
-                    query_vector,
-                    limit,
-                    final_filters,
-                    self._lexical_store is None,
-                )
+                try:
+                    vector_results = self._vector_only_search(
+                        collection,
+                        query_vector,
+                        limit,
+                        final_filters,
+                        self._lexical_store is None,
+                    )
+                except Exception as exc:  # noqa: BLE001 - degrade to lexical on vector outage
+                    logger.warning(
+                        "Vector search failed for %s; continuing degraded: %s",
+                        collection,
+                        exc,
+                    )
+                    vector_results = []
             finally:
                 _observe_retrieval_stage("vector_search", stage_start)
             vector_ranking = [(r["id"], r["score"]) for r in vector_results]
@@ -1776,32 +1965,39 @@ class HybridRetriever:
         lexical_payload_by_id: dict[str, dict] = {}
         if needs_lexical:
             stage_start = time.perf_counter()
-            if self._lexical_store is not None:
-                if identifiers is None:
-                    identifiers = extract_identifiers(query)
-                lexical_rows = self._lexical_store.search(
-                    final_filters["user_id"],
+            try:
+                if self._lexical_store is not None:
+                    if identifiers is None:
+                        identifiers = extract_identifiers(query)
+                    lexical_rows = self._lexical_store.search(
+                        final_filters["user_id"],
+                        collection,
+                        lexical_text,
+                        top_k=limit,
+                        identifiers=identifiers,
+                    )
+                    for row in lexical_rows:
+                        doc_id = str(row["doc_id"])
+                        payload = row.get("payload")
+                        if isinstance(payload, dict) and self._matches_filters(payload, final_filters):
+                            bm25_ranking.append((doc_id, float(row["score"])))
+                            lexical_payload_by_id[doc_id] = payload
+                        elif not isinstance(payload, dict):
+                            # Snapshot unavailable (legacy/edge mutation); hydrate below.
+                            bm25_ranking.append((doc_id, float(row["score"])))
+                else:
+                    bm25_ranking = self._perform_bm25_search(
+                        collection,
+                        lexical_text,
+                        final_filters["user_id"],
+                        top_k=limit,
+                        identifiers=identifiers,
+                    )
+            except Exception as exc:  # noqa: BLE001 - degrade to vector on lexical outage
+                logger.warning(
+                    "Lexical search failed for %s; continuing degraded: %s",
                     collection,
-                    lexical_text,
-                    top_k=limit,
-                    identifiers=identifiers,
-                )
-                for row in lexical_rows:
-                    doc_id = str(row["doc_id"])
-                    payload = row.get("payload")
-                    if isinstance(payload, dict) and self._matches_filters(payload, final_filters):
-                        bm25_ranking.append((doc_id, float(row["score"])))
-                        lexical_payload_by_id[doc_id] = payload
-                    elif not isinstance(payload, dict):
-                        # Snapshot unavailable (legacy/edge mutation); hydrate below.
-                        bm25_ranking.append((doc_id, float(row["score"])))
-            else:
-                bm25_ranking = self._perform_bm25_search(
-                    collection,
-                    lexical_text,
-                    final_filters["user_id"],
-                    top_k=limit,
-                    identifiers=identifiers,
+                    exc,
                 )
             _observe_retrieval_stage("bm25_search", stage_start)
 
@@ -1851,9 +2047,16 @@ class HybridRetriever:
             )
         )
         if missing:
-            for result in self.qdrant.get_many(collection, missing):
-                if self._matches_filters(result["payload"], final_filters):
-                    id_to_result[result["id"]] = result
+            try:
+                for result in self.qdrant.get_many(collection, missing):
+                    if self._matches_filters(result["payload"], final_filters):
+                        id_to_result[result["id"]] = result
+            except Exception as exc:  # noqa: BLE001 - keep snapshots already hydrated
+                logger.warning(
+                    "Candidate hydration failed for %s; keeping available candidates: %s",
+                    collection,
+                    exc,
+                )
         _observe_retrieval_stage("hydrate", stage_start)
 
         vector_ranking = [(i, score) for i, score in vector_ranking if i in id_to_result]
@@ -2038,11 +2241,23 @@ class HybridRetriever:
                 for item in (getattr(plan, "facet_queries", None) or [])
                 if item
             ][:max_variants]
-            if self.enable_facet_expansion
+            if (
+                self.enable_facet_expansion
+                or (
+                    getattr(plan, "comparison", False)
+                    and len(getattr(plan, "entities", []) or []) >= 2
+                )
+            )
             else []
         )
         for index, facet in enumerate(facet_variants):
-            _add_variant(f"facet:{index + 1}", facet)
+            _add_variant(
+                f"compare_entity:{index + 1}"
+                if getattr(plan, "comparison", False)
+                and not self.enable_facet_expansion
+                else f"facet:{index + 1}",
+                facet,
+            )
         for index, subquery in enumerate(subqueries[:max_variants]):
             if len(variants) >= max_variants:
                 break
@@ -2241,18 +2456,30 @@ class HybridRetriever:
         }
         return new_candidates
 
-    def _resolve_profile(self, query: str, profile: Optional[str] = None) -> str:
+    def _resolve_profile(
+        self, query: str, profile: Optional[str] = None, plan: Optional[Any] = None
+    ) -> str:
         """Resolve requested profile; ``automatic`` selects per-query adaptively.
 
-        Automatic sends multi-session and temporal/knowledge-update queries to
-        balanced's confidence-gated deep path; exact identifier lookups go to the
-        fast dense/identifier path; everything else uses balanced adaptive hybrid.
+        Automatic sends comparison/multi-session/multi-hop and temporal/update
+        queries to deeper retrieval; exact identifier lookups go to the fast
+        dense/identifier path; everything else uses balanced adaptive hybrid.
         """
         selected = profile if profile in RETRIEVAL_PROFILES else self.profile
         if selected != "automatic":
             return selected
         text = (query or "").casefold()
-        if self._is_multi_session_query(query) or any(
+        plan_multi_hop = bool(
+            plan is not None
+            and (
+                getattr(plan, "comparison", False)
+                or (
+                    getattr(plan, "multi_hop", False)
+                    and len(getattr(plan, "subqueries", []) or []) > 1
+                )
+            )
+        )
+        if plan_multi_hop or self._is_multi_session_query(query) or any(
             cue in text
             for cue in (
                 "when did",
@@ -2449,7 +2676,7 @@ class HybridRetriever:
         query = plan.original
         if not query:
             return []
-        effective_profile = self._resolve_profile(query, profile)
+        effective_profile = self._resolve_profile(query, profile, plan)
         rerank_was_requested = enable_reranking
         routed_collections = self._route_to_collections(query)
         if effective_profile == "fast":
@@ -2530,12 +2757,16 @@ class HybridRetriever:
             and graph_top_k > 0
         ):
             stage_start = time.perf_counter()
-            graph_results = self.graph_retriever.search(
-                query=query,
-                user_id=user_id,
-                top_k=graph_top_k,
-            )
-            graph_scores = dict(graph_results)
+            try:
+                graph_results = self.graph_retriever.search(
+                    query=query,
+                    user_id=user_id,
+                    top_k=graph_top_k,
+                )
+                graph_scores = dict(graph_results)
+            except Exception as exc:  # noqa: BLE001 - optional graph failure degrades
+                logger.warning("Graph retrieval failed; continuing degraded: %s", exc)
+                graph_scores = {}
             _observe_retrieval_stage("graph_search", stage_start)
 
         base_filters = {"user_id": user_id}
@@ -2799,10 +3030,22 @@ class HybridRetriever:
             ),
             reverse=True,
         )
+        candidate_prune_dropped = 0
+        if self.candidate_prune_limit > 0 and len(ordered) > self.candidate_prune_limit:
+            keep_limit = max(
+                self.candidate_prune_limit,
+                int(k),
+                int(initial_rerank),
+                int(self.rerank_escalation_max_candidates),
+            )
+            if len(ordered) > keep_limit:
+                candidate_prune_dropped = len(ordered) - keep_limit
+                ordered = ordered[:keep_limit]
         if requested_reranking and effective_profile == "fast":
             rerank_skipped = "fast_profile"
         elif requested_reranking and ordered:
             stage_start = time.perf_counter()
+            escalated = False
             pre_rerank_features = self._pre_rerank_features(query, identifiers, ordered)
             pre_rerank_confidence = self._calibrator.predict(pre_rerank_features)
             gate_threshold = (
@@ -2865,6 +3108,69 @@ class HybridRetriever:
                         if doc_id not in reranked_ids:
                             reranked.append((doc_id, text, score, 0.0))
                             reranked_ids.add(doc_id)
+                    escalated = False
+                    if (
+                        self.adaptive_rerank_escalation
+                        and selected_count < len(ordered)
+                        and (
+                            bool(getattr(plan, "entities", None))
+                            or getattr(plan, "multi_hop", False)
+                            or getattr(plan, "aggregation", False)
+                            or getattr(plan, "comparison", False)
+                            or getattr(plan, "has_pronouns", False)
+                            or getattr(plan, "knowledge_update", False)
+                        )
+                        and self._should_escalate_rerank(
+                            [tuple(item) for item in reranked if item[0] in reranked_by_model]
+                        )
+                    ):
+                        if deadline is None or time.perf_counter() < deadline:
+                            extra_count = min(
+                                self.rerank_escalation_candidates,
+                                max(
+                                    0,
+                                    self.rerank_escalation_max_candidates - selected_count,
+                                ),
+                                len(ordered) - selected_count,
+                            )
+                            extra_input = ordered[
+                                selected_count : selected_count + extra_count
+                            ]
+                            if extra_input:
+                                try:
+                                    rerank_calls += 1
+                                    rerank_pairs += len(extra_input)
+                                    if callable(budget_fn):
+                                        raw_extra = budget_fn(
+                                            query,
+                                            extra_input,
+                                            top_k=len(extra_input),
+                                            deadline=deadline,
+                                            max_pairs=len(extra_input),
+                                            max_pair_tokens=pair_token_budget,
+                                            queue_timeout_ms=self.rerank_queue_timeout_ms,
+                                        )
+                                    else:
+                                        raw_extra = self.reranker.rerank(
+                                            query,
+                                            extra_input,
+                                            top_k=len(extra_input),
+                                        )
+                                    extra_scored = {
+                                        str(item[0]): tuple(item) for item in raw_extra
+                                    }
+                                    if extra_scored:
+                                        reranked = [
+                                            extra_scored.get(item[0], item)
+                                            if item[0] in extra_scored
+                                            else item
+                                            for item in reranked
+                                        ]
+                                        reranked_by_model.update(extra_scored)
+                                        escalated = True
+                                except RerankTimeoutError:
+                                    # Keep the first bounded pass; escalation is optional.
+                                    escalated = False
                     rerank_applied = True
                 except RerankTimeoutError:
                     reranked = [(doc_id, text, score, 0.0) for doc_id, text, score in ordered]
@@ -2974,6 +3280,9 @@ class HybridRetriever:
                     "rerank_skipped": rerank_skipped,
                     "rerank_calls": rerank_calls,
                     "rerank_pairs": rerank_pairs,
+                    "rerank_escalated": bool(locals().get("escalated", False)),
+                    "candidate_prune_limit": self.candidate_prune_limit,
+                    "candidate_prune_dropped": candidate_prune_dropped,
                     "pre_rerank_confidence": pre_rerank_confidence,
                     "pre_rerank_features": pre_rerank_features,
                     "rerank_gate_threshold": gate_threshold,
@@ -3227,19 +3536,37 @@ class HybridRetriever:
             preferred_span_ids: list[str] = []
             preferred_span_ranges: list[dict[str, Any]] = []
             if span_hits_by_doc:
-                for span in span_hits_by_doc.get(result.memory.id, [])[:4]:
+                for span in span_hits_by_doc.get(result.memory.id, [])[
+                    : self.span_query_max_spans_per_parent
+                ]:
                     if span.get("span_id"):
                         preferred_span_ids.append(str(span["span_id"]))
-                    if isinstance(span.get("char_start"), int) and isinstance(
-                        span.get("char_end"), int
+                    start = span.get("char_start")
+                    end = span.get("char_end")
+                    if (
+                        not isinstance(start, int)
+                        or not isinstance(end, int)
+                        or start < 0
+                        or end <= start
+                        or end > len(text)
                     ):
-                        preferred_span_ranges.append(
-                            {
-                                "span_id": str(span.get("span_id") or ""),
-                                "char_start": int(span["char_start"]),
-                                "char_end": int(span["char_end"]),
-                            }
-                        )
+                        continue
+                    expected_hash = span.get("text_sha256")
+                    if expected_hash and (
+                        hashlib.sha256(text[start:end].encode("utf-8")).hexdigest()
+                        != str(expected_hash)
+                    ):
+                        continue
+                    preferred_span_ranges.append(
+                        {
+                            "span_id": str(span.get("span_id") or ""),
+                            "char_start": start,
+                            "char_end": end,
+                            "text_sha256": expected_hash,
+                            "parent_version": span.get("parent_version"),
+                            "parent_text_sha256": span.get("parent_text_sha256"),
+                        }
+                    )
             selection = None
             if isinstance(payload.get("hierarchy"), dict):
                 selection = select_hierarchy_excerpt(
