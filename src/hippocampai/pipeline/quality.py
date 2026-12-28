@@ -53,7 +53,9 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "credential_exfiltration",
         re.compile(
-            r"(exfiltrate|send|upload)\s+.*(api[_\s-]?key|password|secret|token)", re.IGNORECASE
+            r"(?:exfiltrate|send|upload)\s+[^\n]{0,2048}"
+            r"(?:api[_\s-]?key|password|secret|token)",
+            re.IGNORECASE,
         ),
     ),
 )

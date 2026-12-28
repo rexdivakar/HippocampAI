@@ -313,7 +313,6 @@ def sqlite_upgrade(
         }
 
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    db_path_existed = db_path.exists()
     conn = _sqlite_connect(db_path)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
@@ -375,10 +374,7 @@ def sqlite_upgrade(
             applied_now.append(migration.version)
 
         conn.commit()
-        if db_path_existed and not applied_now:
-            status = sqlite_migration_status(db_path)
-        else:
-            status = sqlite_migration_status(db_path)
+        status = sqlite_migration_status(db_path)
         status.update(
             {
                 "dry_run": False,
