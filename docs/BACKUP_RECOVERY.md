@@ -34,14 +34,38 @@ python -m hippocampai.deployment --json restore-all /backups/hippocampai-bundle-
 ```
 
 Defaults snapshot both configured Qdrant collections (`COLLECTION_FACTS`,
-`COLLECTION_PREFS`); pass `--collection NAME` to select collections explicitly.
-Qdrant snapshots are created through the server API, streamed to disk with the
-configured API key and SHA-256 hashed; restore uploads them with
-`priority=snapshot` and verifies the restored point count when recorded. Missing
-collections are listed in `qdrant_skipped` rather than silently ignored.
-Derived lexical/span-state SQLite state is backed up and invalidated after
-restore so stale child spans/outboxes cannot be replayed; Qdrant snapshots remain
-whole-collection backups (see forgetting/snapshot purge notes below).
+`COLLECTION_PREFS`) plus every derived child-span collection
+(`<collection>__span_vectors` / `SPAN_VECTOR_COLLECTION`) that exists; pass
+`--collection NAME` to select base collections explicitly. Qdrant snapshots are
+created through the server API, streamed to disk with the configured API key and
+SHA-256 hashed; restore uploads them with `priority=snapshot` and verifies the
+restored point count when recorded. Missing base collections are listed in
+`qdrant_skipped`; missing/disabled derived span collections are recorded in
+`derived_collections` with `restore_action=purge_if_present_and_rebuild`, and
+restore explicitly purges any newer live stale span collection before marking
+index rebuild required.
+
+**Snapshot consistency:** backups capture logical watermarks before and after
+metadata, Qdrant and graph reads (SQLite `PRAGMA data_version` + per-table
+counts/timestamps/versions, PostgreSQL mutation/lifecycle table statistics,
+Qdrant point counts and graph SHA-256) and publish `consistency.quiescent=true`
+only when no write occurred; any concurrent write fails the backup and cleans
+the partial output. Quiesce writers (or schedule a maintenance window) for
+production backups; the watermark catches torn backups rather than silently
+accepting them.
+
+**Staged, resumable, rollback-safe restore:** restores write a persistent
+journal under a staging directory (default hidden sibling
+`.<backup-name>.restore-staging`; override with `--staging-dir`). The restore
+captures safety snapshots/copies of touched Qdrant collections, metadata files
+and graph state first, then executes purge/Qdrant/metadata/graph stages through
+the journal. On failure, completed live mutations are rolled back automatically
+by default (`--no-auto-rollback` keeps the journal for `--resume` or explicit
+`rollback-restore STAGING_DIR`). Restored derived span collections are included
+when present or purged when absent, and derived SQLite lexical/span checkpoints
+and outbox rows are invalidated so stale memory/span state cannot survive a
+restore. Staging directories retain rollback captures after success for
+post-restore rollback; remove them only when no longer needed.
 
 The single-store metadata commands remain available for lighter operations:
 

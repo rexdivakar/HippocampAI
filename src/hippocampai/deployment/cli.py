@@ -36,6 +36,7 @@ from hippocampai.deployment.profiles import validate_deployment_profile
 from hippocampai.deployment.store_backup import (
     backup_all_stores,
     restore_all_stores,
+    rollback_restore_staging,
 )
 
 
@@ -155,10 +156,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     restore_all = sub.add_parser(
         "restore-all",
-        help="Verify and restore a coordinated multi-store backup",
+        help="Staged, resumable and rollback-safe restore of a multi-store backup",
     )
     restore_all.add_argument("backup_dir")
     restore_all.add_argument("--force", action="store_true")
+    restore_all.add_argument("--staging-dir", default=None)
+    restore_all.add_argument("--no-auto-rollback", action="store_true")
+    restore_all.add_argument("--resume", action="store_true")
+
+    rollback_restore = sub.add_parser(
+        "rollback-restore",
+        help="Roll back a staged restore using persisted safety captures",
+    )
+    rollback_restore.add_argument("staging_dir")
 
     cleanup = sub.add_parser("cleanup-backups", help="Prune expired/excess metadata backups")
     cleanup.add_argument("backup_root", help="Directory containing backup subdirectories")
@@ -230,6 +240,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 qdrant_store=qdrant_store,
                 force=args.force,
                 extra_sqlite=_derived_sqlite_paths(config),
+                staging_dir=args.staging_dir,
+                auto_rollback=not args.no_auto_rollback,
+                resume=args.resume,
+            )
+            _print(result, as_json=args.as_json)
+            return 0
+        if args.command == "rollback-restore":
+            qdrant_store = _build_qdrant_store(config)
+            result = rollback_restore_staging(
+                args.staging_dir,
+                qdrant_store=qdrant_store,
+                config=config,
             )
             _print(result, as_json=args.as_json)
             return 0
