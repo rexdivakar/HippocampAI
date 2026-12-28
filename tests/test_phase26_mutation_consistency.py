@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import multiprocessing as mp
 import re
+import sqlite3
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -130,7 +131,8 @@ class TestVersionReservationAndLeases:
         assert store.get_current_version("m1") == 2
 
     def test_active_lease_conflict_and_fencing_rejects_old_owner(self, tmp_path):
-        store = MutationStore(str(tmp_path / "mutations.db"))
+        db_path = tmp_path / "mutations.db"
+        store = MutationStore(str(db_path))
         store.set_created_version("m1", "alice")
         record, _ = store.begin_operation(
             user_id="alice",
@@ -139,11 +141,18 @@ class TestVersionReservationAndLeases:
             payload={"text": "a"},
             expected_version=1,
             claim_owner="worker-a",
-            lease_seconds=0.05,
+            lease_seconds=60,
         )
         with pytest.raises(OperationLeaseError):
             store.claim_operation(record.operation_id, owner="worker-b", lease_seconds=5)
-        time.sleep(0.06)
+        # Expire the lease deterministically instead of racing a short real-time sleep
+        # that can elapse before the conflict assertion on slow CI runners.
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "UPDATE memory_mutations SET lease_expires_at = ? WHERE operation_id = ?",
+                ("2000-01-01T00:00:00+00:00", record.operation_id),
+            )
+            conn.commit()
         claimed = store.claim_operation(record.operation_id, owner="worker-b", lease_seconds=5)
         assert claimed is not None
         assert claimed.fencing_token == 2 and claimed.lease_owner == "worker-b"
