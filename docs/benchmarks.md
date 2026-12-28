@@ -6,12 +6,46 @@ and internal profiling utilities; they are not published benchmark results and
 must not be cited as industry benchmark scores.
 
 Latest certification:
-[`docs/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md`](PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md) ·
+[`docs/PHASE46_60_EVIDENCE_AND_CERTIFICATION.md`](PHASE46_60_EVIDENCE_AND_CERTIFICATION.md) ·
+[Phase 60 dashboard](benchmarks/phase60-certification/dashboard/dashboard.md) ·
+[Phase 60 artifacts](benchmarks/phase60-certification/README.md) ·
+[README benchmark charts](assets/charts/) ·
+[Phase 38 narrative](PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md) ·
 [Phase 38 dashboard](benchmarks/phase38-certification/dashboard.md) ·
-[Phase 38 artifacts](benchmarks/phase38-certification/README.md) ·
 [Phase 37 narrative](PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md) ·
 historical [Phase 26 certification](PHASE26_BENCHMARK_CERTIFICATION.md) /
 [dashboard](benchmarks/phase26-certification/dashboard.md).
+
+## Phase 60 clean-commit measurements (commit `66fa604`, `dirty=False`)
+
+Actual-dataset retrieval-only runs (`LLM_PROVIDER=none`, `ENABLE_TELEMETRY=false`,
+`ENABLE_SPAN_VECTORS=false`, balanced defaults, batch 128; disposable local
+Qdrant/Redis, Apple M-series, reranker auto=`mps:0`). Raw per-question reports are
+included as `.raw.json.gz` under
+[`benchmarks/phase60-certification/`](benchmarks/phase60-certification/README.md).
+Fresh controlled BM25 baselines on the same commit/datasets are included there
+(Track A vs Track B kept separate, never merged).
+
+| Dataset | Recall@5 | Recall@20 | Complete evidence@5 | Complete session@5 | Returned evidence@5 (complete) | Context tokens | P50/P95 ms | Ingestion rec/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| LongMemEval-S full 500 | **0.9529** | **0.9925** | **0.9085** | 0.8915 | **0.6149** | 3947.9 | 78.1 / 203.8 | **101.8** |
+| LoCoMo full 1,986 QA | 0.6066 (multi-hop 0.3581) | 0.6785 | 0.5631 | 0.7963 | 0.5631 | 490.5 | 47.3 / 61.7 | **256.9** |
+
+Honest status: LongMemEval Recall@5/Recall@20/complete-evidence@5/context/ingestion
+pass; complete-session@5 (0.8915 <0.92), returned-evidence@5 (0.6149 <0.90)
+and P95 (203.8 >100 ms) fail. LoCoMo ingestion passes >=250; recall/multi-hop
+(0.6066/0.3581 vs 0.75/0.50) and P95 (61.7 vs 50 ms) fail. Zero failed queries/
+samples. Returned-evidence complete@5 improved +16.8 points over Phase 38 via
+bounded multi-span excerpt packing. Phase 60 strict gate output is explicit
+`threshold-not-met` (`benchmarks/phase60-certification/gates/`). Span-enabled
+small diagnostic revealed context/latency regressions and remains disabled;
+full span-enabled certification is pending. Controlled BM25 baseline comparison:
+native HippocampAI has higher recall (LME 0.9529 vs 0.9180; LoCoMo 0.6066 vs
+0.4853) but much slower P95/ingestion than in-memory sparse controls; BEIR
+SciFact historical native nDCG remains below dense/hybrid controls, reported
+honestly in README/charts. Task status, negative facet/weight experiments,
+Phase 56/57/58 evidence and external blockers are in
+[`PHASE46_60_EVIDENCE_AND_CERTIFICATION.md`](PHASE46_60_EVIDENCE_AND_CERTIFICATION.md).
 
 ## Phase 38 clean-commit measurements (commit `9a8714c`)
 

@@ -1,0 +1,70 @@
+{
+  "passed": false,
+  "report_count": 1,
+  "results": [
+    {
+      "answer_model": null,
+      "dataset": "longmemeval",
+      "description": "Optional full LongMemEval target gate for certified official/adapted artifacts; metrics come from a shared-depth ranking request (explicitly labelled requested_k/cutoffs in provenance).",
+      "engine": "hippocampai",
+      "failures": [
+        "complete_session_coverage_at_5=0.891489 < min 0.92",
+        "complete_returned_evidence_coverage_at_5=0.614894 < min 0.9"
+      ],
+      "fairness_track": "B_native_memory_engine",
+      "gate": "longmemeval-full-targets",
+      "ingest_mode": "session",
+      "metrics": {
+        "complete_evidence_coverage_at_20": {
+          "actual": 0.9872340425531915,
+          "max": null,
+          "min": 0.9,
+          "passed": true
+        },
+        "complete_evidence_coverage_at_5": {
+          "actual": 0.9085106382978724,
+          "max": null,
+          "min": 0.9,
+          "passed": true
+        },
+        "complete_returned_evidence_coverage_at_5": {
+          "actual": 0.6148936170212767,
+          "max": null,
+          "min": 0.9,
+          "passed": false
+        },
+        "complete_session_coverage_at_20": {
+          "actual": 0.9829787234042553,
+          "max": null,
+          "min": 0.9,
+          "passed": true
+        },
+        "complete_session_coverage_at_5": {
+          "actual": 0.8914893617021277,
+          "max": null,
+          "min": 0.92,
+          "passed": false
+        },
+        "recall_at_20": {
+          "actual": 0.9924822695035461,
+          "max": null,
+          "min": 0.99,
+          "passed": true
+        },
+        "recall_at_5": {
+          "actual": 0.9529432624113475,
+          "max": null,
+          "min": 0.95,
+          "passed": true
+        }
+      },
+      "passed": false,
+      "ranking_protocol": "shared_depth",
+      "report": "/private/var/folders/6k/gnrx15_574gf18x1fs68f7240000gn/T/opencode/final-lme/run.json",
+      "result_label": "adapted",
+      "status": "FAIL"
+    }
+  ],
+  "schema_version": 1,
+  "status": "FAIL"
+}
