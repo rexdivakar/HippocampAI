@@ -94,6 +94,21 @@ class FactExtractionPipeline:
         self.fact_patterns = self._build_fact_patterns()
         self.entity_patterns = self._build_entity_patterns()
         self.temporal_patterns = self._build_temporal_patterns()
+        self._compiled_fact_patterns: list[
+            tuple[FactCategory, dict[str, Any], re.Pattern[str]]
+        ] = [
+            (category, pattern_info, re.compile(pattern_info["pattern"], re.IGNORECASE))
+            for category, patterns in self.fact_patterns.items()
+            for pattern_info in patterns
+        ]
+        self._compiled_entity_patterns = {
+            key: re.compile(pattern) for key, pattern in self.entity_patterns.items()
+        }
+        self._compiled_temporal_patterns = {
+            temporal_type: [re.compile(pattern, re.IGNORECASE) for pattern in patterns]
+            for temporal_type, patterns in self.temporal_patterns.items()
+        }
+        self._year_capture_re = re.compile(r"\b(\d{4})\b")
 
     def _build_fact_patterns(self) -> dict[FactCategory, list[dict[str, Any]]]:
         """Build pattern matching rules for fact extraction."""
@@ -225,42 +240,38 @@ class FactExtractionPipeline:
         return facts
 
     def _extract_facts_pattern_based(self, text: str, source: str) -> list[ExtractedFact]:
-        """Extract facts using pattern matching."""
+        """Extract facts using precompiled pattern matching."""
         facts = []
 
-        for category, patterns in self.fact_patterns.items():
-            for pattern_info in patterns:
-                pattern = pattern_info["pattern"]
-                matches = re.finditer(pattern, text, re.IGNORECASE)
+        for category, pattern_info, compiled in self._compiled_fact_patterns:
+            for match in compiled.finditer(text):
+                # Extract fact text
+                fact_text = pattern_info["extract"](match)
 
-                for match in matches:
-                    # Extract fact text
-                    fact_text = pattern_info["extract"](match)
+                # Extract entities
+                entities = []
+                if "entity_group" in pattern_info:
+                    entity = match.group(pattern_info["entity_group"]).strip()
+                    entities.append(entity)
 
-                    # Extract entities
-                    entities = []
-                    if "entity_group" in pattern_info:
-                        entity = match.group(pattern_info["entity_group"]).strip()
-                        entities.append(entity)
+                # Determine temporal information
+                temporal_info = self._extract_temporal_info(text, match.start(), match.end())
 
-                    # Determine temporal information
-                    temporal_info = self._extract_temporal_info(text, match.start(), match.end())
-
-                    fact = ExtractedFact(
-                        fact=fact_text,
-                        category=category,
-                        confidence=0.85,  # Pattern-based confidence
-                        entities=entities,
-                        temporal=temporal_info.get("temporal"),
-                        temporal_type=temporal_info.get("temporal_type", TemporalType.PRESENT),
-                        source=source,
-                        metadata={
-                            "extraction_method": "pattern",
-                            "pattern": pattern,
-                            "match_position": (match.start(), match.end()),
-                        },
-                    )
-                    facts.append(fact)
+                fact = ExtractedFact(
+                    fact=fact_text,
+                    category=category,
+                    confidence=0.85,  # Pattern-based confidence
+                    entities=entities,
+                    temporal=temporal_info.get("temporal"),
+                    temporal_type=temporal_info.get("temporal_type", TemporalType.PRESENT),
+                    source=source,
+                    metadata={
+                        "extraction_method": "pattern",
+                        "pattern": compiled.pattern,
+                        "match_position": (match.start(), match.end()),
+                    },
+                )
+                facts.append(fact)
 
         return facts
 
@@ -271,15 +282,12 @@ class FactExtractionPipeline:
         context_end = min(len(text), end + 50)
         context = text[context_start:context_end]
 
-        # Check for temporal patterns
-        for temporal_type, patterns in self.temporal_patterns.items():
-            for pattern in patterns:
-                if re.search(pattern, context, re.IGNORECASE):
-                    # Try to extract specific date/time
-                    date_match = re.search(r"\b(\d{4})\b", context)
-                    temporal_value = date_match.group(1) if date_match else None
-
-                    return {"temporal": temporal_value, "temporal_type": temporal_type}
+        # Check for precompiled temporal patterns
+        for temporal_type, compiled_patterns in self._compiled_temporal_patterns.items():
+            if any(pattern.search(context) for pattern in compiled_patterns):
+                date_match = self._year_capture_re.search(context)
+                temporal_value = date_match.group(1) if date_match else None
+                return {"temporal": temporal_value, "temporal_type": temporal_type}
 
         return {"temporal": None, "temporal_type": TemporalType.PRESENT}
 

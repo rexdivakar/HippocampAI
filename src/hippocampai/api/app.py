@@ -453,6 +453,8 @@ def remember(request: RememberRequest, client: MemoryClient = Depends(get_memory
             ttl_days=request.ttl_days,
         )
         return memory
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"Remember failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -467,6 +469,18 @@ def recall(
     request: RecallRequest, client: MemoryClient = Depends(get_memory_client)
 ) -> list[RetrievalResult]:
     """Retrieve memories."""
+    config = get_config()
+    from hippocampai.retrieval.query_plan import query_within_limits
+
+    if not query_within_limits(
+        request.query,
+        max_chars=int(getattr(config, "query_max_chars", 4096)),
+        max_tokens=int(getattr(config, "query_max_tokens", 512)),
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Query exceeds configured size budget (QUERY_MAX_CHARS/QUERY_MAX_TOKENS)",
+        )
     try:
         results: list[RetrievalResult] = client.recall(
             query=request.query,
@@ -476,6 +490,8 @@ def recall(
             filters=request.filters,
         )
         return results
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"Recall failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))

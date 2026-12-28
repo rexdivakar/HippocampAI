@@ -98,6 +98,9 @@ def build_engine_service(
     configuration semantics.
     """
     settings = EngineSettings.from_config(config)
+    from hippocampai.hierarchy.span_index import build_span_vector_index
+
+    span_index = build_span_vector_index(config, qdrant, embedder)
     return MemoryManagementService(
         qdrant_store=qdrant,
         embedder=embedder,
@@ -106,6 +109,7 @@ def build_engine_service(
         llm=llm,
         mutation_store=mutation_store,
         lifecycle_store=lifecycle_store,
+        span_index=span_index,
         **settings.service_kwargs(),
     )
 
@@ -247,6 +251,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         except Exception as reconcile_err:  # noqa: BLE001
             logger.warning(
                 "Startup mutation reconciliation deferred: %s", type(reconcile_err).__name__
+            )
+        try:
+            span_replayed = await _service.reconcile_span_index(limit=200)
+            if span_replayed.get("checked"):
+                logger.info(
+                    "Reconciled pending child-span outbox at startup: %s", span_replayed
+                )
+        except Exception as span_err:  # noqa: BLE001
+            logger.warning(
+                "Startup child-span reconciliation deferred: %s", type(span_err).__name__
             )
 
     # Initialize background tasks (if enabled)
@@ -1083,6 +1097,21 @@ async def recall_memories(
 ) -> list[RetrievalResult]:
     """Recall memories using hybrid search with customizable weights."""
     _enforce_api_budget("recall k", int(request.k), get_config().api_max_search_k)
+    config = get_config()
+    from hippocampai.retrieval.query_plan import query_within_limits
+
+    if not query_within_limits(
+        request.query,
+        max_chars=int(getattr(config, "query_max_chars", 4096)),
+        max_tokens=int(getattr(config, "query_max_tokens", 512)),
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Query exceeds configured size budget "
+                "(QUERY_MAX_CHARS/QUERY_MAX_TOKENS)"
+            ),
+        )
     try:
         result: list[RetrievalResult] = await service.recall_memories(
             query=request.query,

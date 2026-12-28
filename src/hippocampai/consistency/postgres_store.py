@@ -93,7 +93,7 @@ class _PostgresPoolMixin:
 class PostgresMutationStore(_PostgresPoolMixin, MutationStore):
     """Same outbox/tombstone/version/lease contract as MutationStore, backed by PostgreSQL."""
 
-    batch_mutations_supported = False
+    batch_mutations_supported = True
 
     def __init__(self, config: Any) -> None:
         self.config = config
@@ -344,6 +344,259 @@ class PostgresMutationStore(_PostgresPoolMixin, MutationStore):
                 )
             cur.execute("SELECT * FROM memory_mutations WHERE operation_id = %s", (op_id,))
             return self._operation_from_row(cur.fetchone()), True
+
+    def begin_create_operations_batch(
+        self, requests: list[dict[str, Any]]
+    ) -> list[MutationRecord]:
+        """Reserve many create operations in one PostgreSQL transaction.
+
+        Advisory locks are acquired in deterministic memory-ID order to avoid
+        deadlocks between concurrent batches. Every validation/mutation runs in
+        one transaction, so any conflict/lease/error rolls the entire batch
+        back (matching the SQLite batch contract).
+        """
+        if not requests:
+            return []
+        now = _utcnow()
+        records: list[MutationRecord] = []
+        with self._pg_cursor(write=True) as cur:
+            memory_ids = sorted(
+                {str(request["memory_id"]) for request in requests}
+            )
+            for memory_id in memory_ids:
+                self._lock_memory(cur, memory_id)
+            for request in requests:
+                user_id = str(request["user_id"])
+                memory_id = str(request["memory_id"])
+                payload = request["payload"]
+                digest = str(request.get("request_digest") or request_hash(payload))
+                claim_owner = request.get("claim_owner")
+                lease_seconds = max(0.001, float(request.get("lease_seconds", 60.0)))
+                lease_expires = (
+                    now + timedelta(seconds=lease_seconds) if claim_owner else None
+                )
+                cur.execute(
+                    "SELECT operation_id, reserved_version, lease_owner, lease_expires_at "
+                    "FROM memory_mutations WHERE memory_id = %s AND status = 'pending' "
+                    "FOR UPDATE",
+                    (memory_id,),
+                )
+                for pending in cur.fetchall():
+                    lease_exp = _parse_dt(pending.get("lease_expires_at"))
+                    leased = bool(
+                        pending.get("lease_owner")
+                        and lease_exp is not None
+                        and lease_exp.astimezone(timezone.utc) > now
+                    )
+                    if leased:
+                        reserved = pending.get("reserved_version")
+                        raise VersionConflictError(
+                            memory_id,
+                            0,
+                            int(reserved) if reserved is not None else 1,
+                        )
+                    cur.execute(
+                        "UPDATE memory_mutations SET status = 'stale', last_error = %s, "
+                        "updated_at = %s, completed_at = %s, lease_owner = NULL, "
+                        "lease_expires_at = NULL WHERE operation_id = %s AND status = 'pending'",
+                        (
+                            "superseded_by_newer_reservation",
+                            now,
+                            now,
+                            pending["operation_id"],
+                        ),
+                    )
+                cur.execute(
+                    "SELECT version FROM memory_entity_versions WHERE memory_id = %s FOR UPDATE",
+                    (memory_id,),
+                )
+                version_row = cur.fetchone()
+                current_version = int(version_row["version"]) if version_row else 0
+                reserved_version = current_version + 1
+                op_id = str(uuid4())
+                fencing_token = 1 if claim_owner else 0
+                payload_json = json.dumps(payload, default=str)
+                cur.execute(
+                    """
+                    INSERT INTO memory_mutations (
+                        operation_id, idempotency_key, user_id, memory_id, operation,
+                        request_hash, status, payload, created_at, updated_at,
+                        expected_version, reserved_version, lease_owner,
+                        lease_expires_at, fencing_token, batch_id
+                    ) VALUES (%s, NULL, %s, %s, 'create', %s, 'pending', %s::jsonb, %s, %s,
+                              %s, %s, %s, %s, %s, %s)
+                    RETURNING *
+                    """,
+                    (
+                        op_id,
+                        user_id,
+                        memory_id,
+                        digest,
+                        payload_json,
+                        now,
+                        now,
+                        current_version,
+                        reserved_version,
+                        claim_owner,
+                        lease_expires,
+                        fencing_token,
+                        request.get("batch_id"),
+                    ),
+                )
+                records.append(self._operation_from_row(cur.fetchone()))
+        return records
+
+    def complete_operations_batch(
+        self, completions: list[dict[str, Any]]
+    ) -> list[MutationRecord]:
+        """Complete many leased operations atomically in PostgreSQL.
+
+        Validation (pending/completed status, fencing token, owner, lease
+        expiry, reserved-version continuity) runs for all completions before
+        any writes. Any mismatch raises and rolls back the entire transaction,
+        so callers retain exact per-item fallback/error semantics.
+        """
+        if not completions:
+            return []
+        now = _utcnow()
+        with self._pg_cursor(write=True) as cur:
+            operation_ids = [str(c["operation_id"]) for c in completions]
+            cur.execute(
+                "SELECT memory_id FROM memory_mutations WHERE operation_id = ANY(%s)",
+                (operation_ids,),
+            )
+            memory_ids = sorted({str(row["memory_id"]) for row in cur.fetchall()})
+            for memory_id in memory_ids:
+                self._lock_memory(cur, memory_id)
+
+            cur.execute(
+                "SELECT * FROM memory_mutations WHERE operation_id = ANY(%s) FOR UPDATE",
+                (operation_ids,),
+            )
+            rows_by_id = {
+                str(row["operation_id"]): self._operation_from_row(row)
+                for row in cur.fetchall()
+            }
+            results: list[Optional[MutationRecord]] = [None] * len(completions)
+            validated: list[tuple[int, dict[str, Any], MutationRecord, Optional[str]]] = []
+            version_rows: dict[str, int] = {}
+            for index, completion in enumerate(completions):
+                operation_id = str(completion["operation_id"])
+                record = rows_by_id.get(operation_id)
+                if record is None:
+                    raise StaleOperationError(operation_id, "operation_not_found")
+                result = completion.get("result")
+                result_json = (
+                    json.dumps(result, default=str) if result is not None else None
+                )
+                mark_version = completion.get("mark_version")
+                fencing_token = completion.get("fencing_token")
+                owner = completion.get("owner")
+                if record.status == "completed":
+                    results[index] = record
+                    continue
+                if record.status != "pending":
+                    raise StaleOperationError(
+                        operation_id, f"operation_status_{record.status}"
+                    )
+                if fencing_token is not None and record.fencing_token != int(fencing_token):
+                    raise StaleOperationError(operation_id, "fencing_token_mismatch")
+                if (
+                    record.lease_expires_at is not None
+                    and record.lease_expires_at.astimezone(timezone.utc) <= now
+                ):
+                    raise StaleOperationError(operation_id, "lease_expired")
+                if (
+                    owner is not None
+                    and record.lease_owner is not None
+                    and record.lease_owner != owner
+                ):
+                    raise OperationLeaseError(operation_id, record.lease_owner)
+                if (
+                    mark_version is not None
+                    and record.reserved_version is not None
+                    and record.memory_id not in version_rows
+                ):
+                    cur.execute(
+                        "SELECT version FROM memory_entity_versions "
+                        "WHERE memory_id = %s FOR UPDATE",
+                        (record.memory_id,),
+                    )
+                    version_row = cur.fetchone()
+                    version_rows[record.memory_id] = (
+                        int(version_row["version"]) if version_row else 0
+                    )
+                if (
+                    mark_version is not None
+                    and record.reserved_version is not None
+                ):
+                    current_version = version_rows[record.memory_id]
+                    if current_version >= int(record.reserved_version):
+                        raise StaleOperationError(operation_id, "newer_version_committed")
+                    if current_version != int(record.reserved_version) - 1:
+                        raise StaleOperationError(operation_id, "reserved_version_gap")
+                validated.append((index, completion, record, result_json))
+
+            for index, completion, record, result_json in validated:
+                mark_version = completion.get("mark_version")
+                result_value = json.loads(result_json) if result_json else None
+                tenant_version: Optional[int] = None
+                change_seq: Optional[int] = None
+                if mark_version is not None:
+                    if record.reserved_version is not None:
+                        self._set_version_unlocked(
+                            cur,
+                            now_iso=now,
+                            memory_id=record.memory_id,
+                            user_id=str(mark_version.get("user_id", record.user_id)),
+                            version=int(record.reserved_version),
+                            deleted=bool(mark_version.get("deleted", False)),
+                            committed_result=result_json,
+                        )
+                        version_rows[record.memory_id] = int(record.reserved_version)
+                    else:
+                        self._apply_version_unlocked(
+                            cur,
+                            now_iso=now,
+                            memory_id=str(
+                                mark_version.get("memory_id", record.memory_id)
+                            ),
+                            user_id=str(mark_version.get("user_id", record.user_id)),
+                            deleted=bool(mark_version.get("deleted", False)),
+                            create=bool(mark_version.get("create", False)),
+                            committed_result=result_json,
+                        )
+                    tenant_version, change_seq = self._record_tenant_change(
+                        cur,
+                        now=now,
+                        user_id=str(mark_version.get("user_id", record.user_id)),
+                        memory_id=str(
+                            mark_version.get("memory_id", record.memory_id)
+                        ),
+                        collection=mark_version.get("collection"),
+                        operation=str(record.operation),
+                        deleted=bool(mark_version.get("deleted", False)),
+                    )
+                cur.execute(
+                    """
+                    UPDATE memory_mutations
+                    SET status = 'completed', result = %s::jsonb, last_error = NULL,
+                        completed_at = %s, updated_at = %s,
+                        lease_owner = NULL, lease_expires_at = NULL
+                    WHERE operation_id = %s AND status = 'pending'
+                    RETURNING *
+                    """,
+                    (result_json, now, now, record.operation_id),
+                )
+                updated_row = cur.fetchone()
+                if updated_row is None:
+                    raise StaleOperationError(record.operation_id, "concurrent_completion")
+                updated = self._operation_from_row(updated_row)
+                updated.result = result_value
+                updated.tenant_version = tenant_version
+                updated.change_seq = change_seq
+                results[index] = updated
+        return [record for record in results if record is not None]
 
     def claim_operation(
         self,

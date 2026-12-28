@@ -46,6 +46,28 @@ def _config(args: argparse.Namespace) -> Config:
     return config
 
 
+def _derived_sqlite_paths(config: Config) -> dict[str, str]:
+    """Resolve optional derived SQLite state paths for backup/restore."""
+    paths: dict[str, str] = {}
+    try:
+        from hippocampai.core.contracts import resolve_lexical_db_path
+
+        lexical = resolve_lexical_db_path(config)
+        if lexical:
+            paths["lexical"] = str(lexical)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from hippocampai.hierarchy.span_index import resolve_span_index_state_path
+
+        span_state = resolve_span_index_state_path(config)
+        if span_state:
+            paths["span_state"] = str(span_state)
+    except Exception:  # noqa: BLE001
+        pass
+    return paths
+
+
 def _print(payload: Any, *, as_json: bool = False) -> None:
     if as_json:
         print(json.dumps(payload, indent=2, default=str))
@@ -142,6 +164,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     config.sqlite_path,
                     config.jobs_sqlite_path,
                     args.output,
+                    extra_sqlite=_derived_sqlite_paths(config),
                 )
             else:
                 result = backup_postgres_metadata(config, args.output)
@@ -178,6 +201,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     config.sqlite_path,
                     config.jobs_sqlite_path,
                     force=args.force,
+                    extra_sqlite=_derived_sqlite_paths(config),
                 )
             else:
                 result = restore_postgres_metadata(

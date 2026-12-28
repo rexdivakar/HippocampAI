@@ -244,6 +244,9 @@ def build_server(
         if not text.strip():
             raise ToolError("text must not be blank.")
         with engine() as client:
+            max_chars = int(getattr(getattr(client, "config", None), "max_memory_text_chars", 1_000_000))
+            if len(text) > max_chars:
+                raise ToolError(f"text exceeds maximum length of {max_chars} characters.")
             started_at = datetime.now(timezone.utc)
             memory = client.remember(
                 text=text,
@@ -266,6 +269,15 @@ def build_server(
     ) -> RecallResult:
         """Search the user's memories by meaning and keywords, best match first."""
         with engine() as client:
+            config = getattr(client, "config", None)
+            from hippocampai.retrieval.query_plan import query_within_limits
+
+            if not query_within_limits(
+                query,
+                max_chars=int(getattr(config, "query_max_chars", 4096)),
+                max_tokens=int(getattr(config, "query_max_tokens", 512)),
+            ):
+                raise ToolError("query exceeds configured size budget.")
             results = client.recall(query=query, user_id=user_id, k=k)
         memories: list[RecalledMemory] = []
         reminders: list[str] = []
@@ -316,6 +328,16 @@ def build_server(
         if text is not None and not text.strip():
             raise ToolError("text must not be blank.")
         with engine() as client, client.write_lock(user_id):
+            if text is not None:
+                max_chars = int(
+                    getattr(
+                        getattr(client, "config", None), "max_memory_text_chars", 1_000_000
+                    )
+                )
+                if len(text) > max_chars:
+                    raise ToolError(
+                        f"text exceeds maximum length of {max_chars} characters."
+                    )
             require_owned(client, memory_id)
             memory = client.update_memory(
                 memory_id=memory_id,

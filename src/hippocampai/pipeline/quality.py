@@ -99,7 +99,7 @@ _INJECTION_PREFILTER_ASCII = re.compile(_INJECTION_PREFILTER_PATTERN)
 
 
 def detect_prompt_injection(text: str) -> list[str]:
-    """Return matched injection indicator names for *text* (empty when clean).
+    r"""Return matched injection indicator names for *text* (empty when clean).
 
     Every indicator pattern below necessarily contains at least one literal
     trigger alternative. The prefilter uses regex IGNORECASE and ``\s+`` with
@@ -111,11 +111,49 @@ def detect_prompt_injection(text: str) -> list[str]:
     if not raw:
         return []
     if raw.isascii():
-        if _INJECTION_PREFILTER_ASCII.search(raw.lower()) is None:
+        lowered = raw.lower()
+        if _INJECTION_PREFILTER_ASCII.search(lowered) is None:
             return []
-    elif _INJECTION_PREFILTER.search(raw) is None:
+        matches: list[str] = []
+        # Sound necessary ASCII hints per indicator let clean transcripts
+        # containing trigger words such as "show" or "send" avoid scanning
+        # all five full patterns. Non-ASCII input keeps the full prefilter.
+        for name, pattern in _INJECTION_PATTERNS:
+            if name == "ignore_previous_instructions" and "ignore" not in lowered:
+                continue
+            if name == "override_system_prompt" and not (
+                any(word in lowered for word in ("reveal", "print", "show", "leak"))
+                and any(word in lowered for word in ("system", "developer", "hidden"))
+            ):
+                continue
+            if name == "agent_override" and not (
+                any(word in lowered for word in ("must", "system", "developer"))
+                and any(
+                    word in lowered
+                    for word in ("ignore", "disregard", "override", "obey")
+                )
+            ):
+                continue
+            if name == "jailbreak" and not (
+                "jailbreak" in lowered
+                or "anything" in lowered
+                or "act" in lowered
+            ):
+                continue
+            if name == "credential_exfiltration" and not (
+                any(word in lowered for word in ("exfiltrate", "send", "upload"))
+                and any(
+                    word in lowered
+                    for word in ("api", "password", "secret", "token")
+                )
+            ):
+                continue
+            if pattern.search(raw):
+                matches.append(name)
+        return matches
+    if _INJECTION_PREFILTER.search(raw) is None:
         return []
-    matches: list[str] = []
+    matches = []
     for name, pattern in _INJECTION_PATTERNS:
         if pattern.search(raw):
             matches.append(name)

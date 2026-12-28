@@ -29,7 +29,12 @@ from hippocampai.retrieval.lexical_store import (
     LexicalCheckpointConflict,
     PersistentLexicalStore,
 )
-from hippocampai.retrieval.query_plan import analyze_query, temporal_match_score
+from hippocampai.retrieval.query_plan import (
+    analyze_query,
+    choose_evidence_aware_order,
+    resolve_entity_aliases,
+    temporal_match_score,
+)
 from hippocampai.retrieval.rerank import Reranker, RerankTimeoutError
 from hippocampai.retrieval.router import QueryRouter
 from hippocampai.retrieval.rrf import reciprocal_rank_fusion
@@ -190,6 +195,11 @@ class HybridRetriever:
         session_neighbor_candidate_weight: float = 0.85,
         excerpt_max_chars: int = 1800,
         span_index: Optional[Any] = None,
+        query_max_chars: int = 4096,
+        query_max_tokens: int = 512,
+        multi_hop_max_subqueries: int = 3,
+        multi_hop_entity_hop: bool = True,
+        evidence_diversity_threshold: float = 0.98,
     ):
         self.qdrant = qdrant_store
         self.embedder = embedder
@@ -230,6 +240,15 @@ class HybridRetriever:
         )
         self.excerpt_max_chars = max(0, int(excerpt_max_chars))
         self._span_index = span_index
+        self.query_max_chars = max(64, int(query_max_chars))
+        self.query_max_tokens = max(16, int(query_max_tokens))
+        self.multi_hop_max_subqueries = max(1, min(6, int(multi_hop_max_subqueries)))
+        self.multi_hop_entity_hop = bool(multi_hop_entity_hop)
+        self.evidence_diversity_threshold = max(
+            0.5, min(1.0, float(evidence_diversity_threshold))
+        )
+        self.last_span_sync: dict[str, Any] = {}
+        self.last_subquery_fusion: dict[str, Any] = {}
         if calibration_path:
             from hippocampai.retrieval.calibration import CalibrationArtifact, PreRerankCalibrator
 
@@ -526,17 +545,19 @@ class HybridRetriever:
                 docs_by_collection,
                 applied_version=current_version,
             )
-            if self._span_index is not None:
-                try:
-                    self._span_index.delete_user(user_id)
-                    span_items = [
-                        (doc_id, text, collection, user_id, payload)
-                        for collection, docs in docs_by_collection.items()
-                        for doc_id, text, payload in docs
-                    ]
-                    self._index_span_vectors_batch(span_items)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("Span vector bootstrap failed for %s: %s", user_id, exc)
+            if self._has_legacy_span_index():
+                span_index = getattr(self, "_span_index", None)
+                if span_index is not None:
+                    try:
+                        span_index.delete_user(user_id)
+                        span_items = [
+                            (doc_id, text, collection, user_id, payload)
+                            for collection, docs in docs_by_collection.items()
+                            for doc_id, text, payload in docs
+                        ]
+                        self._index_span_vectors_batch(span_items)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("Span vector bootstrap failed for %s: %s", user_id, exc)
             return True
         except Exception as exc:  # noqa: BLE001
             logger.warning("Persistent lexical bootstrap apply failed for %s: %s", user_id, exc)
@@ -666,7 +687,7 @@ class HybridRetriever:
                     return
                 applied = last_version
                 batches += 1
-                if self._span_index is not None:
+                if self._has_legacy_span_index():
                     for deleted_id, deleted_collection in deleted:
                         self._delete_span_vectors(
                             [deleted_id], deleted_collection, user_id
@@ -837,6 +858,36 @@ class HybridRetriever:
             logger.warning("Could not verify fresh lexical checkpoint for %s: %s", user_id, exc)
             return False
 
+    def _has_legacy_span_index(self) -> bool:
+        span_index = getattr(self, "_span_index", None)
+        return span_index is not None and not callable(getattr(span_index, "sync_tenant", None))
+
+    def _sync_persistent_spans(self, user_id: str) -> dict[str, Any]:
+        """Advance independent durable child-span index checkpoints on recall."""
+        span_index = getattr(self, "_span_index", None)
+        sync_tenant = getattr(span_index, "sync_tenant", None)
+        if not callable(sync_tenant):
+            return {}
+        durable = getattr(self, "_mutation_store", None)
+        if durable is None:
+            return {}
+        collections = [self.qdrant.collection_facts, self.qdrant.collection_prefs]
+        try:
+            results = sync_tenant(
+                user_id,
+                collections,
+                durable,
+                self.embedder.encode,
+                fetch_points=self._fetch_points_for_lexical,
+                scroll_fn=self._scroll_for_rebuild,
+                lease_seconds=30.0,
+            )
+            self.last_span_sync = dict(results or {})
+        except Exception as exc:  # noqa: BLE001 - derived index never breaks recall
+            logger.warning("Persistent span index sync failed for %s: %s", user_id, exc)
+            self.last_span_sync = {"error": str(exc)}
+        return self.last_span_sync
+
     def _index_span_vectors_batch(
         self, items: Sequence[tuple[Any, ...]]
     ) -> int:
@@ -883,6 +934,80 @@ class HybridRetriever:
                 span_index.delete_memory(str(user_id), str(memory_id), collection)
             except Exception:  # noqa: BLE001
                 logger.warning("Span vector deletion failed for %s", memory_id)
+
+    def verify_span_deletion(
+        self, user_id: str, memory_id: str, collection: Optional[str]
+    ) -> bool:
+        """Check durable child-span deletion verification when supported."""
+        span_index = getattr(self, "_span_index", None)
+        if span_index is None:
+            return True
+        state = getattr(span_index, "state", None)
+        checker = getattr(state, "is_deletion_verified", None)
+        if not callable(checker):
+            return True
+        targets = [collection] if collection else [
+            self.qdrant.collection_facts,
+            self.qdrant.collection_prefs,
+        ]
+        return all(
+            checker(str(user_id), str(target), str(memory_id))
+            for target in targets
+            if target
+        )
+
+    def scrub_span_outbox(
+        self, user_id: str, memory_id: str, collection: Optional[str]
+    ) -> int:
+        """Remove pending child-span work for hard-forgotten memories."""
+        span_index = getattr(self, "_span_index", None)
+        state = getattr(span_index, "state", None)
+        scrub = getattr(state, "scrub_memory", None)
+        if not callable(scrub):
+            return 0
+        try:
+            result = scrub(str(user_id), str(memory_id), collection)
+            return int(result.get("outbox_scrubbed", 0))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Span outbox scrub failed for %s: %s", memory_id, exc)
+            return 0
+
+    def reconcile_span_index(self, *, limit: int = 50, owner: Optional[str] = None) -> dict[str, Any]:
+        """Retry pending child-span outbox operations and verify deletions."""
+        span_index = getattr(self, "_span_index", None)
+        reconcile = getattr(span_index, "reconcile_outbox", None)
+        if not callable(reconcile):
+            return {"checked": 0, "unsupported": True}
+        durable = getattr(self, "_mutation_store", None)
+        return reconcile(
+            self.embedder.encode,
+            owner=owner,
+            limit=max(1, int(limit)),
+            tombstones=durable,
+        )
+
+    def span_index_status(self, user_id: str, collection: Optional[str] = None) -> dict[str, Any]:
+        span_index = getattr(self, "_span_index", None)
+        status_fn = getattr(span_index, "indexing_status", None)
+        if not callable(status_fn):
+            return {"ready": True, "backend": getattr(span_index, "backend", "none")}
+        targets = [collection] if collection else [
+            self.qdrant.collection_facts,
+            self.qdrant.collection_prefs,
+        ]
+        statuses = {
+            str(target): status_fn(
+                str(user_id), str(target), durable=getattr(self, "_mutation_store", None)
+            )
+            for target in targets
+            if target
+        }
+        ready = all(bool(item.get("ready")) for item in statuses.values()) if statuses else True
+        return {
+            "ready": ready,
+            "backend": getattr(span_index, "backend", "unknown"),
+            "scopes": statuses,
+        }
 
     def _search_span_vector_candidates(
         self,
@@ -1729,6 +1854,242 @@ class HybridRetriever:
         initial = min(cap, max(10, k * 3)) if cap > 0 else 0
         return candidate_limit, initial, 0
 
+    def _expand_multihop_candidates(
+        self,
+        all_candidates: list[tuple[str, dict]],
+        plan: Any,
+        query: str,
+        final_filters: dict,
+        search_mode: SearchMode,
+        collections: list[str],
+        candidate_limit: int,
+        identifiers: list[str],
+        provenance: dict[str, list[str]],
+    ) -> int:
+        """Run bounded independent subquery/entity-conditioned searches + RRF fusion.
+
+        Decomposed queries are not merely concatenated into one embedding: each
+        bounded variant is embedded/searched independently, candidate rankings
+        are fused by RRF, and alias-resolved evidence can trigger a bounded
+        second-hop entity-conditioned search. Provenance labels are retained so
+        result breakdowns show which sub-queries supported each document.
+        """
+        if not getattr(plan, "multi_hop", False):
+            return 0
+        max_variants = max(1, int(self.multi_hop_max_subqueries))
+        seen_texts: set[str] = {query.casefold()}
+        variants: list[tuple[str, str]] = []
+
+        def _add_variant(label: str, text: str) -> None:
+            candidate = " ".join((text or "").split()).strip()
+            if not candidate:
+                return
+            folded = candidate.casefold()
+            if folded in seen_texts:
+                return
+            seen_texts.add(folded)
+            variants.append((label, candidate))
+
+        subqueries = [
+            part.strip()
+            for part in (plan.subqueries[1:] if len(plan.subqueries) > 1 else [])
+            if part and part.strip()
+        ]
+        for index, subquery in enumerate(subqueries[:max_variants]):
+            _add_variant(f"subquery:{index + 1}", subquery)
+            if not self.multi_hop_entity_hop or not plan.entities:
+                continue
+            lowered = subquery.casefold()
+            matched_entities = [
+                entity for entity in plan.entities if entity.casefold() in lowered
+            ]
+            if not matched_entities and (plan.has_pronouns or index > 0):
+                for entity in plan.entities[:2]:
+                    _add_variant(
+                        f"subquery:{index + 1}+entity:{entity}",
+                        f"{subquery} {entity}",
+                    )
+                    if len(variants) >= max_variants:
+                        break
+        # Genuine independent decomposition variants are only issued when the
+        # query actually splits into distinct subqueries; comparison queries
+        # without decomposition stay on the main hybrid path (avoiding duplicate
+        # entity+full-query searches that measured no recall gain but inflated
+        # P95). Alias-resolved second-hop searches below can still add bounded
+        # entity-conditioned evidence when candidates reveal a fuller name.
+        bounded_variants = variants[:max_variants]
+        if not bounded_variants:
+            self.last_subquery_fusion = {
+                "variants": [],
+                "arms": 1,
+                "new_candidates": 0,
+            }
+            return 0
+
+        initial_ids = {doc_id for doc_id, _payload in all_candidates}
+        payload_by_id: dict[str, dict] = {
+            doc_id: payload for doc_id, payload in all_candidates
+        }
+        main_sorted = sorted(
+            all_candidates,
+            key=lambda item: float(item[1].get("score", 0.0)),
+            reverse=True,
+        )
+        rankings: list[list[tuple[str, float]]] = [
+            [
+                (doc_id, float(payload.get("score", 0.0)))
+                for doc_id, payload in main_sorted
+            ]
+        ]
+        for doc_id, _payload in main_sorted:
+            provenance.setdefault(doc_id, []).append("main")
+
+        new_candidates = 0
+        executed: list[str] = []
+
+        def _run_variant(label: str, text: str) -> int:
+            nonlocal new_candidates
+            vector_for_query: Optional[list[float]] = None
+            if search_mode in (
+                SearchMode.HYBRID,
+                SearchMode.VECTOR_ONLY,
+                SearchMode.GRAPH_HYBRID,
+            ):
+                embed_start = time.perf_counter()
+                embedded = self.embedder.encode_single(text)
+                vector_for_query = (
+                    embedded.tolist() if embedded is not None else None
+                )
+                _observe_retrieval_stage("subquery_embedding", embed_start)
+            variant_identifiers = extract_identifiers(text) or identifiers
+            search_start = time.perf_counter()
+            collection_results = self._search_collections(
+                collections,
+                text,
+                vector_for_query,
+                final_filters,
+                search_mode,
+                candidate_limit=max(1, min(candidate_limit, max(20, candidate_limit // 2 + 10))),
+                identifiers=variant_identifiers,
+                lexical_query=text,
+            )
+            _observe_retrieval_stage("subquery_search", search_start)
+            found: dict[str, dict] = {}
+            for candidates in collection_results:
+                for doc_id, payload in candidates:
+                    if not is_active_payload(payload.get("payload")):
+                        continue
+                    found[doc_id] = payload
+            ordered_found = sorted(
+                found.items(),
+                key=lambda item: float(item[1].get("score", 0.0)),
+                reverse=True,
+            )
+            rankings.append(
+                [
+                    (doc_id, float(payload.get("score", 0.0)))
+                    for doc_id, payload in ordered_found
+                ]
+            )
+            for doc_id, payload in ordered_found:
+                labels = provenance.setdefault(doc_id, [])
+                if label not in labels:
+                    labels.append(label)
+                if doc_id not in payload_by_id:
+                    payload_by_id[doc_id] = payload
+                    all_candidates.append(
+                        (doc_id, {**payload, "score": 0.0})
+                    )
+                    new_candidates += 1
+            executed.append(label)
+            return len(ordered_found)
+
+        for label, text in bounded_variants:
+            _run_variant(label, text)
+
+        # Bounded entity-conditioned second hop using aliases resolved from
+        # first-hop evidence (e.g. Caroline -> Caroline Smith).
+        alias_variants: list[tuple[str, str]] = []
+        if self.multi_hop_entity_hop and plan.entities:
+            score_by_id = {
+                doc_id: float(payload.get("score", 0.0))
+                for doc_id, payload in all_candidates
+            }
+            ranked_ids = sorted(
+                payload_by_id,
+                key=lambda doc_id: score_by_id.get(doc_id, 0.0),
+                reverse=True,
+            )[:40]
+            candidate_texts = []
+            for doc_id in ranked_ids:
+                wrapper = payload_by_id.get(doc_id)
+                if not isinstance(wrapper, dict):
+                    continue
+                inner = (
+                    wrapper.get("payload")
+                    if isinstance(wrapper.get("payload"), dict)
+                    else wrapper
+                )
+                if isinstance(inner, dict):
+                    candidate_texts.append(str(inner.get("text") or ""))
+            aliases = resolve_entity_aliases(plan.entities, candidate_texts)
+            known_folded = {str(entity).casefold() for entity in plan.entities}
+            for entity, canonical in aliases.items():
+                folded = str(canonical).casefold()
+                if folded in known_folded:
+                    continue
+                known_folded.add(folded)
+                base_query = next(
+                    (
+                        sub
+                        for sub in subqueries
+                        if str(entity).casefold() not in sub.casefold()
+                    ),
+                    subqueries[0] if subqueries else query,
+                )
+                before = len(variants)
+                _add_variant(f"alias:{canonical}", f"{base_query} {canonical}")
+                if len(variants) > before:
+                    alias_variants.append(variants[-1])
+                if len(alias_variants) >= 2:
+                    break
+        for label, text in alias_variants[:2]:
+            _run_variant(label, text)
+
+        # Evidence fusion: normalized RRF over main + independent variant
+        # rankings, preserving main score tiers while rewarding consensus.
+        fused = reciprocal_rank_fusion(
+            rankings,
+            k=max(1, int(candidate_limit)),
+            c=self.rrf_k,
+            normalize=True,
+        )
+        consensus = {doc_id: float(score) for doc_id, score in fused}
+        for index, (doc_id, payload) in enumerate(all_candidates):
+            old_score = float(payload.get("score", 0.0))
+            consensus_score = consensus.get(doc_id, 0.0)
+            if doc_id in initial_ids:
+                fused_score = max(
+                    old_score,
+                    min(1.0, 0.72 * old_score + 0.28 * consensus_score),
+                )
+            else:
+                arms_supported = len(provenance.get(doc_id, []))
+                fused_score = min(
+                    1.0,
+                    consensus_score + 0.04 * max(0, arms_supported - 1),
+                )
+            payload["score"] = fused_score
+            all_candidates[index] = (doc_id, {**payload, "score": fused_score})
+        self.last_subquery_fusion = {
+            "variants": executed,
+            "arms": len(rankings),
+            "new_candidates": new_candidates,
+            "total_candidates": len(all_candidates),
+            "second_hop_aliases": [label for label, _ in alias_variants],
+        }
+        return new_candidates
+
     def _resolve_profile(self, query: str, profile: Optional[str] = None) -> str:
         """Resolve requested profile; ``automatic`` selects per-query adaptively.
 
@@ -1929,8 +2290,15 @@ class HybridRetriever:
         """Hybrid retrieval with adaptive profiles, bounded rerank and replenishment."""
         if k <= 0:
             return []
+        plan = analyze_query(
+            query,
+            max_chars=self.query_max_chars,
+            max_tokens=self.query_max_tokens,
+        )
+        query = plan.original
+        if not query:
+            return []
         effective_profile = self._resolve_profile(query, profile)
-        plan = analyze_query(query)
         rerank_was_requested = enable_reranking
         routed_collections = self._route_to_collections(query)
         if effective_profile == "fast":
@@ -2031,9 +2399,14 @@ class HybridRetriever:
             stage_start = time.perf_counter()
             self._sync_persistent_lexical(user_id)
             _observe_retrieval_stage("lexical_sync", stage_start)
+        if callable(getattr(self._span_index, "sync_tenant", None)):
+            stage_start = time.perf_counter()
+            self._sync_persistent_spans(user_id)
+            _observe_retrieval_stage("span_index_sync", stage_start)
         max_replenish_budget = min(max(self.top_k_qdrant * 4, candidate_limit), 2000)
         all_candidates: list[tuple[str, dict]] = []
         span_hits_by_doc: dict[str, list[dict[str, Any]]] = {}
+        subquery_provenance: dict[str, list[str]] = {}
         replenish_rounds = 0
         while True:
             collection_results = self._search_collections(
@@ -2082,6 +2455,26 @@ class HybridRetriever:
                         for candidate in candidates
                         if is_active_payload(candidate[1]["payload"])
                     )
+
+            if (
+                replenish_rounds == 0
+                and effective_profile != "fast"
+                and plan.multi_hop
+                and (len(plan.subqueries) > 1 or plan.comparison or plan.entities)
+            ):
+                stage_start = time.perf_counter()
+                self._expand_multihop_candidates(
+                    all_candidates,
+                    plan,
+                    query,
+                    final_filters,
+                    search_mode,
+                    searched_collections,
+                    candidate_limit,
+                    identifiers,
+                    subquery_provenance,
+                )
+                _observe_retrieval_stage("subquery_fusion", stage_start)
 
             if (
                 self.session_neighbor_candidates
@@ -2314,6 +2707,15 @@ class HybridRetriever:
         stage_start = time.perf_counter()
         candidate_map = {candidate[0]: candidate[1]["payload"] for candidate in all_candidates}
         feedback_scores = self._feedback_scores_bulk([doc_id for doc_id, *_ in reranked], user_id)
+        entity_aliases: dict[str, str] = {}
+        if plan.entities and reranked:
+            entity_aliases = resolve_entity_aliases(
+                plan.entities,
+                [str(item[1]) for item in reranked[:60]],
+            )
+        canonical_aliases = sorted(
+            {canonical.casefold() for canonical in entity_aliases.values() if canonical}
+        )
         for doc_id, text, sim_score, rerank_score in reranked:
             payload = candidate_map.get(doc_id)
             if payload is None:
@@ -2348,6 +2750,15 @@ class HybridRetriever:
                 temporal_bonus = 0.02 * temporal_match_score(scoring_temporal_terms, text)
                 if temporal_bonus > 0:
                     final_score = min(1.0, final_score + temporal_bonus)
+            entity_alias_bonus = 0.0
+            if canonical_aliases:
+                lowered_text = text.casefold()
+                matched_aliases = sum(
+                    1 for canonical in canonical_aliases if canonical in lowered_text
+                )
+                if matched_aliases:
+                    entity_alias_bonus = min(0.04, 0.02 * matched_aliases)
+                    final_score = min(1.0, final_score + entity_alias_bonus)
             mem_type = payload.get("type", "fact")
             created_at = parse_iso_datetime(payload["created_at"])
             memory = Memory(
@@ -2392,7 +2803,19 @@ class HybridRetriever:
                     "profile": effective_profile,
                     "query_plan": plan.summary(),
                     "temporal_bonus": temporal_bonus,
+                    "entity_aliases": entity_aliases,
+                    "entity_alias_bonus": entity_alias_bonus,
                 }
+                if subquery_provenance.get(doc_id):
+                    breakdown["subquery_matches"] = list(
+                        dict.fromkeys(subquery_provenance[doc_id])
+                    )
+                if plan.multi_hop and self.last_subquery_fusion:
+                    breakdown["multi_hop_fusion"] = {
+                        key: value
+                        for key, value in self.last_subquery_fusion.items()
+                        if key != "provenance"
+                    }
                 span_evidence = span_hits_by_doc.get(doc_id)
                 if span_evidence:
                     breakdown["span_evidence"] = span_evidence
@@ -2509,6 +2932,38 @@ class HybridRetriever:
             # Explicit max_per_session overrides (including 0) remain strict.
             session_cap = max(1, (k + 1) // 2)
         type_cap = self.max_per_type if max_per_type is None else int(max_per_type)
+        if (
+            len(results) > 1
+            and all(result.memory.text and result.memory.text.strip() for result in results)
+        ):
+            # Evidence-aware diversity: preserve ranking tiers while avoiding
+            # near-duplicate excerpts and enforcing soft session diversity.
+            result_by_id = {result.memory.id: result for result in results}
+            ordered_evidence = choose_evidence_aware_order(
+                [
+                    (result.memory.id, result.memory.text, result.score)
+                    for result in results
+                ],
+                max_per_session=session_cap if session_cap > 0 else 0,
+                session_by_id={
+                    result.memory.id: result.memory.session_id for result in results
+                },
+                similarity_threshold=self.evidence_diversity_threshold,
+            )
+            if len(ordered_evidence) < len(results) and enable_score_breakdown:
+                dropped_ids = set(result_by_id) - {
+                    doc_id for doc_id, _text, _score in ordered_evidence
+                }
+                for doc_id in dropped_ids:
+                    if doc_id in result_by_id:
+                        result_by_id[doc_id].breakdown["dropped_near_duplicate"] = True
+            ordered_results = [
+                result_by_id[doc_id]
+                for doc_id, _text, _score in ordered_evidence
+                if doc_id in result_by_id
+            ]
+            if ordered_results:
+                results = ordered_results
         if session_cap > 0 or type_cap > 0:
             diversified: list[RetrievalResult] = []
             overflow: list[RetrievalResult] = []
@@ -2592,12 +3047,21 @@ class HybridRetriever:
             if not payload.get("hierarchy") and isinstance(result.memory.hierarchy, dict):
                 payload = {**payload, "hierarchy": result.memory.hierarchy}
             preferred_span_ids: list[str] = []
+            preferred_span_ranges: list[dict[str, Any]] = []
             if span_hits_by_doc:
-                preferred_span_ids = [
-                    str(span.get("span_id"))
-                    for span in span_hits_by_doc.get(result.memory.id, [])
-                    if span.get("span_id")
-                ][:4]
+                for span in span_hits_by_doc.get(result.memory.id, [])[:4]:
+                    if span.get("span_id"):
+                        preferred_span_ids.append(str(span["span_id"]))
+                    if isinstance(span.get("char_start"), int) and isinstance(
+                        span.get("char_end"), int
+                    ):
+                        preferred_span_ranges.append(
+                            {
+                                "span_id": str(span.get("span_id") or ""),
+                                "char_start": int(span["char_start"]),
+                                "char_end": int(span["char_end"]),
+                            }
+                        )
             selection = None
             if isinstance(payload.get("hierarchy"), dict):
                 selection = select_hierarchy_excerpt(
@@ -2605,6 +3069,7 @@ class HybridRetriever:
                     query,
                     self.excerpt_max_chars,
                     preferred_span_ids=preferred_span_ids or None,
+                    preferred_span_ranges=preferred_span_ranges or None,
                 )
             if selection is not None:
                 display_text, hierarchy_excerpt = selection
@@ -2617,6 +3082,7 @@ class HybridRetriever:
                     user_id=result.memory.user_id,
                     session_id=result.memory.session_id,
                     preferred_span_ids=preferred_span_ids or None,
+                    preferred_span_ranges=preferred_span_ranges or None,
                 )
                 if rebuilt is not None:
                     display_text, hierarchy_excerpt = rebuilt

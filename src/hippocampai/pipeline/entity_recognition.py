@@ -115,9 +115,18 @@ class EntityRecognizer:
         self.entities: dict[str, EntityProfile] = {}
         self.entity_index: dict[str, str] = {}  # text -> entity_id mapping
 
-        # Build recognition patterns
+        # Build recognition patterns once (compiled regexes avoid repeated
+        # compilation/string-pattern overhead on both ingestion and queries).
         self.entity_patterns = self._build_entity_patterns()
+        self._compiled_entity_patterns = {
+            entity_type: [re.compile(pattern) for pattern in patterns]
+            for entity_type, patterns in self.entity_patterns.items()
+        }
         self.relationship_patterns = self._build_relationship_patterns()
+        self._compiled_relationship_patterns = [
+            (re.compile(info["pattern"], re.IGNORECASE), info)
+            for info in self.relationship_patterns
+        ]
 
     def _build_entity_patterns(self) -> dict[EntityType, list[str]]:
         """Build regex patterns for entity recognition."""
@@ -248,12 +257,13 @@ class EntityRecognizer:
         return entities
 
     def _extract_entities_pattern_based(self, text: str) -> list[Entity]:
-        """Extract entities using regex patterns."""
+        """Extract entities using precompiled regex patterns."""
         entities = []
 
-        for entity_type, patterns in self.entity_patterns.items():
-            for pattern in patterns:
-                matches = re.finditer(pattern, text)
+        for entity_type, compiled_patterns in self._compiled_entity_patterns.items():
+            for compiled in compiled_patterns:
+                pattern = compiled.pattern
+                matches = compiled.finditer(text)
 
                 for match in matches:
                     entity_text = (
@@ -391,9 +401,8 @@ Entities:"""
         relationships = []
 
         # Pattern-based relationship extraction
-        for pattern_info in self.relationship_patterns:
-            pattern = pattern_info["pattern"]
-            matches = re.finditer(pattern, text, re.IGNORECASE)
+        for compiled, pattern_info in self._compiled_relationship_patterns:
+            matches = compiled.finditer(text)
 
             for match in matches:
                 from_text = match.group(pattern_info["from_group"]).strip()

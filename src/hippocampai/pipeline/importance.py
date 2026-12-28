@@ -15,6 +15,17 @@ class ImportanceScorer:
     KEYWORDS_HIGH = {"goal", "important", "critical", "must", "always", "never", "hate", "love"}
     KEYWORDS_MED = {"prefer", "like", "want", "need", "usually", "often"}
     KEYWORDS_LOW = {"maybe", "might", "sometimes", "occasionally"}
+    _KEYWORD_RES = {
+        "high": re.compile(
+            r"\b(?:" + "|".join(sorted(KEYWORDS_HIGH)) + r")\b"
+        ),
+        "medium": re.compile(
+            r"\b(?:" + "|".join(sorted(KEYWORDS_MED)) + r")\b"
+        ),
+        "low": re.compile(
+            r"\b(?:" + "|".join(sorted(KEYWORDS_LOW)) + r")\b"
+        ),
+    }
 
     LLM_PROMPT = """Rate the importance of remembering this information long-term on a scale of 0-10.
 
@@ -85,18 +96,18 @@ Return ONLY a number between 0 and 10:"""
         score = 5.0  # baseline
 
         text_lower = text.lower()
-        words = set(re.findall(r"\b\w+\b", text_lower))
 
         # Penalty for very short/trivial text
         if len(text) < 5 or text_lower in {"hi", "hello", "ok", "yes", "no", "yeah", "sure"}:
             score -= 3
 
-        # Keyword boost
-        if words & self.KEYWORDS_HIGH:
+        # Keyword boost (bounded regex searches avoid building a word set over
+        # long session transcripts while preserving whole-word semantics).
+        if self._KEYWORD_RES["high"].search(text_lower):
             score += 2
-        elif words & self.KEYWORDS_MED:
+        elif self._KEYWORD_RES["medium"].search(text_lower):
             score += 1
-        elif words & self.KEYWORDS_LOW:
+        elif self._KEYWORD_RES["low"].search(text_lower):
             score -= 0.5
 
         # Emphasis
