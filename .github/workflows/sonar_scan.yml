@@ -67,14 +67,58 @@ jobs:
           ref: ${{ steps.select.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Download coverage from exact CI run
+      - name: Download unit coverage from exact CI run
         if: steps.select.outputs.scan == 'true'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: python-coverage
-          path: .
+          path: coverage-unit
           github-token: ${{ github.token }}
           run-id: ${{ steps.select.outputs.run_id }}
+      - name: Download integration coverage from exact CI run
+        if: steps.select.outputs.scan == 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: integration-coverage
+          path: coverage-integration
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.select.outputs.run_id }}
+      - name: Merge unit and integration coverage reports
+        if: steps.select.outputs.scan == 'true'
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          unit_path = Path("coverage-unit/coverage.xml")
+          integration_path = Path("coverage-integration/integration-coverage.xml")
+          if not unit_path.is_file() or not integration_path.is_file():
+              raise SystemExit(
+                  f"missing coverage reports: unit={unit_path.is_file()} "
+                  f"integration={integration_path.is_file()}"
+              )
+          merged_hits = {}
+          for report in (unit_path, integration_path):
+              root = ET.parse(report).getroot()
+              for cls in root.iter("class"):
+                  filename = cls.get("filename", "")
+                  for line in cls.findall("./lines/line"):
+                      key = (filename, int(line.get("number", "0")))
+                      hits = int(line.get("hits", "0"))
+                      merged_hits[key] = max(merged_hits.get(key, 0), hits)
+          tree = ET.parse(unit_path)
+          root = tree.getroot()
+          for cls in root.iter("class"):
+              filename = cls.get("filename", "")
+              for line in cls.findall("./lines/line"):
+                  key = (filename, int(line.get("number", "0")))
+                  line.set("hits", str(merged_hits.get(key, 0)))
+          tree.write("coverage.xml", encoding="utf-8", xml_declaration=True)
+          print(
+              f"Merged {len(merged_hits)} executable lines from unit and "
+              "integration coverage reports"
+          )
+          PY
       - name: Verify coverage report exists
         if: steps.select.outputs.scan == 'true'
         run: test -s coverage.xml
@@ -106,6 +150,7 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import urllib.error
           import urllib.parse
           import urllib.request
           from pathlib import Path
@@ -117,13 +162,27 @@ jobs:
               if line.startswith("sonar.projectKey=")
           )
           host = os.environ["SONAR_HOST_URL"].rstrip("/")
+
+          def fetch_json(path: str) -> dict | None:
+              request = urllib.request.Request(
+                  f"{host}{path}",
+                  headers={"Authorization": f"Bearer {os.environ['SONAR_TOKEN']}"},
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      return json.load(response)
+              except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+                  detail = ""
+                  if isinstance(exc, urllib.error.HTTPError):
+                      detail = exc.read().decode("utf-8", "replace")[:300]
+                  print(
+                      f"Sonar API unavailable for {path.split('?', 1)[0]}: "
+                      f"{exc} {detail}".rstrip()
+                  )
+                  return None
+
           query = urllib.parse.urlencode({"projectKey": project_key})
-          request = urllib.request.Request(
-              f"{host}/api/qualitygates/project_status?{query}",
-              headers={"Authorization": f"Bearer {os.environ['SONAR_TOKEN']}"},
-          )
-          with urllib.request.urlopen(request, timeout=30) as response:
-              payload = json.load(response)
+          payload = fetch_json(f"/api/qualitygates/project_status?{query}") or {}
           status = payload.get("projectStatus", {})
           print(f"Quality gate status: {status.get('status')}")
           for condition in status.get("conditions", []):
@@ -142,12 +201,7 @@ jobs:
                   "ps": "100",
               }
           )
-          issue_request = urllib.request.Request(
-              f"{host}/api/issues/search?{issue_query}",
-              headers={"Authorization": f"Bearer {os.environ['SONAR_TOKEN']}"},
-          )
-          with urllib.request.urlopen(issue_request, timeout=30) as response:
-              issue_payload = json.load(response)
+          issue_payload = fetch_json(f"/api/issues/search?{issue_query}") or {}
           print(f"New-code open issues: total={issue_payload.get('total', 0)}")
           for issue in issue_payload.get("issues", []):
               print(
@@ -165,12 +219,7 @@ jobs:
                   ),
               }
           )
-          measures_request = urllib.request.Request(
-              f"{host}/api/measures/component?{measures_query}",
-              headers={"Authorization": f"Bearer {os.environ['SONAR_TOKEN']}"},
-          )
-          with urllib.request.urlopen(measures_request, timeout=30) as response:
-              measures_payload = json.load(response)
+          measures_payload = fetch_json(f"/api/measures/component?{measures_query}") or {}
           for measure in (
               measures_payload.get("component", {}).get("measures", [])
           ):
@@ -186,12 +235,7 @@ jobs:
                   "ps": "100",
               }
           )
-          tree_request = urllib.request.Request(
-              f"{host}/api/measures/component_tree?{tree_query}",
-              headers={"Authorization": f"Bearer {os.environ['SONAR_TOKEN']}"},
-          )
-          with urllib.request.urlopen(tree_request, timeout=30) as response:
-              tree_payload = json.load(response)
+          tree_payload = fetch_json(f"/api/measures/component_tree?{tree_query}") or {}
           for component in tree_payload.get("components", []):
               measures = {
                   measure.get("metric"): measure.get("value")
