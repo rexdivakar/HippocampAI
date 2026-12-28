@@ -72,8 +72,19 @@ QDRANT_API_KEY=your-qdrant-cloud-api-key
 | `BM25_BACKEND` | str | `auto` (`rank-bm25` legacy alias) | BM25 implementation backend (`auto`, `fts5`, `rank-bm25`) |
 | `LEXICAL_DB_PATH` | str, optional | derived beside SQLite DB | Persistent FTS5 lexical SQLite database path |
 | `LEXICAL_CACHE_KIB` | int | `32768` | SQLite page cache budget for persistent lexical snapshots |
-| `ENABLE_SPAN_VECTORS` | bool | `false` | Opt-in derived child-span SQLite vector index (higher ingestion cost) |
-| `SPAN_VECTOR_DB_PATH` | str, optional | `<LEXICAL_DB_PATH>.spans.db` | Derived child-span vector database path when enabled |
+| `ENABLE_SPAN_VECTORS` | bool | `false` | Opt-in derived child-span vector index (Qdrant ANN production backend; legacy SQLite test fallback) |
+| `SPAN_VECTOR_BACKEND` | str | `qdrant` | `qdrant` (default tenant-filtered ANN) or deprecated `sqlite` exact small-scale/test fallback |
+| `SPAN_VECTOR_DB_PATH` | str, optional | `<LEXICAL_DB_PATH>.spans.db` | Legacy SQLite span-vector path / Qdrant state fallback path when enabled |
+| `SPAN_VECTOR_STATE_DB_PATH` | str, optional | derived `.spans.db` | Qdrant span-index durable checkpoint/outbox SQLite path |
+| `SPAN_VECTOR_COLLECTION` | str, optional | `<COLLECTION_FACTS>__span_vectors` | Dedicated Qdrant child-span collection name |
+| `SPAN_VECTOR_MODEL_ID` | str, optional | embedder/config model | Span embedding model signature (mismatch resets/rebuilds scope) |
+| `SPAN_VECTOR_MIN_SPAN_CHARS` | int | `1` | Minimum child-span text length indexed |
+| `QUERY_MAX_CHARS` | int | `4096` (hard ceiling `32768`) | Configurable query character budget (REST/MCP reject; retriever clips) |
+| `QUERY_MAX_TOKENS` | int | `512` (hard ceiling `2048`) | Configurable whitespace-token query budget |
+| `MAX_MEMORY_TEXT_CHARS` | int | `1000000` | Maximum ingestion/update memory text length (SDK/async/REST/MCP) |
+| `MULTI_HOP_MAX_SUBQUERIES` | int | `3` | Bounded independent multi-hop subquery/entity variants per decomposed query |
+| `MULTI_HOP_ENTITY_HOP` | bool | `true` | Enable pronoun/entity-conditioned variants and alias-resolved second hop |
+| `EVIDENCE_DIVERSITY_THRESHOLD` | float | `0.98` | Near-duplicate substring ratio threshold for production evidence-aware diversity |
 
 ### LLM Providers
 
@@ -96,6 +107,21 @@ Provider-specific keys (set as environment variables):
 | `TOP_K_QDRANT` | int | `200` | Candidates from vector search |
 | `TOP_K_FINAL` | int | `20` | Final results after reranking |
 | `RRF_K` | int | `60` | Reciprocal rank fusion constant |
+
+| `RERANK_MAX_PAIR_TOKENS` | int | `64` | Max pair tokens per reranker pair |
+| `RERANK_GATING` | bool | `false` | Opt-in calibrated pre-rerank confidence gate (skips cross-encoder on confident queries) |
+| `RERANK_PRE_CONFIDENCE_THRESHOLD` | float, optional | unset (uses packaged artifact threshold) | Explicit override threshold for rerank gating |
+| `RETRIEVAL_PROFILE` | str | `balanced` | `fast`, `balanced`, `deep` or `automatic` |
+
+Span-vector operational notes (Phase 38): enabling `ENABLE_SPAN_VECTORS=true`
+builds the dedicated Qdrant child-span collection and a durable SQLite
+checkpoint/outbox at `SPAN_VECTOR_STATE_DB_PATH`; span writes/deletes/reconciliation
+are verified before checkpoints advance, and metadata restore invalidates
+derived span/lexical checkpoints. Disabling the flag or deleting the derived
+Qdrant span collection/state SQLite file loses only rebuildable derived child
+vectors; parent memories, lexical state and hierarchy metadata remain
+authoritative. Legacy `SPAN_VECTOR_BACKEND=sqlite` is deprecated and intended
+only for tests/small reference use.
 
 ### Scoring Weights
 

@@ -231,6 +231,44 @@ Benchmark runs are isolated and disposable:
   semantics. Existing pending mutation rows remain compatible.
 
 
+### Phase 38 Qdrant span index, durable outbox, PG batch and calibration (no auth schema migration)
+
+- `ENABLE_SPAN_VECTORS=true` uses a dedicated Qdrant child-span collection
+  (default `<COLLECTION_FACTS>__span_vectors`, override `SPAN_VECTOR_COLLECTION`)
+  plus a derived SQLite state/outbox database (`SPAN_VECTOR_STATE_DB_PATH`,
+  fallback `SPAN_VECTOR_DB_PATH`/`<LEXICAL_DB_PATH>.spans.db`). The SQLite state
+  file creates `span_sync_state`, `span_index_outbox` and
+  `span_deletion_verifications` automatically on first open; it is derived and
+  rebuildable from parent Qdrant memories/change log. No auth/mutation/lexical
+  metadata migration (`0005` remains head) is required.
+- **Rollback**: set `ENABLE_SPAN_VECTORS=false` (or `SPAN_VECTOR_BACKEND=sqlite`
+  only for small test/reference use) and optionally delete the derived Qdrant
+  span collection and span-state SQLite file. Parent memories, lexical state and
+  hierarchy metadata remain intact; re-enabling rebuilds scopes via reconciliation.
+- **Collection recreation / model changes**: deleting/recreating the span
+  collection or changing embedding model/dimension/collection invalidates scope
+  checkpoints and purges stale span vectors; an existing Qdrant collection with
+  incompatible dimension fails loudly instead of mixing vectors.
+- **Backup/restore**: `hippocampai-metadata backup` optionally includes existing
+  derived `lexical`/`span_state` SQLite files in the checksum manifest, and
+  `restore` (also with `extra_sqlite` supplied programmatically) invalidates all
+  derived checkpoints/outbox/verification records afterwards so restored auth/
+  metadata cannot resurrect stale child spans. Immutable/external backups remain
+  operator-managed.
+- **PostgreSQL batch mutations** use existing `memory_mutations`,
+  `memory_entity_versions`, `memory_tenant_versions`, `memory_change_log`
+  tables in one transaction with advisory locks; no schema migration required.
+  PostgreSQL backup/restore via `pg_dump`/`pg_restore` remains as documented.
+- **Reranker gating config**: `RERANK_GATING` remains false by default; when
+  enabled, unset `RERANK_PRE_CONFIDENCE_THRESHOLD` consumes the packaged
+  actual-data SciFact calibration artifact threshold instead of a hard 0.995
+  override. Rollback is `RERANK_GATING=false`.
+- **Observability/readiness**: `MemoryClient.span_index_status()` and
+  `reconcile_span_index()` expose explicit readiness/outbox reconciliation; no
+  schema change for existing deployments. Tests: `tests/test_phase38_security_correctness.py`,
+  `tests/test_phase40_retrieval_intelligence.py`, optional live
+  `tests/test_phase38_postgres_batch.py`.
+
 ### Phase 37 lexical schema v3, span-vector index and correctness hardening
 
 - `lexical_docs` gains a nullable `session_id` column and

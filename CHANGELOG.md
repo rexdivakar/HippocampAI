@@ -2,6 +2,80 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-27 — Phase 38: security, scalable Qdrant span indexing, retrieval intelligence and recovery
+
+### Fixed / Security
+- **CodeQL #21/#22 bounded query parsing** (`retrieval/query_plan.py`):
+  ambiguous entity/conjunction regexes replaced with linear character/word
+  scanners; configurable `QUERY_MAX_CHARS`/`QUERY_MAX_TOKENS` clipping enforced
+  end-to-end and at REST/MCP request boundaries; Unicode/multilingual
+  preservation; adversarial length/punctuation/repetition/identifier tests and
+  bounded alias resolution. Configurable `MAX_MEMORY_TEXT_CHARS` ingestion limit
+  returns HTTP 400/ValidationError instead of unbounded writes.
+- **Production Qdrant child-span ANN index** (`hierarchy/span_index.py`):
+  tenant-filtered dedicated Qdrant span collection, deterministic point IDs,
+  exact offsets/SHA-256/provenance/model/dimension/schema payloads, batch upsert,
+  parent hydration, multi-span grouping/search and model/dimension mismatch
+  rejection. Replaces SQLite brute-force search as the production backend;
+  legacy `SpanVectorIndex` retained only as deprecated small-scale/test fallback.
+- **Independent durable span-index state/outbox** (`hierarchy/span_index_state.py`):
+  scoped checkpoints, model signatures, leases/fencing tokens, CAS advancement,
+  retryable outbox with dead-letter visibility/retry, contiguous event sync,
+  vetted fetch semantics (uncertain fetches never become deletions), fenced
+  rebuilds, collection-recreation invalidation, verified deletions, hard-forget
+  outbox scrubbing, cross-tenant isolation and tombstone/absent-parent
+  no-resurrection reconciliation.
+- **Backup/restore derived-state safety** (`deployment/metadata.py`, CLI):
+  optional checksummed `lexical`/`span_state` SQLite backups; restore validates
+  and then invalidates derived checkpoints, outbox rows and verification records
+  so stale child spans cannot survive or resurrect; CLI passes derived paths.
+- **True PostgreSQL batch mutations** (`consistency/postgres_store.py`):
+  `batch_mutations_supported=True`; `begin_create_operations_batch` and
+  `complete_operations_batch` execute in one transaction with sorted advisory
+  memory locks, full lease/fencing/version/idempotency validation and rollback on
+  mismatch. Local disposable PostgreSQL integration test added; CI confirmation
+  pending.
+
+### Added / Changed
+- **Unified span-index configuration/lifecycle**: `SpanIndexSettings`/
+  `build_span_vector_index` shared across SDK, REST/async service and MCP;
+  explicit readiness/status helpers, startup outbox reconciliation and
+  deletion-workflow verification/scrubbing.
+- **Retrieval intelligence**: bounded genuine independent subquery searches,
+  pronoun/entity-conditioned variants, alias-resolved second-hop retrieval,
+  normalized RRF evidence fusion with provenance, entity-alias bonus,
+  production evidence-aware diversity ordering, and multi-span context packing
+  using authoritative child-span character ranges (`preferred_span_ranges`,
+  context-assembler budget retry/provenance).
+- **Actual held-out reranker calibration**: `bench/calibrate_reranker.py`
+  supports local BEIR SciFact with official train fit/threshold split and
+  official test held-out validation; packaged/runtime artifact replaced with
+  actual-data provenance (500 docs, 45 fit / 15 threshold / 30 held-out; Brier
+  0.1985, ECE 0.2548, threshold 0.65 at 1.00 selection precision / 33.3% skip).
+  `RERANK_GATING` remains default false; `RERANK_PRE_CONFIDENCE_THRESHOLD`
+  default is now `None` when gating is enabled.
+- **Ingestion/query optimizations**: precompiled entity/fact/category/
+  relationship/importance patterns; sound literal/whole-word hints for
+  injection and category/topic checks; shallow categorizer copy; `MAX(rowid)`
+  lexical eviction check; linear identifier scanner skipping pure-alpha prose;
+  batched tombstone precheck; lighter batch identity/digests; debug-level
+  missing graph relationship logs; graph/FTS/embedding hot-path reductions.
+  `bench/latency_breakdown.py` added with controlled CPU/MPS/load/gating/stage
+  diagnostics.
+- Clean-commit actual-dataset certification (commit `9a8714c`, `dirty=False`):
+  LongMemEval-S full Recall@5 0.9522 / Recall@20 0.9925 / complete evidence@5
+  0.9085 / complete session@5 0.8915 / returned-evidence complete@5 0.4468 /
+  context 3950 tokens / P50-P95 83.5-218.2 ms / ingestion 97.9 rec/s (102.2 on
+  an intermediate identical-ingestion commit); LoCoMo full Recall@5 0.6103
+  (multi-hop 0.3580) / Recall@20 0.6813 / complete evidence@5 0.5666 / P50-P95
+  49.8-61.2 ms / ingestion 250.7 rec/s; zero failed queries/samples.
+  Artifacts: `docs/benchmarks/phase38-certification/`, narrative
+  `docs/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md`, ADR 0011,
+  contextual updates in checklist/README/config/migration docs. P95, LoCoMo
+  recall/multi-hop, completeness, final-run ingestion >=100 and
+  span-vectors-enabled full certification remain unmet/pending and are reported
+  honestly.
+
 ## 2026-12-27 — Phase 37: correctness, lexical checkpoint integrity and retrieval intelligence
 
 ### Fixed
