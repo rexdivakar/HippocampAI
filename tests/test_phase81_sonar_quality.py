@@ -678,3 +678,256 @@ def test_postgres_lifecycle_state_helpers_cover_filters_and_purge():
     assert removed["feedback"] == 2
     assert len(removed) == 6
     assert store.stats() == {"feedback": 4}
+
+
+def _client_stub():
+    from types import SimpleNamespace
+
+    from hippocampai.client import MemoryClient
+
+    client = MemoryClient.__new__(MemoryClient)
+    client.config = SimpleNamespace(collection_facts="facts", collection_prefs="prefs")
+    return client
+
+
+def test_client_export_user_data_includes_artifacts_and_skips_unowned_rows():
+    from types import SimpleNamespace
+
+    client = _client_stub()
+
+    class _Qdrant:
+        def __init__(self):
+            self.calls = 0
+
+        def scroll(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return [
+                    {"id": "m1", "payload": {"id": "m1", "user_id": "u1", "text": "one"}},
+                    {"id": "m2", "payload": {"id": "m2", "user_id": "other", "text": "no"}},
+                    {"id": "", "payload": {}},
+                ]
+            return [
+                {"id": "m1", "payload": {"id": "m1", "user_id": "u1", "text": "dup"}},
+                {"id": "m3", "payload": {"id": "m3", "text": "no-user"}},
+            ]
+
+    class _Belief:
+        def model_dump(self, mode="json"):
+            return {"id": "b1"}
+
+    class _FeedbackEvent:
+        def model_dump(self, mode="json"):
+            return {"id": "f1"}
+
+    client.qdrant = _Qdrant()
+    client.truth_maintenance = SimpleNamespace(get_user_beliefs=lambda uid: [_Belief()])
+    client.feedback_manager = SimpleNamespace(
+        get_user_feedback_events=lambda uid, limit=10000: [_FeedbackEvent()]
+    )
+    client.graph = SimpleNamespace(export_to_dict=lambda user_id: {"nodes": []})
+    bitemporal_store = SimpleNamespace(
+        qdrant=SimpleNamespace(
+            scroll_all=lambda **kwargs: [{"payload": {"id": "fact-1"}}]
+        ),
+        collection_name="bitemporal",
+    )
+    client._get_bitemporal_store = lambda: bitemporal_store
+    result = client.export_user_data("u1")
+    assert result["schema"] == "hippocampai-user-export-v1"
+    assert [item["id"] for item in result["memories"]] == ["m1", "m3"]
+    assert result["beliefs"] == [{"id": "b1"}]
+    assert result["feedback"] == [{"id": "f1"}]
+    assert result["bitemporal_facts"] == [{"id": "fact-1"}]
+
+
+def test_client_export_user_data_handles_legacy_scroll_and_artifact_errors():
+    from types import SimpleNamespace
+
+    client = _client_stub()
+
+    class _LegacyQdrant:
+        def scroll(self, **kwargs):
+            if "include_deleted" in kwargs:
+                raise TypeError("legacy signature")
+            return [{"id": "legacy", "payload": {"id": "legacy", "user_id": "u1"}}]
+
+    class _Boom:
+        def __getattr__(self, name):
+            raise RuntimeError("artifact unavailable")
+
+    client.qdrant = _LegacyQdrant()
+    client.truth_maintenance = SimpleNamespace(
+        get_user_beliefs=lambda uid: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+    client.feedback_manager = SimpleNamespace(
+        get_user_feedback_events=lambda uid, limit=10000: (_ for _ in ()).throw(
+            RuntimeError("boom")
+        )
+    )
+    client.graph = _Boom()
+    client._get_bitemporal_store = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
+    result = client.export_user_data("u1")
+    assert [item["id"] for item in result["memories"]] == ["legacy"]
+    assert result["beliefs"] == []
+    assert result["feedback"] == []
+    assert result["graph"] == {}
+    assert result["bitemporal_facts"] == []
+
+
+def test_client_forget_user_data_scrubs_all_artifacts_and_counts_failures():
+    from types import SimpleNamespace
+
+    client = _client_stub()
+
+    class _Qdrant:
+        def scroll(self, **kwargs):
+            if kwargs["collection_name"] == "facts":
+                return [
+                    {"id": "m1", "payload": {"id": "m1", "user_id": "u1"}},
+                    {"id": "m2", "payload": {"id": "m2", "user_id": "other"}},
+                ]
+            return [{"id": "m3", "payload": {"id": "m3", "user_id": "u1"}}]
+
+    removed: dict[str, int] = {}
+    client.qdrant = _Qdrant()
+    client.mutation_coordinator = SimpleNamespace(
+        list_tombstones=lambda user_id: [SimpleNamespace(memory_id="m4")],
+        is_tombstoned=lambda memory_id: memory_id == "m4",
+        store=SimpleNamespace(scrub_memory=lambda memory_id, user_id: None),
+    )
+
+    def _delete(memory_id, **kwargs):
+        if memory_id == "m3":
+            raise RuntimeError("delete failed")
+        if memory_id == "m4":
+            return False
+        return True
+
+    client._delete_memory = _delete
+    client.retriever = SimpleNamespace(
+        remove_from_corpus=lambda ids, collection, user_id=None: None
+    )
+    client.lifecycle_store = SimpleNamespace(delete_all_user_state=lambda uid: 5)
+    client.truth_maintenance = SimpleNamespace(forget_memory=lambda mid, reason=None: None)
+    client.feedback_manager = SimpleNamespace(remove_memory=lambda mid: None)
+    store = SimpleNamespace(
+        qdrant=SimpleNamespace(scroll_all=lambda **kwargs: []),
+        collection_name="bitemporal",
+        forget_user=lambda uid: 2,
+    )
+    client._get_bitemporal_store = lambda: store
+    client.telemetry = SimpleNamespace(forget_user=lambda uid: None)
+    client.kv_store = SimpleNamespace(delete_user=lambda uid: None)
+    result = client.forget_user_data("u1")
+    assert result["memories_forgotten"] == 2
+    assert result["memories_failed"] == 1
+    assert result["lifecycle_rows_removed"] == 5
+    assert result["bitemporal_facts_removed"] == 2
+    with pytest.raises(ValueError, match="user_id is required"):
+        client.forget_user_data("")
+    dead = _client_stub()
+    dead.qdrant = _Qdrant()
+    dead.mutation_coordinator = None
+    dead._delete_memory = lambda *args, **kwargs: True
+    dead.retriever = SimpleNamespace(remove_from_corpus=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("gone")))
+    dead.lifecycle_store = None
+    dead.truth_maintenance = None
+    dead.feedback_manager = None
+    dead._get_bitemporal_store = lambda: (_ for _ in ()).throw(RuntimeError("missing"))
+    dead.telemetry = None
+    dead.kv_store = SimpleNamespace(delete_user=lambda uid: (_ for _ in ()).throw(RuntimeError("gone")))
+    fallback = dead.forget_user_data("u1")
+    assert fallback["memories_forgotten"] == 2
+
+
+def test_hierarchy_preferred_span_legacy_paths_cover_truncation_and_overlap():
+    from hippocampai.hierarchy import select_hierarchy_excerpt
+
+    text = "abcdefghij" * 4
+    nodes = [
+        {"node_id": "n0", "char_start": 0, "char_end": 20},
+        {"node_id": "n1", "char_start": 15, "char_end": 35},
+    ]
+    payload = {
+        "text": text,
+        "hierarchy": {"memory_id": "m1", "nodes": nodes},
+    }
+    selection = select_hierarchy_excerpt(
+        payload,
+        "abcdef",
+        18,
+        preferred_span_ids=["n0"],
+    )
+    assert selection is not None
+    excerpt, provenance = selection
+    assert len(excerpt) <= 18
+    assert provenance["truncated_span"] is True
+    assert provenance["hierarchy_source"] == "preferred_span_vector"
+
+    payload_overlap = {
+        "text": text,
+        "hierarchy": {"memory_id": "m1", "nodes": nodes},
+    }
+    selection2 = select_hierarchy_excerpt(
+        payload_overlap,
+        "abcdef",
+        40,
+        preferred_span_ids=["n0", "n1"],
+    )
+    assert selection2 is not None
+    excerpt2, provenance2 = selection2
+    assert provenance2["selected_span_ids"] == ["n0", "n1"]
+    assert "abcdefghij" in excerpt2
+
+
+def test_prometheus_fallback_parser_covers_counters_gauges_histograms_and_malformed():
+    from hippocampai import telemetry_export
+
+    exposition = "\n".join(
+        [
+            "# TYPE requests_total counter",
+            'requests_total{path="/x",note="a\\"b",escaped="n\\ntab\\t"} 4',
+            "requests_total_total 2",
+            "# TYPE temperature gauge",
+            "temperature 3.5",
+            "# TYPE latency histogram",
+            'latency_bucket{le="0.1"} 1',
+            'latency_bucket{le="0.5"} 3',
+            'latency_bucket{le="+Inf"} 4',
+            "latency_sum 0.9",
+            "latency_count 4",
+            "no_type_metric 2",
+            "malformed{unclosed 1",
+            "# TYPE ignored_only",
+            "bad_value gauge NaN",
+        ]
+    )
+    metrics = telemetry_export._prometheus_text_to_otlp_metrics_fallback(
+        exposition, "123456"
+    )
+    names = {metric["name"] for metric in metrics}
+    assert "requests_total" in names
+    assert "requests_total_total" in names
+    assert "temperature" in names
+    assert "latency" in names
+    payload = telemetry_export.prometheus_text_to_otlp_metrics(
+        exposition,
+        service_name="svc",
+        service_version="1.2.3",
+        extra_resource_attributes={"env": "test"},
+    )
+    assert payload["resourceMetrics"][0]["resource"]["attributes"]
+    assert payload["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+    assert (
+        telemetry_export._prometheus_text_to_otlp_metrics_fallback("", "1") == []
+    )
+    assert telemetry_export._split_prometheus_sample_line("# comment") is None
+    assert telemetry_export._split_prometheus_sample_line("badline") is None
+    name, labels = telemetry_export._parse_metric_token('metric{a="x",b=y}')
+    assert name == "metric"
+    assert labels == {"a": "x", "b": "y"}
+    assert telemetry_export._parse_metric_token("metric{unterminated") == (
+        "metric",
+        {},
+    )
