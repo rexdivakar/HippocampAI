@@ -24,6 +24,7 @@ from hippocampai.deployment.store_backup import (
     backup_all_stores,
     resolve_derived_sqlite_paths,
     restore_all_stores,
+    rollback_restore_staging,
 )
 
 __all__ = [
@@ -42,6 +43,7 @@ __all__ = [
     "resolve_deployment_profile",
     "resolve_derived_sqlite_paths",
     "restore_all_stores",
+    "rollback_restore_staging",
     "restore_metadata",
     "restore_postgres_metadata",
     "rollback_metadata",
