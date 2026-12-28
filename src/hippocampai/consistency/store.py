@@ -851,7 +851,7 @@ class MutationStore:
                 event_index += 1
                 continue
             record.status = "completed"
-            record.result = json.loads(result_json) if result_json else None
+            record.result = completion.get("result")
             record.completed_at = now_dt
             record.updated_at = now_dt
             record.tenant_version = event_meta[event_index][0]

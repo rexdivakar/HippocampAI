@@ -20,8 +20,32 @@ HIERARCHY_SCHEMA_VERSION = 1
 DEFAULT_SPAN_CHARS = 1200
 DEFAULT_SPAN_OVERLAP = 120
 MAX_SPANS_PER_MEMORY = 128
+DEFAULT_EXCERPT_MAX_SPANS = 8
+MAX_EXCERPT_QUERY_TERMS = 64
+_EXCERPT_GAP = "\n...\n"
 _SPEAKER_RE = re.compile(r"^(?:\[[^\]]+\]\s*)?([A-Za-z][A-Za-z0-9 _.\-]{0,40}):\s*")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _bounded_query_terms(query: str) -> set[str]:
+    """Extract deterministic, bounded query terms for excerpt scoring."""
+    terms = {
+        token
+        for token in re.findall(r"[a-z0-9_]{3,}", (query or "").casefold())
+        if token
+    }
+    if len(terms) > MAX_EXCERPT_QUERY_TERMS:
+        terms = set(
+            sorted(terms, key=lambda token: (-len(token), token))[:MAX_EXCERPT_QUERY_TERMS]
+        )
+    return terms
+
+
+def _query_term_matches(term: str, folded_piece: str) -> bool:
+    """Bounded exact/prefix match supporting simple morphological variants."""
+    if term in folded_piece:
+        return True
+    return len(term) >= 5 and term[:6] in folded_piece
 
 
 def _span_node_id(memory_id: str, index: int) -> str:
@@ -327,6 +351,51 @@ def attach_hierarchy_metadata(
     return True
 
 
+def _layout_selected_spans(
+    text: str,
+    valid_nodes: list[dict[str, Any]],
+    selected_indices: set[int],
+) -> tuple[list[tuple[int, int, int, str]], int]:
+    """Lay out selected source slices in source order with explicit gap markers.
+
+    Returns ``(entries, total_chars)`` where each entry is
+    ``(node_index, char_start, char_end, separator)``. Ranges never overlap,
+    and contiguous single-character separators (such as newlines) are copied
+    from the raw text so contiguous excerpts remain exact source slices.
+    """
+    ordered = sorted(
+        selected_indices,
+        key=lambda idx: (
+            int(valid_nodes[idx]["char_start"]),
+            int(valid_nodes[idx]["char_end"]),
+            idx,
+        ),
+    )
+    layout: list[tuple[int, int, int, str]] = []
+    previous_end: Optional[int] = None
+    total_chars = 0
+    for idx in ordered:
+        node = valid_nodes[idx]
+        start = int(node["char_start"])
+        end = int(node["char_end"])
+        if end <= start:
+            continue
+        if previous_end is not None and start < previous_end:
+            continue
+        separator = ""
+        if previous_end is not None:
+            if start == previous_end:
+                separator = ""
+            elif start == previous_end + 1 and text[previous_end:start]:
+                separator = text[previous_end:start]
+            elif start > previous_end:
+                separator = _EXCERPT_GAP
+        total_chars += len(separator) + (end - start)
+        layout.append((idx, start, end, separator))
+        previous_end = end
+    return layout, total_chars
+
+
 def select_hierarchy_excerpt(
     payload: dict[str, Any],
     query: str,
@@ -335,8 +404,15 @@ def select_hierarchy_excerpt(
     max_span_chars: int = DEFAULT_SPAN_CHARS,
     preferred_span_ids: Optional[list[str]] = None,
     preferred_span_ranges: Optional[list[dict[str, Any]]] = None,
+    max_excerpt_spans: int = DEFAULT_EXCERPT_MAX_SPANS,
 ) -> Optional[tuple[str, dict[str, Any]]]:
     """Select compact evidence span(s) and selectively expand adjacent parent context.
+
+    Query-relevant positive spans are packed in score order (with contiguous
+    neighbor preference and index tie-breaks) up to ``max_excerpt_spans`` and
+    the character budget; remaining budget then fills adjacent sibling context.
+    Non-contiguous slices are joined with ``\\n...\\n`` without ever splitting a
+    source span.
 
     Returns ``(excerpt, provenance)`` or None when no valid hierarchy is
     available (callers fall back to query-window truncation).
@@ -370,20 +446,17 @@ def select_hierarchy_excerpt(
     if not valid_nodes:
         return None
     valid_nodes.sort(key=lambda item: (int(item["char_start"]), int(item["char_end"])))
-    query_terms = {
-        token
-        for token in re.findall(r"[a-z0-9_]{3,}", (query or "").casefold())
-        if token
-    }
+    query_terms = _bounded_query_terms(query)
 
     def _span_score(index: int) -> float:
         node = valid_nodes[index]
         piece = text[int(node["char_start"]) : int(node["char_end"])].casefold()
         if not query_terms:
             return -float(index)
-        # Query terms are pre-tokenized; substring checks avoid re-tokenizing
-        # every turn span on long session memories for each candidate result.
-        hits = sum(1 for term in query_terms if term in piece)
+        # Query terms are pre-tokenized and bounded; substring/prefix checks
+        # avoid re-tokenizing every turn span on long session memories for each
+        # candidate result.
+        hits = sum(1 for term in query_terms if _query_term_matches(term, piece))
         return float(hits) + 0.01 * (hits > 0)
 
     scores = [_span_score(index) for index in range(len(valid_nodes))]
@@ -568,21 +641,132 @@ def select_hierarchy_excerpt(
                 provenance["root_node_id"] = (hierarchy.get("root_node") or {}).get("node_id")
                 return joined, provenance
     best_index = max(range(len(valid_nodes)), key=lambda idx: (scores[idx], -idx))
-    selected = {best_index}
-    selected_ids = [valid_nodes[best_index]["node_id"]]
-    start = int(valid_nodes[best_index]["char_start"])
-    end = int(valid_nodes[best_index]["char_end"])
+    best_node = valid_nodes[best_index]
+    best_id = str(best_node.get("node_id"))
+    start = int(best_node["char_start"])
+    end = int(best_node["char_end"])
     if end - start > max_chars:
         window = _best_char_window(text[start:end], query_terms, max_chars)
         window_start = start + window[0]
-        return text[window_start : window_start + len(window[1])], {
-            "selected_span_ids": selected_ids,
+        window_end = window_start + len(window[1])
+        return text[window_start:window_end], {
+            "selected_span_ids": [best_id],
             "expanded_to_parent_context": False,
             "span_count": 1,
             "truncated_span": True,
             "char_start": window_start,
-            "char_end": window_start + len(window[1]),
+            "char_end": window_end,
+            "char_ranges": [[window_start, window_end]],
+            "multi_span_joined": False,
+            "hierarchy_source": "hierarchy_spans",
+            "session_node_id": hierarchy.get("session_node_id"),
+            "root_node_id": (hierarchy.get("root_node") or {}).get("node_id"),
         }
+    if scores[best_index] > 0:
+        span_cap = max(1, int(max_excerpt_spans))
+        packed: set[int] = {best_index}
+
+        def _overlaps_packed(index: int) -> bool:
+            node = valid_nodes[index]
+            node_start = int(node["char_start"])
+            node_end = int(node["char_end"])
+            for other_index in packed:
+                other = valid_nodes[other_index]
+                other_start = int(other["char_start"])
+                other_end = int(other["char_end"])
+                if node_start < other_end and node_end > other_start:
+                    return True
+            return False
+
+        def _try_pack(index: int) -> bool:
+            if index in packed or len(packed) >= span_cap:
+                return False
+            if _overlaps_packed(index):
+                return False
+            trial = packed | {index}
+            _trial_layout, trial_total = _layout_selected_spans(text, valid_nodes, trial)
+            if trial_total > max_chars:
+                return False
+            packed.add(index)
+            return True
+
+        positive_candidates = [
+            index
+            for index in range(len(valid_nodes))
+            if index != best_index and scores[index] > 0
+        ]
+        # Positive-overlap evidence comes first, with higher overlap and nearby
+        # session context preferred; index makes ties deterministic.
+        positive_candidates.sort(
+            key=lambda index: (-scores[index], abs(index - best_index), index)
+        )
+        for index in positive_candidates:
+            if len(packed) >= span_cap:
+                break
+            _try_pack(index)
+
+        # Fill remaining budget with adjacent sibling context only after all
+        # useful positive-overlap spans have been considered.
+        while len(packed) < span_cap:
+            boundary: set[int] = set()
+            for index in packed:
+                if index - 1 >= 0 and index - 1 not in packed:
+                    boundary.add(index - 1)
+                if index + 1 < len(valid_nodes) and index + 1 not in packed:
+                    boundary.add(index + 1)
+            if not boundary:
+                break
+            added = False
+            for index in sorted(
+                boundary,
+                key=lambda candidate: (
+                    -scores[candidate],
+                    abs(candidate - best_index),
+                    candidate,
+                ),
+            ):
+                if _try_pack(index):
+                    added = True
+                    break
+            if not added:
+                break
+
+        layout, _ = _layout_selected_spans(text, valid_nodes, packed)
+        packed_pieces: list[str] = []
+        packed_ranges: list[list[int]] = []
+        packed_ids: list[str] = []
+        for index, node_start, node_end, separator in layout:
+            if separator:
+                packed_pieces.append(separator)
+            packed_pieces.append(text[node_start:node_end])
+            packed_ranges.append([node_start, node_end])
+            packed_ids.append(str(valid_nodes[index].get("node_id")))
+        joined = "".join(packed_pieces)
+        contiguous = len(packed_ranges) == 1 or all(
+            packed_ranges[i + 1][0] <= packed_ranges[i][1] + 1
+            for i in range(len(packed_ranges) - 1)
+        )
+        packed_provenance: dict[str, Any] = {
+            "selected_span_ids": packed_ids,
+            "expanded_to_parent_context": any(
+                index != best_index for index, *_rest in layout
+            ),
+            "span_count": len(packed_ids),
+            "truncated_span": False,
+            "char_ranges": packed_ranges,
+            "multi_span_joined": len(packed_ids) > 1 and not contiguous,
+            "hierarchy_source": "hierarchy_spans",
+        }
+        if contiguous:
+            packed_provenance["char_start"] = min(r[0] for r in packed_ranges)
+            packed_provenance["char_end"] = max(r[1] for r in packed_ranges)
+        packed_provenance["session_node_id"] = hierarchy.get("session_node_id")
+        packed_provenance["root_node_id"] = (hierarchy.get("root_node") or {}).get("node_id")
+        return joined, packed_provenance
+    # No query terms hit: retain deterministic best-index selection and expand
+    # contiguous adjacent sibling spans within the budget.
+    selected = {best_index}
+    selected_ids = [best_node["node_id"]]
     # Expand to adjacent sibling spans (parent/session context) only while
     # the combined excerpt stays inside the requested character budget.
     left = best_index - 1
@@ -621,6 +805,9 @@ def select_hierarchy_excerpt(
         "truncated_span": False,
         "char_start": start,
         "char_end": end,
+        "char_ranges": [[start, end]],
+        "multi_span_joined": False,
+        "hierarchy_source": "hierarchy_spans",
         "session_node_id": hierarchy.get("session_node_id"),
         "root_node_id": (hierarchy.get("root_node") or {}).get("node_id"),
     }
@@ -637,6 +824,7 @@ def select_text_hierarchy_excerpt(
     max_span_chars: int = DEFAULT_SPAN_CHARS,
     preferred_span_ids: Optional[list[str]] = None,
     preferred_span_ranges: Optional[list[dict[str, Any]]] = None,
+    max_excerpt_spans: int = DEFAULT_EXCERPT_MAX_SPANS,
 ) -> Optional[tuple[str, dict[str, Any]]]:
     """Deterministic span selection directly from raw text.
 
@@ -675,6 +863,7 @@ def select_text_hierarchy_excerpt(
         max_chars,
         preferred_span_ids=preferred_span_ids,
         preferred_span_ranges=preferred_span_ranges,
+        max_excerpt_spans=max_excerpt_spans,
     )
     if selected is None:
         return None
@@ -686,6 +875,16 @@ def select_text_hierarchy_excerpt(
 def _best_char_window(segment: str, query_terms: set[str], max_chars: int) -> tuple[int, str]:
     if len(segment) <= max_chars:
         return 0, segment
+
+    def _score_tokens(tokens: set[str]) -> float:
+        hits = 0
+        for term in query_terms:
+            if term in tokens:
+                hits += 1
+            elif len(term) >= 5 and any(token.startswith(term[:6]) for token in tokens):
+                hits += 1
+        return float(hits)
+
     units = [line for line in segment.splitlines() if line.strip()] or [segment]
     best = (0, segment[:max_chars])
     best_score = -1.0
@@ -694,7 +893,7 @@ def _best_char_window(segment: str, query_terms: set[str], max_chars: int) -> tu
         candidate = f"{current}\n{unit}".strip() if current else unit
         if len(candidate) > max_chars and current:
             tokens = set(re.findall(r"[a-z0-9_]{3,}", current.casefold()))
-            score = float(len(tokens & query_terms))
+            score = _score_tokens(tokens)
             if score > best_score:
                 best_score, best = score, (segment.find(current), current)
             current = unit
@@ -703,7 +902,7 @@ def _best_char_window(segment: str, query_terms: set[str], max_chars: int) -> tu
             for offset in range(0, len(candidate), max(1, max_chars // 2)):
                 piece = candidate[offset : offset + max_chars]
                 tokens = set(re.findall(r"[a-z0-9_]{3,}", piece.casefold()))
-                score = float(len(tokens & query_terms))
+                score = _score_tokens(tokens)
                 if score > best_score:
                     best_score = score
                     best = (offset, piece)
@@ -712,7 +911,7 @@ def _best_char_window(segment: str, query_terms: set[str], max_chars: int) -> tu
             current = candidate
     if current:
         tokens = set(re.findall(r"[a-z0-9_]{3,}", current.casefold()))
-        score = float(len(tokens & query_terms))
+        score = _score_tokens(tokens)
         if score > best_score:
             start = segment.rfind(current)
             best = (max(0, start), current)

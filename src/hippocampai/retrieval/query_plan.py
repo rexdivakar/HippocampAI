@@ -159,6 +159,144 @@ _SIMPLE_AND_CUES = frozenset(
     }
 )
 
+# Query-shape cues for aggregative / multi-evidence questions that are not
+# explicit comparisons or conjunction decompositions (e.g. "What activities
+# does Melanie partake in?", "Where has Melanie camped?"). These only enable
+# bounded cheap facet retrieval variants; they never increase cross-encoder
+# pair budgets globally.
+_AGGREGATION_PLURAL_NOUNS = frozenset(
+    {
+        "activities",
+        "hobbies",
+        "interests",
+        "books",
+        "items",
+        "events",
+        "places",
+        "cities",
+        "countries",
+        "people",
+        "subjects",
+        "ways",
+        "changes",
+        "symbols",
+        "instruments",
+        "artists",
+        "bands",
+        "pets",
+        "names",
+        "foods",
+        "sports",
+        "movies",
+        "shows",
+        "things",
+        "languages",
+        "skills",
+        "classes",
+        "courses",
+        "tools",
+        "games",
+        "songs",
+        "topics",
+        "achievements",
+        "challenges",
+        "traditions",
+        "holidays",
+        "trips",
+        "vacations",
+        "children",
+        "kids",
+        "festivals",
+        "concerts",
+        "competitions",
+    }
+)
+_AGGREGATION_CUES = (
+    "both",
+    "shared",
+    "together",
+    "in common",
+    "what activities",
+    "where has",
+    "who supports",
+    "what are some",
+    "what types",
+    "which cities",
+    "which events",
+    "what symbols",
+    "what instruments",
+    "what artist",
+    "what people",
+    "what subjects",
+)
+_FACET_STOP = frozenset(
+    {
+        "what",
+        "who",
+        "when",
+        "where",
+        "why",
+        "how",
+        "which",
+        "whom",
+        "whose",
+        "does",
+        "do",
+        "did",
+        "has",
+        "have",
+        "had",
+        "is",
+        "are",
+        "was",
+        "were",
+        "will",
+        "would",
+        "can",
+        "could",
+        "should",
+        "the",
+        "a",
+        "an",
+        "to",
+        "of",
+        "in",
+        "on",
+        "at",
+        "for",
+        "with",
+        "about",
+        "from",
+        "by",
+        "as",
+        "and",
+        "or",
+        "but",
+        "that",
+        "this",
+        "these",
+        "those",
+        "she",
+        "he",
+        "they",
+        "her",
+        "his",
+        "their",
+        "them",
+        "him",
+        "you",
+        "it",
+        "its",
+        "s",
+        "t",
+        "recently",
+        "often",
+        "ever",
+        "some",
+        "any",
+    }
+)
+
 
 @dataclass(frozen=True)
 class QueryPlan:
@@ -170,6 +308,8 @@ class QueryPlan:
     comparison: bool = False
     knowledge_update: bool = False
     has_pronouns: bool = False
+    aggregation: bool = False
+    facet_queries: list[str] = field(default_factory=list)
 
     @property
     def scoring_temporal_terms(self) -> list[str]:
@@ -214,6 +354,8 @@ class QueryPlan:
             "comparison": self.comparison,
             "knowledge_update": self.knowledge_update,
             "has_pronouns": self.has_pronouns,
+            "aggregation": self.aggregation,
+            "facet_queries": list(self.facet_queries),
             "requires_deeper_rerank": self.requires_deeper_rerank,
         }
 
@@ -484,6 +626,15 @@ def _entities(query: str) -> list[str]:
         while words and words[0].casefold() in _SENTENCE_START_STOP:
             words.pop(0)
         cleaned = " ".join(words).strip(" ,.;:")
+        # Normalize possessives so alias/entity-conditioned lookups match the
+        # canonical name in evidence ("Caroline's" -> "Caroline", "kids'" -> "kids").
+        if cleaned:
+            last = cleaned.split()[-1]
+            if last.casefold().endswith("'s") or last.casefold().endswith("’s"):
+                tail = cleaned[: -2]
+                cleaned = tail
+            elif last.endswith("'") and len(last) > 1:
+                cleaned = cleaned[:-1]
         if not cleaned or cleaned.casefold() == "i":
             continue
         # Ignore single-letter or all-uppercase generic cue tokens.
@@ -578,6 +729,54 @@ def _temporal_terms(query: str) -> list[str]:
     return terms
 
 
+def _facet_queries(
+    original: str,
+    entities: list[str],
+    tokens: list[tuple[str, int, int]],
+    *,
+    aggregation: bool,
+    comparison: bool,
+) -> list[str]:
+    """Build bounded entity/focus query variants for multi-evidence questions."""
+    if not (aggregation or comparison):
+        return []
+    content: list[str] = []
+    seen: set[str] = set()
+    for word, _start, _end in tokens:
+        if len(word) < 2 or word in _FACET_STOP:
+            continue
+        if word.isdigit():
+            continue
+        folded = word.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        content.append(word)
+        if len(content) >= 8:
+            break
+    variants: list[str] = []
+    for entity in entities[:2]:
+        entity_words = [
+            word for word in entity.split() if len(word) >= 2 and word.casefold() not in _FACET_STOP
+        ]
+        if not entity_words:
+            continue
+        folded_entity = {word.casefold() for word in entity_words}
+        rest = [word for word in content if word.casefold() not in folded_entity]
+        if not rest:
+            continue
+        variant = " ".join([*entity_words, *rest[:5]])
+        if variant.casefold() != " ".join(original.casefold().split()):
+            variants.append(variant)
+        if len(variants) >= 2:
+            break
+    if not variants:
+        focus = " ".join(content[:6])
+        if focus and focus.casefold() != " ".join(original.casefold().split()):
+            variants.append(focus)
+    return variants
+
+
 def analyze_query(
     query: str,
     *,
@@ -593,19 +792,35 @@ def analyze_query(
     comparison = _mentions_any(tokens, _MULTI_HOP_CUES) or _find_token_phrase(
         tokens, ("vs",)
     )
+    words = [word for word, _start, _end in tokens]
+    aggregation = (
+        comparison
+        or any(word in _AGGREGATION_PLURAL_NOUNS for word in words)
+        or _mentions_any(tokens, _AGGREGATION_CUES)
+    )
     multi_hop = comparison or len(subqueries) > 1
     temporal = _temporal_terms(original)
     update = _mentions_any(tokens, _UPDATE_CUES)
     pronouns = any(word in _PRONOUNS for word, _start, _end in tokens)
+    entities = _entities(original)
+    facets = _facet_queries(
+        original,
+        entities,
+        tokens,
+        aggregation=aggregation,
+        comparison=comparison,
+    )
     return QueryPlan(
         original=original,
         subqueries=subqueries,
-        entities=_entities(original),
+        entities=entities,
         temporal_terms=temporal,
         multi_hop=multi_hop,
         comparison=comparison,
         knowledge_update=update,
         has_pronouns=pronouns,
+        aggregation=aggregation,
+        facet_queries=facets,
     )
 
 
@@ -693,8 +908,16 @@ def choose_evidence_aware_order(
             if normalized == previous:
                 duplicate = True
                 break
-            shorter, longer = sorted((normalized, previous), key=len)
-            if shorter and shorter in longer and len(shorter) / len(longer) >= similarity_threshold:
+            if len(normalized) <= len(previous):
+                shorter, longer = normalized, previous
+            else:
+                shorter, longer = previous, normalized
+            # Check the cheap length-ratio guard before any substring scan.
+            if (
+                shorter
+                and len(shorter) / len(longer) >= similarity_threshold
+                and shorter in longer
+            ):
                 duplicate = True
                 break
         if duplicate:

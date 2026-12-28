@@ -49,9 +49,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 try:
-    from hippocampai.monitoring.prometheus_metrics import retrieval_stage_duration_seconds
+    from hippocampai.monitoring.prometheus_metrics import (
+        observe_retrieval_candidates,
+        observe_span_index_status,
+        observe_span_index_sync_duration,
+        record_deletion_verification,
+        record_retrieval_rerank_skipped,
+        retrieval_stage_duration_seconds,
+    )
 except Exception:  # pragma: no cover - optional Prometheus dependency
     retrieval_stage_duration_seconds = None
+    observe_retrieval_candidates = None
+    observe_span_index_status = None
+    observe_span_index_sync_duration = None
+    record_deletion_verification = None
+    record_retrieval_rerank_skipped = None
 
 
 def _observe_retrieval_stage(stage: str, started_at: float) -> None:
@@ -200,6 +212,14 @@ class HybridRetriever:
         multi_hop_max_subqueries: int = 3,
         multi_hop_entity_hop: bool = True,
         evidence_diversity_threshold: float = 0.98,
+        facts_collection_weight: float = 1.0,
+        prefs_collection_weight: float = 1.0,
+        enable_facet_expansion: bool = False,
+        span_sync_mode: str = "background",
+        span_sync_queue_size: int = 64,
+        span_sync_max_batches: int = 2,
+        span_sync_step_budget_ms: int = 500,
+        span_sync_wait_timeout_ms: int = 0,
     ):
         self.qdrant = qdrant_store
         self.embedder = embedder
@@ -247,6 +267,22 @@ class HybridRetriever:
         self.evidence_diversity_threshold = max(
             0.5, min(1.0, float(evidence_diversity_threshold))
         )
+        self.facts_collection_weight = max(0.1, min(4.0, float(facts_collection_weight)))
+        self.prefs_collection_weight = max(0.1, min(4.0, float(prefs_collection_weight)))
+        self.enable_facet_expansion = bool(enable_facet_expansion)
+        mode = str(span_sync_mode or "background").strip().lower()
+        self.span_sync_mode = mode if mode in {"background", "sync", "off"} else "background"
+        self.span_sync_queue_size = max(1, int(span_sync_queue_size))
+        self.span_sync_max_batches = max(1, int(span_sync_max_batches))
+        self.span_sync_step_budget_ms = max(10, int(span_sync_step_budget_ms))
+        self.span_sync_wait_timeout_ms = max(0, int(span_sync_wait_timeout_ms))
+        if span_index is not None and hasattr(span_index, "sync_queue_size"):
+            try:
+                span_index.sync_queue_size = self.span_sync_queue_size
+                span_index.sync_max_batches = self.span_sync_max_batches
+                span_index.sync_step_budget_seconds = self.span_sync_step_budget_ms / 1000.0
+            except Exception:  # noqa: BLE001
+                pass
         self.last_span_sync: dict[str, Any] = {}
         self.last_subquery_fusion: dict[str, Any] = {}
         if calibration_path:
@@ -863,7 +899,14 @@ class HybridRetriever:
         return span_index is not None and not callable(getattr(span_index, "sync_tenant", None))
 
     def _sync_persistent_spans(self, user_id: str) -> dict[str, Any]:
-        """Advance independent durable child-span index checkpoints on recall."""
+        """Advance independent durable child-span index checkpoints off recall path.
+
+        Background mode coalesces bounded per-tenant sync tasks and never
+        triggers a rebuild synchronously in recall. Explicit ``sync`` mode is
+        retained for compatibility/tests; ``off`` disables recall-triggered
+        maintenance. Parent retrieval always remains available as the
+        deterministic fallback while derived child spans are unavailable.
+        """
         span_index = getattr(self, "_span_index", None)
         sync_tenant = getattr(span_index, "sync_tenant", None)
         if not callable(sync_tenant):
@@ -871,16 +914,40 @@ class HybridRetriever:
         durable = getattr(self, "_mutation_store", None)
         if durable is None:
             return {}
+        if self.span_sync_mode == "off":
+            self.last_span_sync = {"mode": "off", "scheduled": False}
+            return self.last_span_sync
         collections = [self.qdrant.collection_facts, self.qdrant.collection_prefs]
         try:
+            request_sync = getattr(span_index, "request_sync", None)
+            if callable(request_sync) and self.span_sync_mode == "background":
+                result = request_sync(
+                    user_id,
+                    collections,
+                    durable,
+                    self.embedder.encode,
+                    fetch_points=self._fetch_points_for_lexical,
+                    scroll_fn=None,
+                    lease_seconds=30.0,
+                    max_batches=self.span_sync_max_batches,
+                    wait_timeout=(
+                        self.span_sync_wait_timeout_ms / 1000.0
+                        if self.span_sync_wait_timeout_ms > 0
+                        else None
+                    ),
+                )
+                self.last_span_sync = dict(result or {})
+                return self.last_span_sync
             results = sync_tenant(
                 user_id,
                 collections,
                 durable,
                 self.embedder.encode,
                 fetch_points=self._fetch_points_for_lexical,
-                scroll_fn=self._scroll_for_rebuild,
+                scroll_fn=None,
                 lease_seconds=30.0,
+                max_batches=self.span_sync_max_batches,
+                owner=None,
             )
             self.last_span_sync = dict(results or {})
         except Exception as exc:  # noqa: BLE001 - derived index never breaks recall
@@ -950,11 +1017,19 @@ class HybridRetriever:
             self.qdrant.collection_facts,
             self.qdrant.collection_prefs,
         ]
-        return all(
+        verified = all(
             checker(str(user_id), str(target), str(memory_id))
             for target in targets
             if target
         )
+        if record_deletion_verification is not None:
+            try:
+                record_deletion_verification(
+                    "span_deletion", verified, "verification_mismatch"
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        return verified
 
     def scrub_span_outbox(
         self, user_id: str, memory_id: str, collection: Optional[str]
@@ -979,12 +1054,36 @@ class HybridRetriever:
         if not callable(reconcile):
             return {"checked": 0, "unsupported": True}
         durable = getattr(self, "_mutation_store", None)
-        return reconcile(
-            self.embedder.encode,
-            owner=owner,
-            limit=max(1, int(limit)),
-            tombstones=durable,
-        )
+        started = time.perf_counter()
+        try:
+            result = reconcile(
+                self.embedder.encode,
+                owner=owner,
+                limit=max(1, int(limit)),
+                tombstones=durable,
+            )
+        except Exception:
+            if observe_span_index_sync_duration is not None:
+                try:
+                    observe_span_index_sync_duration(
+                        time.perf_counter() - started, "all", "failure"
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+        if observe_span_index_sync_duration is not None:
+            try:
+                outcome = (
+                    "incomplete"
+                    if result.get("checked") and not result.get("completed") and result.get("failed")
+                    else ("success" if result.get("checked") else "unchanged")
+                )
+                observe_span_index_sync_duration(
+                    time.perf_counter() - started, "all", outcome
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        return result
 
     def span_index_status(self, user_id: str, collection: Optional[str] = None) -> dict[str, Any]:
         span_index = getattr(self, "_span_index", None)
@@ -1003,11 +1102,17 @@ class HybridRetriever:
             if target
         }
         ready = all(bool(item.get("ready")) for item in statuses.values()) if statuses else True
-        return {
+        status = {
             "ready": ready,
             "backend": getattr(span_index, "backend", "unknown"),
             "scopes": statuses,
         }
+        if observe_span_index_status is not None:
+            try:
+                observe_span_index_status(status)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Could not record span index status metric: %s", exc)
+        return status
 
     def _search_span_vector_candidates(
         self,
@@ -1816,6 +1921,27 @@ class HybridRetriever:
         ]
         return [future.result() for future in futures]
 
+    def _collection_score_weight(self, collection: str) -> float:
+        if collection == self.qdrant.collection_facts:
+            return self.facts_collection_weight
+        if collection == self.qdrant.collection_prefs:
+            return self.prefs_collection_weight
+        return 1.0
+
+    def _apply_collection_weights(
+        self,
+        collection_results: list[list[tuple[str, dict]]],
+        collections: list[str],
+    ) -> None:
+        for collection, candidates in zip(collections, collection_results):
+            weight = self._collection_score_weight(collection)
+            if weight == 1.0:
+                continue
+            for _doc_id, result in candidates:
+                score = result.get("score")
+                if isinstance(score, (int, float)):
+                    result["score"] = float(score) * weight
+
     def _profile_budget(
         self, k: int, profile: Optional[str] = None, plan: Optional[Any] = None
     ) -> tuple[int, int, int]:
@@ -1874,7 +2000,13 @@ class HybridRetriever:
         second-hop entity-conditioned search. Provenance labels are retained so
         result breakdowns show which sub-queries supported each document.
         """
-        if not getattr(plan, "multi_hop", False):
+        if not (
+            getattr(plan, "multi_hop", False)
+            or (
+                self.enable_facet_expansion
+                and bool(getattr(plan, "aggregation", False))
+            )
+        ):
             return 0
         max_variants = max(1, int(self.multi_hop_max_subqueries))
         seen_texts: set[str] = {query.casefold()}
@@ -1895,7 +2027,25 @@ class HybridRetriever:
             for part in (plan.subqueries[1:] if len(plan.subqueries) > 1 else [])
             if part and part.strip()
         ]
+        # Entity + content-focus facets for aggregative multi-evidence
+        # questions are opt-in: a full LoCoMo diagnostic with feature enabled by
+        # default regressed recall (~-0.5pt) and increased P95 (~+70ms), so the
+        # planner records facets but retrieval does not execute them unless the
+        # explicit opt-in flag is enabled for controlled experiments.
+        facet_variants = (
+            [
+                str(item)
+                for item in (getattr(plan, "facet_queries", None) or [])
+                if item
+            ][:max_variants]
+            if self.enable_facet_expansion
+            else []
+        )
+        for index, facet in enumerate(facet_variants):
+            _add_variant(f"facet:{index + 1}", facet)
         for index, subquery in enumerate(subqueries[:max_variants]):
+            if len(variants) >= max_variants:
+                break
             _add_variant(f"subquery:{index + 1}", subquery)
             if not self.multi_hop_entity_hop or not plan.entities:
                 continue
@@ -1973,6 +2123,7 @@ class HybridRetriever:
                 identifiers=variant_identifiers,
                 lexical_query=text,
             )
+            self._apply_collection_weights(collection_results, collections)
             _observe_retrieval_stage("subquery_search", search_start)
             found: dict[str, dict] = {}
             for candidates in collection_results:
@@ -2401,8 +2552,19 @@ class HybridRetriever:
             _observe_retrieval_stage("lexical_sync", stage_start)
         if callable(getattr(self._span_index, "sync_tenant", None)):
             stage_start = time.perf_counter()
-            self._sync_persistent_spans(user_id)
+            sync_result = self._sync_persistent_spans(user_id)
             _observe_retrieval_stage("span_index_sync", stage_start)
+            if observe_span_index_sync_duration is not None:
+                try:
+                    sync_error = bool(sync_result.get("error")) if isinstance(sync_result, dict) else False
+                    focused = sync_result.get("mode") == "off" if isinstance(sync_result, dict) else False
+                    observe_span_index_sync_duration(
+                        time.perf_counter() - stage_start,
+                        "all",
+                        "failure" if sync_error else ("skipped" if focused else "success"),
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
         max_replenish_budget = min(max(self.top_k_qdrant * 4, candidate_limit), 2000)
         all_candidates: list[tuple[str, dict]] = []
         span_hits_by_doc: dict[str, list[dict[str, Any]]] = {}
@@ -2419,6 +2581,7 @@ class HybridRetriever:
                 identifiers=identifiers,
                 lexical_query=(plan.lexical_query if plan.multi_hop else None),
             )
+            self._apply_collection_weights(collection_results, primary_collections)
             all_candidates = []
             searched_collections = list(primary_collections)
             for candidates in collection_results:
@@ -2448,6 +2611,7 @@ class HybridRetriever:
                     identifiers=identifiers,
                     lexical_query=(plan.lexical_query if plan.multi_hop else None),
                 )
+                self._apply_collection_weights(fallback_results, fallback_collections)
                 searched_collections.extend(fallback_collections)
                 for candidates in fallback_results:
                     all_candidates.extend(
@@ -2456,10 +2620,13 @@ class HybridRetriever:
                         if is_active_payload(candidate[1]["payload"])
                     )
 
+            facet_enabled = bool(
+                self.enable_facet_expansion and getattr(plan, "aggregation", False)
+            )
             if (
                 replenish_rounds == 0
                 and effective_profile != "fast"
-                and plan.multi_hop
+                and (plan.multi_hop or facet_enabled)
                 and (len(plan.subqueries) > 1 or plan.comparison or plan.entities)
             ):
                 stage_start = time.perf_counter()
@@ -2609,6 +2776,12 @@ class HybridRetriever:
             seen_text[norm] = len(rerank_input)
             rerank_input.append((cand[0], text, cand[1]["score"]))
 
+        if observe_retrieval_candidates is not None:
+            try:
+                observe_retrieval_candidates("fused", len(all_candidates))
+                observe_retrieval_candidates("rerank", len(rerank_input))
+            except Exception:  # noqa: BLE001
+                pass
         requested_reranking = rerank_was_requested
         reranked_by_model: set[str] = set()
         rerank_applied = False
@@ -2702,6 +2875,11 @@ class HybridRetriever:
             reranked = [(doc_id, text, score, 0.0) for doc_id, text, score in ordered]
             if requested_reranking and rerank_skipped is None:
                 rerank_skipped = "disabled"
+        if rerank_skipped is not None and record_retrieval_rerank_skipped is not None:
+            try:
+                record_retrieval_rerank_skipped(rerank_skipped)
+            except Exception:  # noqa: BLE001
+                pass
 
         results: list[RetrievalResult] = []
         stage_start = time.perf_counter()

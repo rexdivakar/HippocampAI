@@ -136,6 +136,47 @@ rate(hippocampai_qdrant_operations_total[5m])
 histogram_quantile(0.95, rate(hippocampai_vector_search_latency_seconds_bucket[5m]))
 ```
 
+### Span Index, Retrieval & Lifecycle Metrics
+
+```
+# Child-span vector index (scope is a bounded collection label; raw user IDs are never labels)
+hippocampai_span_index_ready{scope}
+hippocampai_span_index_checkpoint_lag{scope}
+hippocampai_span_index_outbox_pending{scope}
+hippocampai_span_index_outbox_failed{scope}       # dead-letter rows
+hippocampai_span_index_rebuild_progress{scope}   # 0-1 fraction
+hippocampai_span_index_sync_duration_seconds{scope, result}
+
+# Retrieval & storage
+hippocampai_retrieval_rerank_skipped_total{reason}
+hippocampai_retrieval_candidates_count{stage}
+hippocampai_database_round_trips_total{backend, operation, status}
+hippocampai_cache_hits_total{cache_type}         # existing retrieval cache hits
+hippocampai_cache_misses_total{cache_type}       # existing retrieval cache misses
+
+# Ingestion, lifecycle & deletion
+hippocampai_ingestion_searchable_delay_seconds{memory_type, status}
+hippocampai_memory_lifecycle_activity_total{activity, tier}
+hippocampai_deletion_verification_failures_total{stage, reason}
+
+# Example Queries:
+hippocampai_span_index_ready == 0
+hippocampai_span_index_outbox_failed > 0
+hippocampai_span_index_checkpoint_lag > 0
+rate(hippocampai_retrieval_rerank_skipped_total[5m])
+increase(hippocampai_deletion_verification_failures_total[5m]) > 0
+```
+
+Helpers in `hippocampai.monitoring.prometheus_metrics` safely update these from
+status dicts without leaking raw user IDs, memory text, or secrets into labels:
+`observe_span_index_status(status)`, `observe_span_index_outbox_counts(counts)`,
+`observe_span_index_sync_duration(...)`, `set_span_index_rebuild_progress(...)`,
+`record_retrieval_rerank_skipped(...)`, `observe_retrieval_candidates(...)`,
+`record_database_round_trip(...)`, `observe_retrieval_cache_access(...)`,
+`observe_ingestion_searchable_delay(...)`, `record_memory_lifecycle_activity(...)`,
+and `record_deletion_verification_failure(...)`. They tolerate missing/invalid
+fields and are no-ops when `prometheus-client` is unavailable.
+
 ### System & Error Metrics
 
 ```
@@ -372,6 +413,34 @@ groups:
         annotations:
           summary: "Cache hit rate below threshold"
           description: "Hit rate is {{ $value }}"
+
+      - alert: SpanIndexNotReady
+        expr: min(hippocampai_span_index_ready) == 0
+        for: 5m
+        annotations:
+          summary: "Child-span index is not ready"
+          description: "At least one span index scope reports readiness=false"
+
+      - alert: SpanIndexOutboxDeadLetter
+        expr: hippocampai_span_index_outbox_failed > 0
+        for: 1m
+        annotations:
+          summary: "Span index outbox has dead-letter rows"
+          description: "{{ $value }} failed/dead-letter span outbox operations"
+
+      - alert: SpanIndexCheckpointLag
+        expr: max(hippocampai_span_index_checkpoint_lag) > 100
+        for: 10m
+        annotations:
+          summary: "Child-span index checkpoint lag is high"
+          description: "Write-version lag is {{ $value }}"
+
+      - alert: DeletionVerificationFailed
+        expr: increase(hippocampai_deletion_verification_failures_total[5m]) > 0
+        for: 1m
+        annotations:
+          summary: "Deletion verification failed"
+          description: "{{ $value }} deletion verification failures in the last 5m"
 
       - alert: MemoryHealthDegraded
         expr: avg(hippocampai_memory_health_score) < 50

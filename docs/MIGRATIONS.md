@@ -294,3 +294,40 @@ Benchmark runs are isolated and disposable:
 - Batch mutation completions remain idempotent for already-completed records,
   validate the entire batch atomically, and compensate partial reservations in
   non-batch/PostgreSQL fallback; existing tables/rows require no migration.
+
+### Phase 46 span-index schema v2, streaming generations and PG coordination
+
+- The derived Qdrant child-span payload is now schema version 2 and includes an
+  `index_generation` integer payload field/index alongside existing
+  tenant/collection/memory/span/model/dimension metadata. Existing child-span
+  points from Phase 38 (schema version 1, no generation) are filtered out and
+  not mixed into generation-aware results; rebuild/re-sync affected scopes via
+  the normal span-index reconciliation path or delete the derived span
+  collection and let the background/sync worker rebuild it. No parent-memory,
+  lexical schema or auth metadata migration (`0005` remains head) is required.
+- The derived span-state SQLite file adds additive columns
+  (`index_schema_version`, `published_generation`, `generation_counter`,
+  `last_error`, `last_sync_at`) and a `span_rebuild_jobs` table automatically on
+  first open via `ALTER TABLE`/`CREATE TABLE IF NOT EXISTS`; existing scope
+  checkpoints/outbox/deletion records remain valid after automatic migration.
+- **Rollback**: set `ENABLE_SPAN_VECTORS=false`, or delete the derived Qdrant
+  span collection and span-state SQLite file; parent memories/lexical/hierarchy
+  state are untouched. Schema version/generation metadata is derived-only.
+- **PostgreSQL multi-instance coordination**: when
+  `SPAN_INDEX_COORDINATION_BACKEND=auto` (with `DB_TYPE=postgres`) or explicit
+  `postgres`, `PostgresSpanCoordination` lazily creates the additive
+  `span_index_coordination` table (scope signatures, shared lease/fencing
+  tokens, checkpoints, generation counters/published pointer). This is separate
+  from the auth/metadata migration chain (`0005` remains head) and is created on
+  first span-index construction. Rollback: set
+  `SPAN_INDEX_COORDINATION_BACKEND=sqlite` (standalone behavior) and optionally
+  `DROP TABLE span_index_coordination` when no PostgreSQL span-index workers
+  remain. PostgreSQL backup/restore should include this table (`pg_dump`).
+- **Operational tuning**: background sync/rebuild parameters
+  (`SPAN_INDEX_SYNC_*`, `SPAN_INDEX_REBUILD_PAGE_SIZE`,
+  `SPAN_INDEX_EMBED_BATCH_*`) are additive config fields with safe defaults; no
+  data migration is required to roll them back to defaults.
+- Phase 48 query-planning/collection-weight fields (`RETRIEVAL_FACTS_WEIGHT`,
+  `RETRIEVAL_PREFS_WEIGHT`) default to equal weighting `1.0`; query facet plans
+  are metadata-only and disabled for retrieval expansion by default. Rollback
+  is config-only.
