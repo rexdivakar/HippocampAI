@@ -70,6 +70,10 @@ def test_locomo_regression_and_engineering_target_gates_are_explicit():
         "recall_at_5": {"min": 0.85},
         "by_category.multi_hop.recall_at_5": {"min": 0.75},
         "latency_p95_ms": {"max": 50.0},
+        "ingestion.records_per_sec": {"min": 250.0},
+    }
+    assert by_name["locomo-full-targets"]["metrics"]["ingestion.records_per_sec"] == {
+        "min": 250.0
     }
     assert by_name["longmemeval-engineering-targets"]["metrics"] == {
         "recall_at_5": {"min": 0.97},

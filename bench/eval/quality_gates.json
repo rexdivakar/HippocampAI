@@ -114,7 +114,7 @@
     },
     {
       "name": "locomo-full-targets",
-      "description": "Optional full LoCoMo target gate for certified official/adapted artifacts; overall Recall@5 must meet 0.75 and multi-hop Recall@5 must meet 0.50 via by_category nested metrics.",
+      "description": "Optional full LoCoMo target gate for certified official/adapted artifacts; overall Recall@5 >=0.75, multi-hop Recall@5 >=0.50 and ingestion >=250 records/sec.",
       "dataset": "locomo",
       "result_labels": [
         "official",
@@ -151,6 +151,9 @@
         },
         "by_category.multi_hop.recall_at_5": {
           "min": 0.5
+        },
+        "ingestion.records_per_sec": {
+          "min": 250.0
         }
       },
       "engine": "hippocampai",
@@ -366,7 +369,7 @@
     },
     {
       "name": "locomo-engineering-targets",
-      "description": "Phase 77 proposed LoCoMo engineering targets and explicit regression gate (R@5 85%, multi-hop R@5 75%, P95 <=50ms).",
+      "description": "Phase 77 proposed LoCoMo engineering targets and explicit regression gate (R@5 >=85%, multi-hop R@5 >=75%, P95 <=50ms, ingestion >=250 rec/s).",
       "dataset": "locomo",
       "result_labels": [
         "official",
@@ -406,6 +409,9 @@
         },
         "latency_p95_ms": {
           "max": 50.0
+        },
+        "ingestion.records_per_sec": {
+          "min": 250.0
         }
       },
       "engine": "hippocampai",
