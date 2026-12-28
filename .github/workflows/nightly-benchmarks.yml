@@ -98,11 +98,22 @@ jobs:
             --stats-samples 1000 --ingest-batch-size 128 --ingest-mode session \
             --result-label adapted --fairness-track B_native_memory_engine \
             --output "$RUNNER_TEMP/reports/longmemeval_engine"
+      - name: Enforce LongMemEval target gate
+        run: |
+          set +e
           python -m bench.eval.check_gates \
             --input "$RUNNER_TEMP/reports/longmemeval_engine.json" \
             --config bench/eval/quality_gates.json --gate longmemeval-full-targets \
-            --output "$RUNNER_TEMP/reports/longmemeval_gate" \
-            || echo "LongMemEval target gate did not pass; see uploaded report."
+            --output "$RUNNER_TEMP/reports/longmemeval_gate"
+          rc=$?
+          python -m bench.eval.gate_status \
+            --gate-name longmemeval-full-targets \
+            --exit-code "$rc" \
+            --gate-json "$RUNNER_TEMP/reports/longmemeval_gate.json" \
+            --gate-md "$RUNNER_TEMP/reports/longmemeval_gate.md" \
+            --status-json "$RUNNER_TEMP/reports/longmemeval_gate_status.json" \
+            --summary-path "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
@@ -255,7 +266,7 @@ jobs:
           with zipfile.ZipFile(os.path.join(os.environ["RUNNER_TEMP"], "beir-download", "scifact.zip")) as archive:
               archive.extractall(target)
           PY
-      - name: Run full BEIR SciFact controlled BM25 sanity gate
+      - name: Run full BEIR SciFact controlled BM25 evaluation
         run: |
           mkdir -p "$RUNNER_TEMP/reports"
           python -m bench.eval.run_beir \
@@ -263,10 +274,22 @@ jobs:
             --cutoffs 1,5,10,20 --stats-samples 1000 \
             --result-label adapted --fairness-track A_controlled_retrieval \
             --output "$RUNNER_TEMP/reports/beir_scifact_bm25"
+      - name: Enforce BEIR SciFact controlled BM25 gate
+        run: |
+          set +e
           python -m bench.eval.check_gates \
             --input "$RUNNER_TEMP/reports/beir_scifact_bm25.json" \
             --config bench/eval/quality_gates.json --gate beir-scifact-bm25 \
             --output "$RUNNER_TEMP/reports/beir_gate"
+          rc=$?
+          python -m bench.eval.gate_status \
+            --gate-name beir-scifact-bm25 \
+            --exit-code "$rc" \
+            --gate-json "$RUNNER_TEMP/reports/beir_gate.json" \
+            --gate-md "$RUNNER_TEMP/reports/beir_gate.md" \
+            --status-json "$RUNNER_TEMP/reports/beir_gate_status.json" \
+            --summary-path "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
       - name: Run full BEIR SciFact through native HippocampAI
         run: |
           SQLITE_PATH="$RUNNER_TEMP/beir-auth.db" \

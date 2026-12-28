@@ -2,7 +2,7 @@
   "gates": [
     {
       "name": "synthetic-smoke-quality",
-      "description": "Required offline synthetic smoke gate: retrieval evidence coverage, no silent failures, provenance intact.",
+      "description": "Required offline synthetic smoke gate: retrieval evidence coverage, no silent failures, provenance/finiteness/completeness intact.",
       "dataset": "synthetic",
       "result_labels": [
         "synthetic"
@@ -15,6 +15,12 @@
         "config",
         "timestamp"
       ],
+      "require_valid_commit": true,
+      "require_complete_artifact": true,
+      "require_finite_metrics": true,
+      "require_failure_accounting": true,
+      "require_answer_model": true,
+      "require_metrics": true,
       "max_failed_samples": 0,
       "max_failed_queries": 0,
       "metrics": {
@@ -28,12 +34,13 @@
     },
     {
       "name": "longmemeval-full-targets",
-      "description": "Optional full LongMemEval target gate for certified official/adapted artifacts.",
+      "description": "Optional full LongMemEval target gate for certified official/adapted artifacts; metrics come from a shared-depth ranking request (explicitly labelled requested_k/cutoffs in provenance).",
       "dataset": "longmemeval",
       "result_labels": [
         "official",
         "adapted"
       ],
+      "fairness_track": "B_native_memory_engine",
       "scope": "full",
       "required": false,
       "require_provenance": [
@@ -43,22 +50,42 @@
         "config",
         "timestamp"
       ],
+      "require_valid_commit": true,
+      "require_complete_artifact": true,
+      "require_finite_metrics": true,
+      "require_failure_accounting": true,
+      "require_answer_model": true,
+      "require_metrics": true,
+      "require_token_budgets": true,
+      "token_budgets": [
+        512,
+        1024,
+        2048,
+        4096,
+        8192
+      ],
       "max_failed_samples": 0,
       "max_failed_queries": 0,
       "metrics": {
         "recall_at_5": {
-          "min": 0.9
+          "min": 0.95
         },
         "recall_at_20": {
-          "min": 0.97
+          "min": 0.99
         },
         "complete_session_coverage_at_5": {
-          "min": 0.9
+          "min": 0.92
         },
         "complete_session_coverage_at_20": {
           "min": 0.9
         },
+        "complete_evidence_coverage_at_5": {
+          "min": 0.9
+        },
         "complete_evidence_coverage_at_20": {
+          "min": 0.9
+        },
+        "complete_returned_evidence_coverage_at_5": {
           "min": 0.9
         }
       },
@@ -66,11 +93,13 @@
       "ingest_mode": "session",
       "dataset_sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
       "min_samples": 500,
-      "min_questions": 500
+      "exact_samples": 500,
+      "min_questions": 500,
+      "exact_questions": 500
     },
     {
       "name": "beir-scifact-bm25",
-      "description": "Required actual industry BEIR SciFact gate using the controlled sparse baseline.",
+      "description": "Required actual industry BEIR SciFact gate using the controlled sparse baseline; shared-depth ranking protocol is recorded in provenance and nDCG is evaluated at the configured k=10 cutoff.",
       "dataset": "beir",
       "result_labels": [
         "adapted"
@@ -84,6 +113,12 @@
         "config",
         "timestamp"
       ],
+      "require_valid_commit": true,
+      "require_complete_artifact": true,
+      "require_finite_metrics": true,
+      "require_failure_accounting": true,
+      "require_answer_model": true,
+      "require_metrics": true,
       "max_failed_samples": 0,
       "max_failed_queries": 0,
       "metrics": {
@@ -98,11 +133,13 @@
       "ingest_mode": "document",
       "dataset_sha256": "dec31c8182f3d744c7d2c09423756fd1d17cbef75808db13ba01cc0aab4d1ac6",
       "min_samples": 5183,
-      "min_questions": 300
+      "exact_samples": 5183,
+      "min_questions": 300,
+      "exact_questions": 300
     },
     {
       "name": "beir-scifact-slice-hippocampai",
-      "description": "Required small actual-dataset BEIR SciFact slice gate evaluated through the native HippocampAI engine.",
+      "description": "Required small actual-dataset BEIR SciFact slice gate evaluated through the native HippocampAI engine; shared-depth ranking protocol is recorded in provenance.",
       "dataset": "beir",
       "result_labels": [
         "preliminary"
@@ -112,7 +149,9 @@
       "ingest_mode": "document",
       "dataset_sha256": "9662aee3d516c050ed1a89d0136158c106e1532ce6d2c6179b0eeb5fd75fc44a",
       "min_samples": 16,
+      "exact_samples": 16,
       "min_questions": 4,
+      "exact_questions": 4,
       "required": true,
       "require_provenance": [
         "commit",
@@ -121,6 +160,12 @@
         "config",
         "timestamp"
       ],
+      "require_valid_commit": true,
+      "require_complete_artifact": true,
+      "require_finite_metrics": true,
+      "require_failure_accounting": true,
+      "require_answer_model": true,
+      "require_metrics": true,
       "max_failed_samples": 0,
       "max_failed_queries": 0,
       "metrics": {

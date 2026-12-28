@@ -1,0 +1,137 @@
+# HippocampAI Quality Eval - longmemeval
+
+- **Result label:** preliminary
+- **Fairness track:** B_native_memory_engine
+- **Commit:** 66fa60456ae3 (dirty=False)
+- **Dataset SHA-256:** d6f21ea9d60a0d56
+- **License:** MIT (see upstream repository and HuggingFace dataset card)
+- **Samples:** 10
+- **Questions:** 10 (planned 10)
+- **k / cutoffs:** 10 / [1, 5, 10, 20]
+- **Ranking protocol:** shared_depth (single retrieval request requested_k=20; cutoffs [1, 5, 10, 20] are prefix slices of that shared ranking, not independent k-specific requests)
+- **QA-judged questions:** 0
+- **Failed queries / samples:** 0 / 0
+- **Duration:** 7.8s
+
+- **Ingestion:** 496 records in 4.74s (104.7 records/s)
+
+## Overall
+
+| Metric | Estimate | 95% CI low | 95% CI high | n |
+| --- | --- | --- | --- | --- |
+| recall_at_k | 1.0000 | - | - |  |
+| precision_at_k | 0.1000 | - | - |  |
+| mrr | 0.8833 | 0.7500 | 1.0000 | 10 |
+| ndcg_at_k | 0.9131 | 0.8131 | 1.0000 | 10 |
+| complete_evidence_coverage_at_k | 1.0000 | - | - |  |
+| session_recall_at_k | 1.0000 | - | - |  |
+| complete_session_coverage_at_k | 1.0000 | - | - |  |
+| document_recall_at_k | 1.0000 | - | - |  |
+| turn_recall_at_k | 1.0000 | - | - |  |
+| returned_evidence_recall_at_k | 0.8500 | - | - |  |
+| complete_returned_evidence_coverage_at_k | 0.8000 | - | - |  |
+| returned_evidence_scored_questions | 10.0000 | - | - |  |
+| qa_accuracy | - | - | - |  |
+| qa_answerable_accuracy | - | - | - |  |
+| qa_abstention_accuracy | - | - | - |  |
+| qa_mean_score | - | - | - |  |
+| qa_unevaluated_questions | 0.0000 | - | - |  |
+| retrieval_scored_questions | 10.0000 | - | - |  |
+| retrieval_failed_questions | 0.0000 | - | - |  |
+| session_scored_questions | 10.0000 | - | - |  |
+| total_questions | 10.0000 | - | - |  |
+| mean_context_tokens | 3698.3000 | - | - |  |
+| latency_p50_ms | 66.5114 | 63.8748 | 73.7697 | 10 |
+| latency_p95_ms | 177.8494 | 71.8952 | 189.5988 | 10 |
+| latency_mean_ms | 88.5498 | - | - |  |
+| latency_count | 10.0000 | - | - |  |
+| mean_rerank_pairs | 20.0000 | - | - |  |
+| mean_rerank_calls | 1.0000 | - | - |  |
+| rerank_skipped_questions | 1.0000 | - | - |  |
+| recall_at_1 | 0.8000 | 0.6000 | 1.0000 | 10 |
+| hit_at_1 | 0.8000 | - | - |  |
+| precision_at_1 | 0.8000 | - | - |  |
+| ndcg_at_1 | 0.8000 | - | - |  |
+| map_at_1 | 0.8000 | - | - |  |
+| complete_evidence_coverage_at_1 | 0.8000 | 0.6000 | 1.0000 | 10 |
+| session_recall_at_1 | 0.8000 | 0.6000 | 1.0000 | 10 |
+| complete_session_coverage_at_1 | 0.8000 | 0.6000 | 1.0000 | 10 |
+| document_recall_at_1 | 0.8000 | 0.6000 | 1.0000 | 10 |
+| turn_recall_at_1 | 0.8000 | 0.6000 | 1.0000 | 10 |
+| returned_evidence_recall_at_1 | 0.7000 | 0.5000 | 1.0000 | 10 |
+| complete_returned_evidence_coverage_at_1 | 0.7000 | 0.5000 | 1.0000 | 10 |
+| recall_at_5 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| hit_at_5 | 1.0000 | - | - |  |
+| precision_at_5 | 0.2000 | - | - |  |
+| ndcg_at_5 | 0.9131 | - | - |  |
+| map_at_5 | 0.8833 | - | - |  |
+| complete_evidence_coverage_at_5 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| session_recall_at_5 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| complete_session_coverage_at_5 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| document_recall_at_5 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| turn_recall_at_5 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| returned_evidence_recall_at_5 | 0.8500 | 0.6000 | 1.0000 | 10 |
+| complete_returned_evidence_coverage_at_5 | 0.8000 | 0.5000 | 1.0000 | 10 |
+| recall_at_10 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| hit_at_10 | 1.0000 | - | - |  |
+| precision_at_10 | 0.1000 | - | - |  |
+| ndcg_at_10 | 0.9131 | - | - |  |
+| map_at_10 | 0.8833 | - | - |  |
+| complete_evidence_coverage_at_10 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| session_recall_at_10 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| complete_session_coverage_at_10 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| document_recall_at_10 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| turn_recall_at_10 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| returned_evidence_recall_at_10 | 0.8500 | 0.6000 | 1.0000 | 10 |
+| complete_returned_evidence_coverage_at_10 | 0.8000 | 0.5000 | 1.0000 | 10 |
+| recall_at_20 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| hit_at_20 | 1.0000 | - | - |  |
+| precision_at_20 | 0.0500 | - | - |  |
+| ndcg_at_20 | 0.9131 | - | - |  |
+| map_at_20 | 0.8833 | - | - |  |
+| complete_evidence_coverage_at_20 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| session_recall_at_20 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| complete_session_coverage_at_20 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| document_recall_at_20 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| turn_recall_at_20 | 1.0000 | 1.0000 | 1.0000 | 10 |
+| returned_evidence_recall_at_20 | 0.8500 | 0.6000 | 1.0000 | 10 |
+| complete_returned_evidence_coverage_at_20 | 0.8000 | 0.5000 | 1.0000 | 10 |
+| metric_scored_questions | 10.0000 | - | - |  |
+| qa_task_averaged_accuracy | - | - | - |  |
+| qa_task_averaged_score | - | - | - |  |
+| failed_samples | 0.0000 | - | - |  |
+| failed_queries | 0.0000 | - | - |  |
+
+## Retrieval by cutoff (evidence-turn coverage)
+
+| Cutoff | Recall | Hit | nDCG | MAP | Complete evidence | Session recall | Complete session |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 0.800 | 0.800 | 0.800 | 0.800 | 0.800 | 0.800 | 0.800 |
+| 5 | 1.000 | 1.000 | 0.913 | 0.883 | 1.000 | 1.000 | 1.000 |
+| 10 | 1.000 | 1.000 | 0.913 | 0.883 | 1.000 | 1.000 | 1.000 |
+| 20 | 1.000 | 1.000 | 0.913 | 0.883 | 1.000 | 1.000 | 1.000 |
+
+## Separate evidence accounting
+
+| Cutoff | Document recall | Turn evidence recall | Returned-span evidence recall | Complete returned evidence |
+| --- | --- | --- | --- | --- |
+| 1 | 0.800 | 0.800 | 0.700 | 0.700 |
+| 5 | 1.000 | 1.000 | 0.850 | 0.800 |
+| 10 | 1.000 | 1.000 | 0.850 | 0.800 |
+| 20 | 1.000 | 1.000 | 0.850 | 0.800 |
+
+## Evidence coverage under answer token budgets
+
+| Token budget | Mean tokens used | Mean results | Document recall | Turn recall | Returned-span recall | Complete returned |
+| --- | --- | --- | --- | --- | --- | --- |
+| 512 | 412.3 | 1.2 | 0.800 | 0.800 | 0.700 | 0.700 |
+| 1024 | 903.3 | 2.7 | 1.000 | 1.000 | 0.850 | 0.800 |
+| 2048 | 1984.5 | 5.5 | 1.000 | 1.000 | 0.850 | 0.800 |
+| 4096 | 3989.3 | 10.9 | 1.000 | 1.000 | 0.850 | 0.800 |
+| 8192 | 7287.2 | 20.0 | 1.000 | 1.000 | 0.850 | 0.800 |
+
+## By category
+
+| Category | Recall@1 | Recall@5 | Recall@10 | Recall@20 | MRR | nDCG@k | Complete evidence@k | Complete session@k | QA acc | QA score | Context tokens | P50/P95 ms | n |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| single-session-user | 0.800 | 1.000 | 1.000 | 1.000 | 0.883 | 0.913 | 1.000 | 1.000 | - | - | 3698.3 | 66.5/177.8 | 10 |

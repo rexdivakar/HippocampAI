@@ -13,7 +13,7 @@ locally from their maintained scripts if ever needed.
 | [`core-compose.yml`](../.github/workflows/core-compose.yml) | PRs/pushes limited to compose/Dockerfile/core-readiness/API/config/client/services packaging paths, manual | Docker Compose core stack build/start, real HTTP remember/recall and tenant isolation, Redis outage readiness failure, disposable volume cleanup | Validates the shipped container stack/runtime wiring; narrowed paths avoid running for unrelated internals |
 | [`benchmark-gates.yml`](../.github/workflows/benchmark-gates.yml) | PRs limited to `bench/eval/**`, retrieval/vector/services/models/client paths or the workflow file, manual | Pinned actual BEIR SciFact controlled BM25 sanity gate + actual BEIR SciFact slice through native HippocampAI (Qdrant service, pinned model) with separate gates + dashboard generation | Protects retrieval/memory/storage changes and the actual benchmark harness without running on unrelated PRs |
 | [`publish-pypi.yml`](../.github/workflows/publish-pypi.yml) | Published stable GitHub release, manual | Tag/version validation, reusable CI validation, distribution validation, trusted PyPI publish | Release workflow |
-| [`nightly-benchmarks.yml`](../.github/workflows/nightly-benchmarks.yml) | Nightly schedule + manual | Full actual LongMemEval-S (500), LoCoMo (1,986 QA) and BEIR SciFact (BM25 controlled + native HippocampAI) retrieval benchmarks with pinned model/dataset checksums and uploaded artifacts | Scheduled full actual-dataset evidence off the PR hot path |
+| [`nightly-benchmarks.yml`](../.github/workflows/nightly-benchmarks.yml) | Nightly schedule + manual | Full actual LongMemEval-S (500), LoCoMo (1,986 QA) and BEIR SciFact (BM25 controlled + native HippocampAI) retrieval benchmarks with pinned model/dataset checksums and uploaded artifacts; gate failures write explicit `gate_status.json` / step summary and fail the job while artifacts still upload | Scheduled full actual-dataset evidence off the PR hot path |
 | [`qdrant-cloud.yml`](../.github/workflows/qdrant-cloud.yml) | Weekly schedule + manual | Strict-mode Qdrant Cloud compatibility tests and run-scoped collection cleanup | Validates cloud strict-mode distributed write-lock info/indices/fencing and full unit suite |
 | [`memory-comparison.yml`](../.github/workflows/memory-comparison.yml) | Weekly schedule + manual `workflow_dispatch` | Internal multi-backend comparison (`research` on schedule, `smoke` manual default) with report artifacts | Real competitor adapter comparison evidence off PRs; not published as an industry leaderboard |
 | [`sonar_scan.yml`](../.github/workflows/sonar_scan.yml) | After successful main CI + manual | Optional report-only SonarQube analysis with coverage from exact main CI run | Optional coverage visibility; quality gate not enforced |
@@ -44,6 +44,21 @@ enabled. No pull-request or scheduled copy exists in this repository.
   remain.
 - **Extra frontend audit Docker build** — replaced by `npm audit` on the
   installed frontend dependencies; the production frontend image build remains.
+
+## Phase 58 benchmark-gate behavior
+
+- Harness query timeouts use a shared bounded worker pool; timed-out workers
+  are accounted as abandoned/inflight and subsequent queries continue safely.
+- Reports/provenance/dashboard label `shared_depth` ranking explicitly with
+  `requested_k` and `cutoffs` so sliced lower-cutoff metrics are not presented
+  as independent k-specific retrieval configurations.
+- `bench/eval/check_gates.py` performs finite-metric/artifact-completeness and
+  provenance/failure-accounting checks; strict extras (exact counts, answer
+  model identity for QA, actual token budgets) are enabled through gate config.
+- Benchmark and nightly gate steps never swallow failures with shell `|| echo`.
+  They capture the gate exit code, write `gate_status.json` with
+  `threshold-not-met` vs `failed-quality`, append the summary, always upload
+  evidence, and exit with the original non-zero code.
 
 ## Local validation equivalent
 

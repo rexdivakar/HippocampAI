@@ -6,12 +6,46 @@ and internal profiling utilities; they are not published benchmark results and
 must not be cited as industry benchmark scores.
 
 Latest certification:
-[`docs/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md`](PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md) ·
+[`docs/PHASE46_60_EVIDENCE_AND_CERTIFICATION.md`](PHASE46_60_EVIDENCE_AND_CERTIFICATION.md) ·
+[Phase 60 dashboard](benchmarks/phase60-certification/dashboard/dashboard.md) ·
+[Phase 60 artifacts](benchmarks/phase60-certification/README.md) ·
+[README benchmark charts](assets/charts/) ·
+[Phase 38 narrative](PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md) ·
 [Phase 38 dashboard](benchmarks/phase38-certification/dashboard.md) ·
-[Phase 38 artifacts](benchmarks/phase38-certification/README.md) ·
 [Phase 37 narrative](PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md) ·
 historical [Phase 26 certification](PHASE26_BENCHMARK_CERTIFICATION.md) /
 [dashboard](benchmarks/phase26-certification/dashboard.md).
+
+## Phase 60 clean-commit measurements (commit `66fa604`, `dirty=False`)
+
+Actual-dataset retrieval-only runs (`LLM_PROVIDER=none`, `ENABLE_TELEMETRY=false`,
+`ENABLE_SPAN_VECTORS=false`, balanced defaults, batch 128; disposable local
+Qdrant/Redis, Apple M-series, reranker auto=`mps:0`). Raw per-question reports are
+included as `.raw.json.gz` under
+[`benchmarks/phase60-certification/`](benchmarks/phase60-certification/README.md).
+Fresh controlled BM25 baselines on the same commit/datasets are included there
+(Track A vs Track B kept separate, never merged).
+
+| Dataset | Recall@5 | Recall@20 | Complete evidence@5 | Complete session@5 | Returned evidence@5 (complete) | Context tokens | P50/P95 ms | Ingestion rec/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| LongMemEval-S full 500 | **0.9529** | **0.9925** | **0.9085** | 0.8915 | **0.6149** | 3947.9 | 78.1 / 203.8 | **101.8** |
+| LoCoMo full 1,986 QA | 0.6066 (multi-hop 0.3581) | 0.6785 | 0.5631 | 0.7963 | 0.5631 | 490.5 | 47.3 / 61.7 | **256.9** |
+
+Honest status: LongMemEval Recall@5/Recall@20/complete-evidence@5/context/ingestion
+pass; complete-session@5 (0.8915 <0.92), returned-evidence@5 (0.6149 <0.90)
+and P95 (203.8 >100 ms) fail. LoCoMo ingestion passes >=250; recall/multi-hop
+(0.6066/0.3581 vs 0.75/0.50) and P95 (61.7 vs 50 ms) fail. Zero failed queries/
+samples. Returned-evidence complete@5 improved +16.8 points over Phase 38 via
+bounded multi-span excerpt packing. Phase 60 strict gate output is explicit
+`threshold-not-met` (`benchmarks/phase60-certification/gates/`). Span-enabled
+small diagnostic revealed context/latency regressions and remains disabled;
+full span-enabled certification is pending. Controlled BM25 baseline comparison:
+native HippocampAI has higher recall (LME 0.9529 vs 0.9180; LoCoMo 0.6066 vs
+0.4853) but much slower P95/ingestion than in-memory sparse controls; BEIR
+SciFact historical native nDCG remains below dense/hybrid controls, reported
+honestly in README/charts. Task status, negative facet/weight experiments,
+Phase 56/57/58 evidence and external blockers are in
+[`PHASE46_60_EVIDENCE_AND_CERTIFICATION.md`](PHASE46_60_EVIDENCE_AND_CERTIFICATION.md).
 
 ## Phase 38 clean-commit measurements (commit `9a8714c`)
 
@@ -205,6 +239,41 @@ point benchmark runs at production data or credentials. Every report embeds
 dataset SHA-256/license/source, commit/branch/dirty state, hardware,
 model/config/environment, raw per-question measurements, failure accounting and
 bootstrap confidence intervals.
+
+## Phase 58 harness correctness notes
+
+- **Timeout isolation:** timed harness calls run on a shared bounded
+  `ThreadPoolExecutor` (`BENCH_EVAL_TIMEOUT_MAX_WORKERS`, default 4) instead of
+  creating a new thread pool per query. Timed-out calls return explicit timeout
+  failures promptly; workers that cannot be cancelled are tracked as
+  `abandoned_workers` while still occupying a slot, queued calls are cancelled,
+  the pending queue is bounded, and overflow degrades explicitly rather than
+  leaking unbounded threads. Provenance records `timeout_executor` counters.
+- **Shared-depth ranking protocol:** the harness requests one ranking at
+  `requested_k=max(cutoffs)` and computes lower-cutoff metrics by slicing that
+  ranking. Reports now label this explicitly in
+  `provenance.ranking_protocol="shared_depth"`,
+  `provenance.ranking_protocol_details` (`protocol`, `requested_k`, `cutoffs`,
+  `configured_k`, `independent_k_requests=false`), report fields and Markdown
+  (`Ranking protocol`), and dashboards/CSV (`ranking_protocol`,
+  `ranking_requested_k`, `ranking_cutoffs`). Lower-cutoff metrics are never
+  presented as independent k-specific retrieval requests.
+- **Stricter provenance and artifact gates:** `check_gates.py` rejects
+  invalid/missing commit SHAs, non-finite (NaN/Infinity) or missing metrics,
+  incomplete artifacts/missing results, inconsistent failure accounting,
+  dataset identity mismatches, and supports opt-in exact sample/question counts,
+  ranking-protocol checks, QA answer-model identity checks and actual
+  token-budget coverage validation (`require_token_budgets`,
+  `require_actual_tokenizer`). `quality_gates.json` enables the strict checks
+  and updated LongMemEval-S targets (Recall@5 ≥ 0.95, Recall@20 ≥ 0.99,
+  complete-session@5 ≥ 0.92, complete-evidence@5 ≥ 0.90,
+  complete-returned-evidence@5 ≥ 0.90, zero failures) for the optional full
+  official/adapted gate.
+- **Nightly gate failures are explicit:** nightly and benchmark-gate workflows
+  capture each `check_gates.py` exit code, write `gate_status.json` plus a
+  `$GITHUB_STEP_SUMMARY` entry distinguishing `threshold-not-met` from
+  `failed-quality`, always upload artifacts, and then re-exit with the gate's
+  non-zero code so the job fails clearly.
 
 ## Internal profiling utilities (not published benchmarks)
 
