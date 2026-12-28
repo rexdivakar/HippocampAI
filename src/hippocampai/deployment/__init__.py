@@ -20,6 +20,11 @@ from hippocampai.deployment.profiles import (
     resolve_deployment_profile,
     validate_deployment_profile,
 )
+from hippocampai.deployment.store_backup import (
+    backup_all_stores,
+    resolve_derived_sqlite_paths,
+    restore_all_stores,
+)
 
 __all__ = [
     "BackupError",
@@ -27,6 +32,7 @@ __all__ = [
     "MigrationError",
     "ProfileReport",
     "RestoreError",
+    "backup_all_stores",
     "backup_metadata",
     "backup_postgres_metadata",
     "cleanup_metadata_backups",
@@ -34,6 +40,8 @@ __all__ = [
     "migrate_postgres_to_sqlite",
     "migration_status",
     "resolve_deployment_profile",
+    "resolve_derived_sqlite_paths",
+    "restore_all_stores",
     "restore_metadata",
     "restore_postgres_metadata",
     "rollback_metadata",

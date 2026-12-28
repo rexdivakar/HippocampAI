@@ -1271,21 +1271,62 @@ class PostgresMutationStore(_PostgresPoolMixin, MutationStore):
                 tuple(params),
             )
             result["operations"] = int(cur.fetchone()["count"])
+            batch_clauses = ["(results::text LIKE %s ESCAPE '\\' OR errors::text LIKE %s ESCAPE '\\')"]
+            batch_params: list[Any] = [pattern, pattern]
+            if user_id is not None:
+                batch_clauses.append("user_id = %s")
+                batch_params.append(user_id)
             cur.execute(
-                "SELECT COUNT(*) AS count FROM memory_batches WHERE "
-                "results::text LIKE %s ESCAPE '\\' OR errors::text LIKE %s ESCAPE '\\'",
-                (pattern, pattern),
+                "SELECT batch_id, user_id, results, errors FROM memory_batches WHERE "
+                + " AND ".join(batch_clauses),
+                tuple(batch_params),
             )
-            result["batches"] = int(cur.fetchone()["count"])
+            batch_rows = cur.fetchall()
+            batch_hits = 0
+            for row in batch_rows:
+                if user_id is not None and str(row["user_id"]) != str(user_id):
+                    continue
+                results = row["results"]
+                errors = row["errors"]
+                if isinstance(results, str):
+                    results = json.loads(results)
+                if isinstance(errors, str):
+                    errors = json.loads(errors)
+                entries = list(results or []) + list(errors or [])
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    if memory_id is not None and str(entry.get("memory_id")) != str(memory_id):
+                        continue
+                    if needle in json.dumps(entry, default=str):
+                        batch_hits += 1
+            result["batches"] = batch_hits
+            tomb_clauses = ["metadata::text LIKE %s ESCAPE '\\'"]
+            tomb_params: list[Any] = [pattern]
+            if memory_id is not None:
+                tomb_clauses.append("memory_id = %s")
+                tomb_params.append(memory_id)
+            if user_id is not None:
+                tomb_clauses.append("user_id = %s")
+                tomb_params.append(user_id)
             cur.execute(
-                "SELECT COUNT(*) AS count FROM memory_tombstones WHERE metadata::text LIKE %s ESCAPE '\\'",
-                (pattern,),
+                "SELECT COUNT(*) AS count FROM memory_tombstones WHERE "
+                + " AND ".join(tomb_clauses),
+                tuple(tomb_params),
             )
             result["tombstones"] = int(cur.fetchone()["count"])
+            committed_clauses = ["committed_result::text LIKE %s ESCAPE '\\'"]
+            committed_params: list[Any] = [pattern]
+            if memory_id is not None:
+                committed_clauses.append("memory_id = %s")
+                committed_params.append(memory_id)
+            if user_id is not None:
+                committed_clauses.append("user_id = %s")
+                committed_params.append(user_id)
             cur.execute(
-                "SELECT COUNT(*) AS count FROM memory_entity_versions "
-                "WHERE committed_result::text LIKE %s ESCAPE '\\'",
-                (pattern,),
+                "SELECT COUNT(*) AS count FROM memory_entity_versions WHERE "
+                + " AND ".join(committed_clauses),
+                tuple(committed_params),
             )
             result["committed_results"] = int(cur.fetchone()["count"])
         return result
@@ -1729,12 +1770,21 @@ class PostgresLifecycleStateStore(_PostgresPoolMixin, LifecycleStateStore):
             )
             return int(cur.rowcount or 0)
 
+    def delete_all_user_state(self, user_id: str) -> int:
+        """Erase every lifecycle-state row owned by *user_id* across namespaces."""
+        with self._pg_cursor(write=True) as cur:
+            cur.execute(
+                "DELETE FROM lifecycle_state WHERE user_id = %s", (user_id,)
+            )
+            return int(cur.rowcount or 0)
+
     def find_content_references(
         self,
         needle: str,
         *,
         namespace: Optional[str] = None,
         user_id: Optional[str] = None,
+        memory_id: Optional[str] = None,
     ) -> int:
         escaped = str(needle).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         pattern = f"%{escaped}%"
@@ -1746,17 +1796,39 @@ class PostgresLifecycleStateStore(_PostgresPoolMixin, LifecycleStateStore):
         if user_id is not None:
             clauses.append("user_id = %s")
             params.append(user_id)
+        if memory_id is not None:
+            clauses.append("(key = %s OR payload::text LIKE %s ESCAPE '\\')")
+            params.extend([memory_id, f'%"memory_id"%{escaped}%'])
         with self._pg_cursor() as cur:
             cur.execute(
-                f"SELECT COUNT(*) AS count FROM lifecycle_state WHERE {' AND '.join(clauses)}",
+                f"SELECT key, payload FROM lifecycle_state WHERE {' AND '.join(clauses)}",
                 tuple(params),
             )
-            return int(cur.fetchone()["count"])
+            rows = cur.fetchall()
+        if memory_id is None:
+            return len(rows)
+        matched = 0
+        for row in rows:
+            if str(row["key"]) == str(memory_id):
+                matched += 1
+                continue
+            payload = row["payload"]
+            if isinstance(payload, dict) and str(payload.get("memory_id")) == str(memory_id):
+                matched += 1
+        return matched
 
     def purge_memory_state(self, memory_id: str) -> dict[str, int]:
         removed: dict[str, int] = {}
+        namespaces = (
+            "memory_access",
+            "feedback",
+            "feedback_events",
+            "tms_belief",
+            "tms_contradiction",
+            "deletion_visibility",
+        )
         with self._pg_cursor(write=True) as cur:
-            for namespace in ("memory_access", "feedback"):
+            for namespace in namespaces:
                 cur.execute(
                     "DELETE FROM lifecycle_state WHERE namespace = %s AND key = %s",
                     (namespace, memory_id),

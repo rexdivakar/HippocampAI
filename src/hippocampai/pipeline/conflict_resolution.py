@@ -231,17 +231,24 @@ class MemoryConflictResolver:
         # No contradiction detected
         return None, 0.0
 
-    def _check_contradiction_patterns(self, text1: str, text2: str) -> float:
-        """Check for contradiction using simple patterns."""
-        for positive, negative in self.contradiction_patterns:
-            # Check if one has positive and other has negative
-            has_positive_1 = positive in text1
-            has_negative_1 = negative in text1
-            has_positive_2 = positive in text2
-            has_negative_2 = negative in text2
+    @staticmethod
+    def _contains_phrase(text: str, phrase: str) -> bool:
+        """Whole-word/phrase match so substrings ('like' in 'dislike') never count."""
+        escaped = re.escape(phrase.lower())
+        return re.search(rf"(?<![a-z0-9]){escaped}(?![a-z0-9])", text) is not None
 
-            # Direct contradiction: one says positive, other says negative
-            if (has_positive_1 and has_negative_2) or (has_negative_1 and has_positive_2):
+    def _check_contradiction_patterns(self, text1: str, text2: str) -> float:
+        """Check for contradiction using negation-aware phrase boundaries."""
+        for positive, negative in self.contradiction_patterns:
+            # A negative statement often contains its positive phrase as a substring
+            # ("not vegetarian" contains "vegetarian"); classify polarity once per
+            # phrase pair so two negative statements never conflict with each other.
+            neg_1 = self._contains_phrase(text1, negative)
+            neg_2 = self._contains_phrase(text2, negative)
+            pos_1 = self._contains_phrase(text1, positive) and not neg_1
+            pos_2 = self._contains_phrase(text2, positive) and not neg_2
+
+            if (pos_1 and neg_2) or (neg_1 and pos_2):
                 return 0.85
 
         return 0.0

@@ -253,6 +253,64 @@ class RetentionPolicyManager:
         logger.info(f"Deleted retention policy {policy_id}")
         return True
 
+    def _scan_policy_memories(
+        self, collection: str, filters: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """Fetch all policy-scoped memories with paginated fallback."""
+        scroll_all = getattr(self.qdrant, "scroll_all", None)
+        if callable(scroll_all):
+            try:
+                rows = scroll_all(
+                    collection_name=collection,
+                    filters=filters if filters else None,
+                    page_size=1000,
+                )
+                if isinstance(rows, list):
+                    return rows
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Paginated retention scan fallback for %s: %s", collection, exc)
+        return self.qdrant.scroll(
+            collection_name=collection,
+            filters=filters if filters else None,
+            limit=10000,
+        )
+
+    def _score_policy_memories(
+        self, memories: list[dict[str, Any]], policy: Any
+    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """Attach deterministic utility/novelty scores shared by sync/async paths."""
+        from hippocampai.pipeline.quality import MemoryQualityScorer
+
+        scorer = MemoryQualityScorer()
+        payloads = [mem.get("payload") or {} for mem in memories]
+        texts_by_user_id: dict[str, dict[str, str]] = {}
+        for mem, payload in zip(memories, payloads):
+            owner = str(payload.get("user_id") or "")
+            texts_by_user_id.setdefault(owner, {})[str(mem.get("id"))] = str(
+                payload.get("text") or ""
+            )
+        needs_quality = (
+            policy.min_utility_score is not None or policy.min_novelty_score is not None
+        )
+        scored: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for mem, payload in zip(memories, payloads):
+            scored_payload = payload
+            if needs_quality:
+                metadata = dict(payload.get("metadata") or {})
+                owner = str(payload.get("user_id") or "")
+                own_id = str(mem.get("id"))
+                corpus = [
+                    text
+                    for other_id, text in texts_by_user_id.get(owner, {}).items()
+                    if other_id != own_id and text
+                ]
+                quality = scorer.score_payload(payload, corpus_texts=corpus)
+                metadata["utility_score"] = quality["utility_score"]
+                metadata["novelty_score"] = quality["novelty_score"]
+                scored_payload = {**payload, "metadata": metadata}
+            scored.append((mem, scored_payload))
+        return scored
+
     def apply_policies(
         self, user_id: Optional[str] = None, dry_run: bool = False
     ) -> dict[str, Any]:
@@ -303,46 +361,16 @@ class RetentionPolicyManager:
                 if policy.memory_type:
                     filters["type"] = policy.memory_type
 
-                # Scroll through memories
-                memories = self.qdrant.scroll(
-                    collection_name=collection, filters=filters if filters else None, limit=10000
-                )
-
+                memories = self._scan_policy_memories(collection, filters)
+                scored_memories = self._score_policy_memories(memories, policy)
                 to_delete_ids: list[str] = []
-                # Score utility/novelty over the already-scanned tenant corpus when
-                # a selective policy requires them; no extra Qdrant scan is issued.
-                from hippocampai.pipeline.quality import MemoryQualityScorer
-
-                scorer = MemoryQualityScorer()
-                payloads = [mem.get("payload") or {} for mem in memories]
-                texts_by_user_id: dict[str, dict[str, str]] = {}
-                for mem, payload in zip(memories, payloads):
-                    owner = str(payload.get("user_id") or "")
-                    texts_by_user_id.setdefault(owner, {})[str(mem.get("id"))] = str(
-                        payload.get("text") or ""
-                    )
-                needs_quality = (
-                    policy.min_utility_score is not None or policy.min_novelty_score is not None
-                )
-                for mem in memories:
-                    payload = mem["payload"]
-                    quality: dict[str, float] = {}
-                    if needs_quality:
-                        metadata = dict(payload.get("metadata") or {})
-                        owner = str(payload.get("user_id") or "")
-                        own_id = str(mem.get("id"))
-                        corpus = [
-                            text
-                            for other_id, text in texts_by_user_id.get(owner, {}).items()
-                            if other_id != own_id and text
-                        ]
-                        quality = scorer.score_payload(
-                            payload,
-                            corpus_texts=corpus,
-                        )
-                        metadata["utility_score"] = quality["utility_score"]
-                        metadata["novelty_score"] = quality["novelty_score"]
-                        payload = {**payload, "metadata": metadata}
+                for mem, payload in scored_memories:
+                    quality = {
+                        key: payload.get("metadata", {}).get(key)
+                        for key in ("utility_score", "novelty_score")
+                        if isinstance(payload.get("metadata"), dict)
+                        and payload["metadata"].get(key) is not None
+                    }
                     explanation = policy.explain(payload)
                     decision = {
                         "memory_id": mem["id"],
@@ -467,13 +495,16 @@ class RetentionPolicyManager:
                 if policy.memory_type:
                     filters["type"] = policy.memory_type
 
-                memories = self.qdrant.scroll(
-                    collection_name=collection, filters=filters if filters else None, limit=10000
-                )
-
+                memories = self._scan_policy_memories(collection, filters)
+                scored_memories = self._score_policy_memories(memories, policy)
                 to_delete_ids: list[str] = []
-                for mem in memories:
-                    payload = mem["payload"]
+                for mem, payload in scored_memories:
+                    quality = {
+                        key: payload.get("metadata", {}).get(key)
+                        for key in ("utility_score", "novelty_score")
+                        if isinstance(payload.get("metadata"), dict)
+                        and payload["metadata"].get(key) is not None
+                    }
                     explanation = policy.explain(payload)
                     decision = {
                         "memory_id": mem["id"],
@@ -483,6 +514,8 @@ class RetentionPolicyManager:
                         "policy_name": policy.name,
                         **explanation,
                     }
+                    if quality:
+                        decision.update(quality)
                     decisions.append(decision)
                     if explanation["reason"] == "pinned_or_protected":
                         protected_count += 1

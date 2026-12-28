@@ -268,7 +268,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if config.jobs_backend == "sqlite":
             from hippocampai.jobs.queue import SQLiteJobQueue
 
-            _job_queue = SQLiteJobQueue(config.jobs_sqlite_path)
+            _job_queue = SQLiteJobQueue(
+                config.jobs_sqlite_path, max_pending_jobs=config.jobs_max_pending
+            )
             await _job_queue.connect()
             app.state.job_queue = _job_queue
             recovered = await _job_queue.recover_expired_leases()
@@ -278,7 +280,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         elif config.jobs_backend == "postgres":
             from hippocampai.jobs.queue import PostgresJobQueue
 
-            _job_queue = PostgresJobQueue(config)
+            _job_queue = PostgresJobQueue(
+                config, max_pending_jobs=config.jobs_max_pending
+            )
             await _job_queue.connect()
             app.state.job_queue = _job_queue
             recovered = await _job_queue.recover_expired_leases()
@@ -302,6 +306,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             lease_seconds=config.jobs_lease_seconds,
             heartbeat_interval_seconds=config.jobs_heartbeat_seconds,
             max_concurrent_jobs=config.jobs_max_concurrency,
+            lease_recovery_interval_seconds=config.jobs_lease_recovery_seconds,
             reconciliation_interval_seconds=config.reconciliation_interval_seconds,
             retention_policy_interval_seconds=config.retention_policy_interval_seconds,
             job_retention_days=config.jobs_retention_days,

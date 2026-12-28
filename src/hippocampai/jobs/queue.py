@@ -20,6 +20,10 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 
+class QueueBackpressureError(RuntimeError):
+    """Raised when a bounded durable job queue refuses new pending work."""
+
+
 class JobStatus(str, Enum):
     PENDING = "pending"
     RUNNING = "running"
@@ -112,11 +116,13 @@ class SQLiteJobQueue:
         default_max_retries: int = 3,
         retry_backoff_seconds: float = 5.0,
         max_backoff_seconds: float = 300.0,
+        max_pending_jobs: int = 0,
     ) -> None:
         self.db_path = os.path.expanduser(db_path)
         self.default_max_retries = default_max_retries
         self.retry_backoff_seconds = retry_backoff_seconds
         self.max_backoff_seconds = max_backoff_seconds
+        self.max_pending_jobs = max(0, int(max_pending_jobs))
         self._conn: Any = None
         self._lock = asyncio.Lock()
 
@@ -249,6 +255,18 @@ class SQLiteJobQueue:
                 )
                 if existing is not None and not replace:
                     return self._row_to_job(existing)
+            if existing is None and self.max_pending_jobs:
+                count_row = await self._fetch_one(
+                    "SELECT COUNT(*) AS pending_count FROM background_jobs "
+                    "WHERE status = 'pending'",
+                    (),
+                )
+                pending_count = int(count_row["pending_count"] or 0)
+                if pending_count >= self.max_pending_jobs:
+                    raise QueueBackpressureError(
+                        f"Durable job queue is full ({pending_count}/"
+                        f"{self.max_pending_jobs} pending); retry later"
+                    )
             run_at_iso = _iso(run_at or now)
             payload_json = json.dumps(payload or {}, default=str)
             retries = self.default_max_retries if max_retries is None else max_retries
@@ -951,12 +969,14 @@ class PostgresJobQueue(SQLiteJobQueue):
         default_max_retries: int = 3,
         retry_backoff_seconds: float = 5.0,
         max_backoff_seconds: float = 300.0,
+        max_pending_jobs: int = 0,
     ) -> None:
         super().__init__(
             db_path="postgresql",
             default_max_retries=default_max_retries,
             retry_backoff_seconds=retry_backoff_seconds,
             max_backoff_seconds=max_backoff_seconds,
+            max_pending_jobs=max_pending_jobs,
         )
         self._config = config
 
