@@ -27,7 +27,9 @@ def test_latency_interpolation():
 
 
 def test_synthetic_is_reproducible_and_has_no_missing_gold():
-    assert synthetic("smoke") == synthetic("smoke")
+    first = synthetic("smoke")
+    second = synthetic("smoke")
+    assert first == second
     for _, rows, questions in synthetic("research"):
         ids = {key for key, _ in rows}
         assert len(rows) == len(ids)

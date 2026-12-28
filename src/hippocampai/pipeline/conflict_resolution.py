@@ -319,9 +319,15 @@ class MemoryConflictResolver:
                     attr_name = attr
                 value = cls._normalize_claim_value(groups.get("value") or "")
                 if attr == "preference":
-                    value = re.split(
-                        r"\s+for\s+(?:programming|work|fun|coding|writing),?\s*$", value
-                    )[0].strip()
+                    for marker in ("programming", "work", "fun", "coding", "writing"):
+                        token = f" for {marker}"
+                        index = value.casefold().rfind(token)
+                        if index < 0:
+                            continue
+                        tail = value[index + len(token) :].strip().rstrip(",").strip()
+                        if not tail:
+                            value = value[:index].strip()
+                            break
                 if attr == "workplace" and " in " in lowered[match.start() : match.end()]:
                     attr_name = "workplace_location"
                 elif attr == "workplace":

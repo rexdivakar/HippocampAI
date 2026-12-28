@@ -3,6 +3,7 @@
 import logging
 import re
 from datetime import datetime, timezone
+from itertools import chain
 from typing import Optional
 
 from hippocampai.adapters.llm_base import BaseLLM
@@ -141,7 +142,7 @@ Merged memory:"""
             type=MemoryType.FACT,
             importance=max(memory.importance for memory in episodes),
             confidence=min(memory.confidence for memory in episodes),
-            tags=sorted({*sum((memory.tags for memory in episodes), []), "semantic"}),
+            tags=sorted({*chain.from_iterable(memory.tags for memory in episodes), "semantic"}),
             access_count=sum(memory.access_count for memory in episodes),
             metadata=metadata,
         )
@@ -203,7 +204,7 @@ Merged memory:"""
             type=base.type,
             importance=max(memory.importance for memory in memories),
             confidence=min(memory.confidence for memory in memories),
-            tags=sorted(set(sum((memory.tags for memory in memories), []))),
+            tags=sorted(set(chain.from_iterable(memory.tags for memory in memories))),
             access_count=sum(memory.access_count for memory in memories),
             metadata=self._source_metadata(memories, strategy),
         )

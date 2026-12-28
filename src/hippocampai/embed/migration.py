@@ -179,7 +179,8 @@ class EmbeddingMigrationManager:
                 dimension=migration.new_dimension,
             )
 
-            assert migration.shadow_facts and migration.shadow_prefs
+            if not (migration.shadow_facts and migration.shadow_prefs):
+                raise ValueError("Migration shadow collections are not configured")
             self.qdrant.ensure_collection(
                 migration.shadow_facts, vector_size=migration.new_dimension
             )

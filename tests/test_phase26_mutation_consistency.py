@@ -42,7 +42,8 @@ def _reserve_worker(db_path: str, barrier, queue, worker_name: str) -> None:
             claim_owner=worker_name,
             lease_seconds=30,
         )
-        assert created is True
+        if not created:
+            raise RuntimeError(f"Reservation was not newly created for {worker_name}")
         completed = store.complete_operation(
             record.operation_id,
             result={"id": "race-memory", "user_id": "alice", "text": worker_name},

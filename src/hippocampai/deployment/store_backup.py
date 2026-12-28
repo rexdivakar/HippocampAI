@@ -121,6 +121,8 @@ def _validate_sqlite_backup(path: Path, *, label: str) -> None:
         raise RestoreError(f"SQLite backup unreadable for {label}: {exc}") from exc
     try:
         check = conn.execute("PRAGMA integrity_check").fetchone()
+    except sqlite3.Error as exc:
+        raise RestoreError(f"SQLite backup unreadable for {label}: {exc}") from exc
     finally:
         conn.close()
     if not check or check[0] != "ok":
@@ -737,15 +739,27 @@ def _sqlite_online_copy(source: Path, destination: Path) -> str:
     if not source.is_file():
         raise RestoreError(f"Live SQLite file missing during rollback capture: {source}")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    src = sqlite3.connect(str(source), timeout=5.0)
     try:
-        check = src.execute("PRAGMA integrity_check").fetchone()
+        src = sqlite3.connect(str(source), timeout=5.0)
+    except sqlite3.Error as exc:
+        raise RestoreError(f"Live SQLite open failed during rollback capture: {source}: {exc}") from exc
+    try:
+        try:
+            check = src.execute("PRAGMA integrity_check").fetchone()
+        except sqlite3.Error as exc:
+            raise RestoreError(
+                f"Live SQLite unreadable during rollback capture for {source}: {exc}"
+            ) from exc
         if not check or check[0] != "ok":
             raise RestoreError(f"Live SQLite integrity check failed for {source}: {check}")
         dest = sqlite3.connect(str(destination))
         try:
             src.backup(dest)
             dest.commit()
+        except sqlite3.Error as exc:
+            raise RestoreError(
+                f"Live SQLite copy failed during rollback capture for {source}: {exc}"
+            ) from exc
         finally:
             dest.close()
     finally:

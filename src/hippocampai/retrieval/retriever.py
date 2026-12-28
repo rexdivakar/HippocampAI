@@ -2138,7 +2138,7 @@ class HybridRetriever:
     ) -> None:
         for collection, candidates in zip(collections, collection_results):
             weight = self._collection_score_weight(collection)
-            if weight == 1.0:
+            if abs(weight - 1.0) <= 1e-12:
                 continue
             for _doc_id, result in candidates:
                 score = result.get("score")

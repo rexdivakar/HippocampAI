@@ -375,10 +375,7 @@ def sqlite_upgrade(
             applied_now.append(migration.version)
 
         conn.commit()
-        if db_path_existed and not applied_now:
-            status = sqlite_migration_status(db_path)
-        else:
-            status = sqlite_migration_status(db_path)
+        status = sqlite_migration_status(db_path)
         status.update(
             {
                 "dry_run": False,
