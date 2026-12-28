@@ -75,6 +75,28 @@ def extract_report_row(path: Path, report: dict[str, Any]) -> dict[str, Any]:
         or config.get("max_questions_per_sample") is not None
     )
     results = report.get("results") or []
+    ranking_details = provenance.get("ranking_protocol_details") or {}
+    if not isinstance(ranking_details, dict):
+        ranking_details = {}
+    ranking_protocol = (
+        provenance.get("ranking_protocol")
+        or report.get("ranking_protocol")
+        or ranking_details.get("protocol")
+        or "unspecified"
+    )
+    ranking_requested_k = ranking_details.get("requested_k")
+    if ranking_requested_k is None:
+        ranking_requested_k = provenance.get("requested_k")
+    if ranking_requested_k is None:
+        ranking_requested_k = report.get("ranking_requested_k")
+    if ranking_requested_k is None:
+        ranking_requested_k = report.get("k")
+    ranking_cutoffs = (
+        ranking_details.get("cutoffs")
+        or provenance.get("cutoffs")
+        or report.get("cuts")
+        or ([report.get("k")] if report.get("k") is not None else [])
+    )
     row: dict[str, Any] = {
         "path": str(path),
         "dataset": report.get("dataset"),
@@ -89,6 +111,9 @@ def extract_report_row(path: Path, report: dict[str, Any]) -> dict[str, Any]:
         "num_questions_planned": report.get("num_questions_planned", report.get("num_questions")),
         "k": report.get("k"),
         "cuts": report.get("cuts") or [report.get("k")],
+        "ranking_protocol": ranking_protocol,
+        "ranking_requested_k": ranking_requested_k,
+        "ranking_cutoffs": ranking_cutoffs,
         "qa_evaluated": report.get("qa_evaluated"),
         "duration_sec": report.get("duration_sec"),
         "commit": (provenance.get("git") or {}).get("commit"),
@@ -109,6 +134,8 @@ def extract_report_row(path: Path, report: dict[str, Any]) -> dict[str, Any]:
             "seed": provenance.get("seed"),
             "warmup_policy": provenance.get("warmup_policy"),
             "timeout_policy": provenance.get("timeout_policy"),
+            "ranking_protocol": ranking_protocol,
+            "ranking_protocol_details": ranking_details,
         },
         "failures": report.get("failures") or [],
         "ingestion": ingestion,
@@ -171,6 +198,9 @@ def extract_report_row(path: Path, report: dict[str, Any]) -> dict[str, Any]:
 
 def _protocol_key(row: dict[str, Any]) -> tuple[str, ...]:
     config = row.get("config") or {}
+    cuts = row.get("ranking_cutoffs") or row.get("cuts") or []
+    if not isinstance(cuts, (list, tuple)):
+        cuts = [cuts]
     return (
         str(row.get("dataset")),
         str(row.get("fairness_track")),
@@ -179,6 +209,9 @@ def _protocol_key(row: dict[str, Any]) -> tuple[str, ...]:
         "subset" if row.get("is_subset") else "full",
         f"max_samples={config.get('max_samples')}",
         f"max_questions={config.get('max_questions_per_sample')}",
+        str(row.get("ranking_protocol") or "unspecified"),
+        f"requested_k={row.get('ranking_requested_k')}",
+        f"cutoffs={','.join(str(cut) for cut in cuts)}",
     )
 
 
@@ -232,10 +265,18 @@ def build_dashboard(rows: list[dict[str, Any]], skipped: Optional[list[str]] = N
             "scope": key[4],
             "max_samples": key[5],
             "max_questions_per_sample": key[6],
-            "note": "Separate board per fairness track/label/adaptation; never combined.",
+            "ranking_protocol": key[7],
+            "ranking_requested_k": items[0].get("ranking_requested_k") if items else None,
+            "ranking_cutoffs": items[0].get("ranking_cutoffs") if items else None,
+            "note": (
+                "Separate board per fairness track/label/adaptation and ranking "
+                "protocol; never combined."
+            ),
             "rows": [
                 {
                     "engine": item["engine"],
+                    "ranking_protocol": item.get("ranking_protocol"),
+                    "ranking_requested_k": item.get("ranking_requested_k"),
                     "recall_at_1": item.get("recall_at_1"),
                     "recall_at_5": item.get("recall_at_5"),
                     "recall_at_20": item.get("recall_at_20"),
@@ -293,7 +334,9 @@ def build_dashboard(rows: list[dict[str, Any]], skipped: Optional[list[str]] = N
                 reason = (
                     f"Measured {actual:.4f} vs target {threshold:.4f} "
                     f"({row.get('engine')}, track={row.get('fairness_track')}, "
-                    f"ingest_mode={row.get('ingest_mode')})."
+                    f"ingest_mode={row.get('ingest_mode')}, "
+                    f"ranking={row.get('ranking_protocol')}"
+                    f"@requested_k={row.get('ranking_requested_k')})."
                 )
             targets.append(
                 {
@@ -307,6 +350,8 @@ def build_dashboard(rows: list[dict[str, Any]], skipped: Optional[list[str]] = N
                     "fairness_track": row.get("fairness_track"),
                     "result_label": row.get("result_label"),
                     "ingest_mode": row.get("ingest_mode"),
+                    "ranking_protocol": row.get("ranking_protocol"),
+                    "ranking_requested_k": row.get("ranking_requested_k"),
                     "actual": actual,
                     "reason": reason,
                 }
@@ -346,6 +391,9 @@ def write_dashboard(dashboard: dict[str, Any], output_dir: Path) -> None:
         "num_questions",
         "num_questions_planned",
         "qa_evaluated",
+        "ranking_protocol",
+        "ranking_requested_k",
+        "ranking_cutoffs",
         "recall_at_1",
         "recall_at_5",
         "recall_at_10",
@@ -382,6 +430,12 @@ def write_dashboard(dashboard: dict[str, Any], output_dir: Path) -> None:
             flat = dict(row)
             flat["records_ingested"] = (row.get("ingestion") or {}).get("records_ingested")
             flat["records_per_sec"] = (row.get("ingestion") or {}).get("records_per_sec")
+            cuts = row.get("ranking_cutoffs") or row.get("cuts") or []
+            flat["ranking_cutoffs"] = (
+                ",".join(str(cut) for cut in cuts)
+                if isinstance(cuts, (list, tuple))
+                else cuts
+            )
             writer.writerow(flat)
 
     category_fields = [
@@ -391,6 +445,8 @@ def write_dashboard(dashboard: dict[str, Any], output_dir: Path) -> None:
         "result_label",
         "fairness_track",
         "ingest_mode",
+        "ranking_protocol",
+        "ranking_requested_k",
         "category",
         "count",
         "retrieval_scored_questions",
@@ -440,10 +496,19 @@ def write_dashboard(dashboard: dict[str, Any], output_dir: Path) -> None:
         "",
         "## Reports (separated by fairness track and label)",
         "",
-        "| Dataset | Engine | Label | Track | Ingest | Subset | Samples/Q | Recall@1 | Recall@5 | Recall@20 | MRR | Complete evidence@5 | Complete session@5 | QA acc | Abstain acc | Tokens | P50/P95 ms | Failed q | Commit | Artifact |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Dataset | Engine | Label | Track | Ingest | Ranking | Subset | Samples/Q | Recall@1 | Recall@5 | Recall@20 | MRR | Complete evidence@5 | Complete session@5 | QA acc | Abstain acc | Tokens | P50/P95 ms | Failed q | Commit | Artifact |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for row in dashboard["reports"]:
+        ranking_cuts = row.get("ranking_cutoffs") or row.get("cuts") or []
+        if isinstance(ranking_cuts, (list, tuple)):
+            ranking_cuts_text = ",".join(str(cut) for cut in ranking_cuts)
+        else:
+            ranking_cuts_text = str(ranking_cuts)
+        ranking_label = (
+            f"{row.get('ranking_protocol') or 'unspecified'}"
+            f"(k={row.get('ranking_requested_k')};cuts={ranking_cuts_text})"
+        )
         lines.append(
             "| "
             + " | ".join(
@@ -453,6 +518,7 @@ def write_dashboard(dashboard: dict[str, Any], output_dir: Path) -> None:
                     str(row.get("result_label")),
                     str(row.get("fairness_track")),
                     str(row.get("ingest_mode")),
+                    ranking_label,
                     "yes" if row.get("is_subset") else "no",
                     f"{row.get('num_samples')}/{row.get('num_questions')}",
                     _fmt(row.get("recall_at_1")),
@@ -482,7 +548,8 @@ def write_dashboard(dashboard: dict[str, Any], output_dir: Path) -> None:
         lines += [
             f"### {board_id}",
             "",
-            f"_{board['note']}_",
+            f"_{board['note']}_ Ranking protocol: {board.get('ranking_protocol')} "
+            f"(requested_k={board.get('ranking_requested_k')}).",
             "",
             "| Engine | Recall@5 | Recall@20 | Complete evidence@5 | Complete session@5 | QA acc | P50/P95 ms | Failures |",
             "| --- | --- | --- | --- | --- | --- | --- | --- |",

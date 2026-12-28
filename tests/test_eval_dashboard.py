@@ -86,6 +86,9 @@ def test_dashboard_separates_tracks_labels_and_evaluates_targets(tmp_path):
     rows, skipped = load_reports([str(tmp_path)])
     assert len(rows) == 4
     assert len(skipped) == 1
+    assert all(row["ranking_protocol"] == "shared_depth" for row in rows)
+    assert all(row["ranking_requested_k"] == 20 for row in rows)
+    assert all(row["ranking_cutoffs"] == [1, 5, 20] for row in rows)
     dashboard = build_dashboard(rows, skipped)
     assert len(dashboard["leaderboards"]) == 3
     joined = "\n".join(dashboard["leaderboards"])
@@ -119,16 +122,30 @@ def test_dashboard_separates_tracks_labels_and_evaluates_targets(tmp_path):
         assert (out / name).is_file()
     reparsed = json.loads((out / "dashboard.json").read_text())
     assert len(reparsed["reports"]) == 4
+    assert all(
+        report["ranking_protocol"] == "shared_depth"
+        and report["ranking_requested_k"] == 20
+        for report in reparsed["reports"]
+    )
+    assert all(
+        board["ranking_protocol"] == "shared_depth"
+        for board in reparsed["leaderboards"].values()
+    )
     with (out / "dashboard.csv").open() as handle:
         csv_rows = list(csv.DictReader(handle))
     assert len(csv_rows) == 4
     assert all(row["fairness_track"] for row in csv_rows)
+    assert all(row["ranking_protocol"] == "shared_depth" for row in csv_rows)
+    assert all(row["ranking_requested_k"] == "20" for row in csv_rows)
+    assert all(row["ranking_cutoffs"] == "1,5,20" for row in csv_rows)
     with (out / "dashboard_categories.csv").open() as handle:
         category_rows = list(csv.DictReader(handle))
     assert category_rows and category_rows[0]["category"] == "single-session-user"
     markdown = (out / "dashboard.md").read_text()
     assert "never merged across tracks/labels/adaptations" in markdown
     assert "B_native_memory_engine" in markdown
+    assert "shared_depth" in markdown
+    assert "requested_k=20" in markdown
     assert "Tracked targets not measured" in markdown
     assert path_a.name in markdown or str(path_a) in markdown
 

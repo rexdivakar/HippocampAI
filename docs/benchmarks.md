@@ -206,6 +206,41 @@ dataset SHA-256/license/source, commit/branch/dirty state, hardware,
 model/config/environment, raw per-question measurements, failure accounting and
 bootstrap confidence intervals.
 
+## Phase 58 harness correctness notes
+
+- **Timeout isolation:** timed harness calls run on a shared bounded
+  `ThreadPoolExecutor` (`BENCH_EVAL_TIMEOUT_MAX_WORKERS`, default 4) instead of
+  creating a new thread pool per query. Timed-out calls return explicit timeout
+  failures promptly; workers that cannot be cancelled are tracked as
+  `abandoned_workers` while still occupying a slot, queued calls are cancelled,
+  the pending queue is bounded, and overflow degrades explicitly rather than
+  leaking unbounded threads. Provenance records `timeout_executor` counters.
+- **Shared-depth ranking protocol:** the harness requests one ranking at
+  `requested_k=max(cutoffs)` and computes lower-cutoff metrics by slicing that
+  ranking. Reports now label this explicitly in
+  `provenance.ranking_protocol="shared_depth"`,
+  `provenance.ranking_protocol_details` (`protocol`, `requested_k`, `cutoffs`,
+  `configured_k`, `independent_k_requests=false`), report fields and Markdown
+  (`Ranking protocol`), and dashboards/CSV (`ranking_protocol`,
+  `ranking_requested_k`, `ranking_cutoffs`). Lower-cutoff metrics are never
+  presented as independent k-specific retrieval requests.
+- **Stricter provenance and artifact gates:** `check_gates.py` rejects
+  invalid/missing commit SHAs, non-finite (NaN/Infinity) or missing metrics,
+  incomplete artifacts/missing results, inconsistent failure accounting,
+  dataset identity mismatches, and supports opt-in exact sample/question counts,
+  ranking-protocol checks, QA answer-model identity checks and actual
+  token-budget coverage validation (`require_token_budgets`,
+  `require_actual_tokenizer`). `quality_gates.json` enables the strict checks
+  and updated LongMemEval-S targets (Recall@5 ≥ 0.95, Recall@20 ≥ 0.99,
+  complete-session@5 ≥ 0.92, complete-evidence@5 ≥ 0.90,
+  complete-returned-evidence@5 ≥ 0.90, zero failures) for the optional full
+  official/adapted gate.
+- **Nightly gate failures are explicit:** nightly and benchmark-gate workflows
+  capture each `check_gates.py` exit code, write `gate_status.json` plus a
+  `$GITHUB_STEP_SUMMARY` entry distinguishing `threshold-not-met` from
+  `failed-quality`, always upload artifacts, and then re-exit with the gate's
+  non-zero code so the job fails clearly.
+
 ## Internal profiling utilities (not published benchmarks)
 
 `bench/runner.py` / `bench/perf_benchmark.py`, `bench/batch_ingestion_sweep.py`
