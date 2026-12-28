@@ -1,5 +1,5 @@
 {
-  "benchmark_set": "phase62-70-certification",
+  "benchmark_set": "phase86-certification",
   "blocked_comparisons": [
     {
       "name": "Official QA answer/judge accuracy (LongMemEval/LoCoMo/MemoryAgentBench)",
@@ -17,8 +17,8 @@
       "status": "BLOCKED"
     },
     {
-      "name": "1M-10M scale and real HTTP k6/Locust load tests",
-      "reason": "Local memory/time budget and no k6/Locust/seeded API service; no estimates are reported.",
+      "name": "1M-10M real infrastructure scale and external k6/Locust load tests",
+      "reason": "Local capacity cannot certify 1M/10M tiers and k6/Locust binaries are unavailable; Phase 85 local HTTP API+Qdrant concurrent load test is recorded separately and is not production capacity.",
       "status": "BLOCKED"
     }
   ],
@@ -30,9 +30,9 @@
     "engine-comparison.svg",
     "recall-latency-pareto.svg"
   ],
-  "commit": "6965dc825d84227892bb9e33879324d7d8f29e31",
+  "commit": "f2def73a72b8f4eeae70ee7d482073d918169ac4",
   "measurement_date": "2026-12-28",
-  "measurement_timestamp": "2026-12-28T15:27:36.556999+00:00",
+  "measurement_timestamp": "2026-12-28T21:24:13.917811+00:00",
   "notes": [
     "All metrics are retrieval-only adapted-protocol measurements; no QA answer accuracy is claimed.",
     "Timestamps come from report provenance; output generation is deterministic without wall-clock fields.",
@@ -40,28 +40,28 @@
   ],
   "schema_version": 1,
   "sha256": {
-    "benchmark-summary.svg": "d42cebf392bd50f1bb0f5c0f5245204ee5ba18a674ec8e2220b650573c8b0219",
-    "engine-comparison.svg": "4e697979177fe29e0e27f4247e76f2747969804dacbb1c26fb4d6dc55309ac6e",
-    "locomo-targets.svg": "62a8cb333dffb60eb2c6da2f6f6b96a27ec4b99beb6805177993006fe272f243",
-    "longmemeval-targets.svg": "29df303858324407a746b4f05d3f0fe85b69e335dba3d286a928f4851a23f0fb",
-    "performance-targets.svg": "87c87dcfe35490ece2d282e7a231c5d62216e54c21876ddc82b33eefcfb3e3e0",
-    "recall-latency-pareto.svg": "2a4e467ee19e1d27ffebd6aa6b0a2080ad610bbabfdb88e54bbdcf42d431897e"
+    "benchmark-summary.svg": "faf934100569df535de0f8a996a650b81da380c81b4b332c895527e72a9e88ad",
+    "engine-comparison.svg": "8ca698cacbe1151ce79ba676bee07a6d9162642dc42ca3c43a87a56147628bee",
+    "locomo-targets.svg": "7d23c816bd2393cca69eba13a7d68bcdc75dbda16524cfdd74f31d454bfaa076",
+    "longmemeval-targets.svg": "18c4aa3dad124b531930c4a9934c165e8bb5adae4d99923815733fdc12ecea48",
+    "performance-targets.svg": "4457190b69adde3dff8b556f9ffce52a955d479642a07ec5b3ec3aa69347ab38",
+    "recall-latency-pareto.svg": "094cc4bd68ce91a990fb7d75b44d9669848cfe10509e802ff6a64675738f8a6e"
   },
   "source_manifest": "bench/benchmark_manifest.json",
   "sources": {
     "baselines": {
-      "beir_bm25": "docs/benchmarks/phase62-70-certification/baselines/beir_scifact_bm25_metrics.json",
-      "locomo_bm25": "docs/benchmarks/phase62-70-certification/baselines/locomo_bm25_turn_metrics.json",
-      "longmemeval_bm25": "docs/benchmarks/phase62-70-certification/baselines/longmemeval_bm25_session_metrics.json"
+      "beir_bm25": "docs/benchmarks/phase86-certification/baselines/beir_scifact_bm25_metrics.json",
+      "locomo_bm25": "docs/benchmarks/phase86-certification/baselines/locomo_bm25_turn_metrics.json",
+      "longmemeval_bm25": "docs/benchmarks/phase86-certification/baselines/longmemeval_bm25_session_metrics.json"
     },
-    "beir_native": "docs/benchmarks/phase62-70-certification/beir_scifact_hippocampai_metrics.json",
+    "beir_native": "docs/benchmarks/phase86-certification/beir_scifact_hippocampai_metrics.json",
     "historical_controls": {
       "beir_dense": "docs/benchmarks/phase26-certification/artifacts/beir_scifact_dense_qdrant/report.json",
       "beir_hybrid": "docs/benchmarks/phase26-certification/artifacts/beir_scifact_hybrid/report.json",
       "beir_native_phase26": "docs/benchmarks/phase26-certification/artifacts/beir_scifact_hippocampai/report.json"
     },
-    "locomo": "docs/benchmarks/phase62-70-certification/locomo_full_engine_metrics.json",
-    "longmemeval": "docs/benchmarks/phase62-70-certification/longmemeval_full_engine_metrics.json",
+    "locomo": "docs/benchmarks/phase86-certification/locomo_full_engine_metrics.json",
+    "longmemeval": "docs/benchmarks/phase86-certification/longmemeval_full_engine_metrics.json",
     "quality_gates": "bench/eval/quality_gates.json"
   }
 }

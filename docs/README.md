@@ -70,6 +70,8 @@ not current status claims.
 ## Benchmarks
 
 - [Benchmark index and latest results](benchmarks.md)
+- [Phase 86 final certification artifacts](benchmarks/phase86-certification/README.md)
+- [Phase 86 final certification report](PHASE86_FINAL_CERTIFICATION.md)
 - [Phase 62–70 certification artifacts](benchmarks/phase62-70-certification/README.md)
 - [Phase 62–70 dashboard](benchmarks/phase62-70-certification/dashboard/dashboard.md)
 - [Phase 66 protocol verification](PHASE66_BENCHMARK_PROTOCOLS.md)
@@ -88,6 +90,7 @@ not current status claims.
 - [Engineering progress](ENGINEERING_PROGRESS.md)
 - [Phase 61–70 production checklist](PHASE61_70_PRODUCTION_CHECKLIST.md)
 - [Phase 71–80 production checklist](PHASE71_80_PRODUCTION_CHECKLIST.md)
+- [Phase 86 final recertification narrative](PHASE86_FINAL_CERTIFICATION.md)
 - [Phase 62–70 certification narrative](PHASE62_70_CERTIFICATION.md)
 - [Master implementation checklist](MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md)
 - [Historical phase reports archive](archive/README.md)

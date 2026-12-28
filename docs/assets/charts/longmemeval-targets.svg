@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="370" viewBox="0 0 1040 370" role="img" aria-label="HippocampAI · LongMemEval-S full retrieval (500 questions)">
 <rect width="1040" height="370" rx="14" fill="#ffffff" stroke="#d0d7de"/>
 <text x="54" y="34" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="21" font-weight="700" fill="#1f2328">HippocampAI · LongMemEval-S full retrieval (500 questions)</text>
-<text x="54" y="58" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">Actual dataset · adapted retrieval-only · Track B native · commit 6965dc8 · measured 2026-12-28</text>
+<text x="54" y="58" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">Actual dataset · adapted retrieval-only · Track B native · commit f2def73 · measured 2026-12-28</text>
 <line x1="274.0" y1="96" x2="274.0" y2="318" stroke="#d8dee4" stroke-width="1" stroke-dasharray="3,5"/>
 <text x="274.0" y="338" text-anchor="middle" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">0%</text>
 <line x1="415.5" y1="96" x2="415.5" y2="318" stroke="#d8dee4" stroke-width="1" stroke-dasharray="3,5"/>
@@ -34,8 +34,8 @@
 <text x="854" y="265" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">89.1% FAIL (≥ 92%)</text>
 <text x="262" y="311" text-anchor="end" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#1f2328">Complete returned evidence@5</text>
 <rect x="274" y="297" width="566" height="21" rx="5" fill="#f6f8fa"/>
-<rect x="274" y="297" width="350.4" height="21" rx="5" fill="#cf222e"/>
+<rect x="274" y="297" width="513.0" height="21" rx="5" fill="#1a7f37"/>
 <line x1="783.4" y1="291" x2="783.4" y2="325" stroke="#8250df" stroke-width="2.5"/>
-<text x="854" y="311" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">61.9% FAIL (≥ 90%)</text>
+<text x="854" y="311" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">90.6% PASS (≥ 90%)</text>
 <text x="54" y="356" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11.5" fill="#57606a">Purple marker = target; green = met; red = missed; blue = informational. Retrieval-only adapted protocol (not answer accuracy).</text>
 </svg>

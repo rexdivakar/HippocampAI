@@ -16,8 +16,8 @@
 <text x="384.0" y="102" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13.5" font-weight="700" fill="#1f2328">LoCoMo Recall@5</text>
 <text x="384.0" y="135" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#1f2328">HippocampAI native (current)</text>
 <rect x="384.0" y="142" width="272.0" height="22" rx="4" fill="#ffffff"/>
-<rect x="384.0" y="142" width="166.4" height="22" rx="4" fill="#0969da"/>
-<text x="558.4" y="159" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="600" fill="#1f2328">61.2%</text>
+<rect x="384.0" y="142" width="166.6" height="22" rx="4" fill="#0969da"/>
+<text x="558.6" y="159" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" font-weight="600" fill="#1f2328">61.2%</text>
 <text x="384.0" y="200" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#1f2328">BM25 sparse control (current)</text>
 <rect x="384.0" y="207" width="272.0" height="22" rx="4" fill="#ffffff"/>
 <rect x="384.0" y="207" width="132.0" height="22" rx="4" fill="#1a7f37"/>

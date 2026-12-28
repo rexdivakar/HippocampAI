@@ -6,8 +6,9 @@ are unit/CI plumbing or internal profiling utilities; they are not published
 industry benchmark scores. All primary runs below are **retrieval-only adapted
 protocols** and are **not** end-to-end answer accuracy.
 
-Latest certification: [Phase 62–70 artifacts](benchmarks/phase62-70-certification/README.md) ·
-[Phase 62–70 dashboard](benchmarks/phase62-70-certification/dashboard/dashboard.md) ·
+Latest certification: [Phase 86 artifacts](benchmarks/phase86-certification/README.md) ·
+[Phase 86 final report](PHASE86_FINAL_CERTIFICATION.md) ·
+[Phase 62–70 artifacts (historical)](benchmarks/phase62-70-certification/README.md) ·
 [Phase 62–70 narrative](PHASE62_70_CERTIFICATION.md) ·
 [Phase 66 protocols](PHASE66_BENCHMARK_PROTOCOLS.md) ·
 [Phase 67 competitor readiness](PHASE67_COMPETITOR_READINESS.md) ·
@@ -23,13 +24,43 @@ embeds only the compact summary; detailed charts live on this page.
 
 ![Benchmark summary](assets/charts/benchmark-summary.svg)
 
-## Phase 62–70 clean-commit measurements (commit `6965dc8`, `dirty=False`)
+## Phase 86 clean-commit measurements (commit `f2def73`, `dirty=False`)
+
+Actual-dataset retrieval-only runs (`LLM_PROVIDER=none`, `ENABLE_TELEMETRY=false`,
+`ENABLE_SPAN_VECTORS=false`, `CACHE_BACKEND=local`, `EMBED_DEVICE=mps`,
+`RERANK_DEVICE=mps`, balanced defaults, batch 128, disposable local Qdrant
+`v1.20.4` on `127.0.0.1:6333`, Apple M2 Pro 16 GB). Raw per-question reports and
+`p99_latency.json` are under
+[`benchmarks/phase86-certification/`](benchmarks/phase86-certification/README.md).
+Fresh same-commit Track A BM25 baselines are included there (tracks kept separate).
+
+| Dataset | Recall@5 | Recall@20 | Complete evidence@5 | Complete session@5 | Returned evidence@5 (complete) | Context tokens | P50/P95/P99 ms | Ingestion rec/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| LongMemEval-S full 500 | 0.9512 | 0.9914 | 0.9085 | 0.8915 | 0.9064 | 3205.4 | 96.4/153.7/222.8 | 75.3 |
+| LoCoMo full 1,986 QA | 0.6124 (multi-hop 0.3724) | 0.6876 | 0.5682 | 0.7998 | 0.5682 | 495.4 | 50.5/67.5/118.1 | 256.9 |
+| BEIR SciFact full native (adapted, 5,183 docs / 300 q) | 0.7329 | 0.8602 | 0.7100 | — | — | 5302.6 | 108.4/126.6/243.3 | 21.9 |
+
+**Honest status (clean commit `f2def73`, `dirty=False`):** LongMemEval full gate FAIL (complete session@5 0.8915 vs target >=0.92; passes: Recall@5 0.9512 >=0.95, Recall@20 0.9914 >=0.99, complete evidence@5 0.9085 >=0.90, complete returned-evidence@5 0.9064 >=0.90, complete session@20 0.9809 >=0.90, complete evidence@20 0.9872 >=0.90). Engineering gate FAIL (Recall@5 0.9512 vs >=0.97; complete session@5 0.8915 vs >=0.95; P95 153.7 ms vs <=100 ms; ingestion 75.31 rec/s vs >=200 rec/s; complete returned-evidence@5 0.9064 >=0.90 PASS). Performance targets FAIL (P95 153.7 ms vs <=100 ms; ingestion 75.31 rec/s vs >=100 rec/s; mean context tokens 3205.4 <=4096 PASS). LoCoMo full gate FAIL (Recall@5 0.6124 vs >=0.75; multi-hop Recall@5 0.3724 vs >=0.50; ingestion 256.89 rec/s >=250 PASS). LoCoMo engineering gate FAIL (Recall@5 0.6124 vs >=0.85; multi-hop 0.3724 vs >=0.75; P95 67.5 ms vs <=50 ms; ingestion 256.89 rec/s >=250 PASS). Regression guard FAIL (complete evidence@5 0.5682 vs >=0.80; complete session@5 0.7998 vs >=0.85). Performance targets FAIL (P95 67.5 ms vs <=50 ms; ingestion 256.89 rec/s >=250 PASS). BEIR SciFact native adapted nDCG@10 0.6776 beats same-commit BM25 0.6645 (historical dense/hybrid controls 0.7200/0.7199); BEIR native and required BM25 gates PASS. Zero failed queries/samples (0/0) across all primary runs; official QA/abstention accuracy is unevaluated (no answer/judge LLM configured); competitor engines remain BLOCKED/blocked_unverified with no fabricated scores.
+
+### Detailed charts (retrieval-only adapted protocol)
+
+![LongMemEval targets](assets/charts/longmemeval-targets.svg)
+
+![LoCoMo targets](assets/charts/locomo-targets.svg)
+
+![Ingestion throughput and latency](assets/charts/performance-targets.svg)
+
+![Recall vs latency](assets/charts/recall-latency-pareto.svg)
+
+![Controlled baseline comparison](assets/charts/engine-comparison.svg)
+
+## Historical Phase 62–70 clean-commit measurements (commit `6965dc8`, `dirty=False`)
 
 Actual-dataset retrieval-only runs (`LLM_PROVIDER=none`, `ENABLE_TELEMETRY=false`,
 `ENABLE_SPAN_VECTORS=false`, `CACHE_BACKEND=local`, balanced defaults, batch 128,
 disposable local Qdrant on `127.0.0.1:6333`, Apple M2 Pro 16 GB). Raw per-question
 reports, P99 summary (`p99_latency.json`) and dashboard/gates are under
-[`benchmarks/phase62-70-certification/`](benchmarks/phase62-70-certification/README.md).
+[`benchmarks/phase62-70-certification/`](benchmarks/phase62-70-certification/README.md) (historical).
 Fresh same-commit Track A BM25 baselines are included there (tracks are kept
 separate and never merged).
 

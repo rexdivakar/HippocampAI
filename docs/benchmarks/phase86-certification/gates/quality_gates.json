@@ -1,0 +1,322 @@
+{
+  "passed": false,
+  "report_count": 6,
+  "results": [
+    {
+      "answer_model": null,
+      "config_sha256": "afa14b2f43a2bcd87a74a7ab8b99b438a4ab1a24d9c9211afdc7dfbc545a2b28",
+      "dataset": "longmemeval",
+      "dataset_revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+      "dataset_version": null,
+      "description": "Optional full LongMemEval target gate for certified official/adapted artifacts; metrics come from a shared-depth ranking request (explicitly labelled requested_k/cutoffs in provenance).",
+      "engine": "hippocampai",
+      "evaluation_class": "full_certification",
+      "failures": [
+        "complete_session_coverage_at_5=0.891489 < min 0.92"
+      ],
+      "fairness_track": "B_native_memory_engine",
+      "gate": "longmemeval-full-targets",
+      "ingest_mode": "session",
+      "metrics": {
+        "complete_evidence_coverage_at_20": {
+          "actual": 0.9872340425531915,
+          "max": null,
+          "min": 0.9,
+          "passed": true
+        },
+        "complete_evidence_coverage_at_5": {
+          "actual": 0.9085106382978724,
+          "max": null,
+          "min": 0.9,
+          "passed": true
+        },
+        "complete_returned_evidence_coverage_at_5": {
+          "actual": 0.9063829787234042,
+          "max": null,
+          "min": 0.9,
+          "passed": true
+        },
+        "complete_session_coverage_at_20": {
+          "actual": 0.9808510638297873,
+          "max": null,
+          "min": 0.9,
+          "passed": true
+        },
+        "complete_session_coverage_at_5": {
+          "actual": 0.8914893617021277,
+          "max": null,
+          "min": 0.92,
+          "passed": false
+        },
+        "recall_at_20": {
+          "actual": 0.991418439716312,
+          "max": null,
+          "min": 0.99,
+          "passed": true
+        },
+        "recall_at_5": {
+          "actual": 0.9511702127659575,
+          "max": null,
+          "min": 0.95,
+          "passed": true
+        }
+      },
+      "passed": false,
+      "ranking_protocol": "shared_depth",
+      "report": "/private/var/folders/6k/gnrx15_574gf18x1fs68f7240000gn/T/opencode/p86-final/longmemeval_full_engine/run.json",
+      "result_label": "adapted",
+      "status": "FAIL"
+    },
+    {
+      "answer_model": null,
+      "config_sha256": "5f64d4ef22db4ab0ce90cf472388f276b908654b17f020ea756946436247d910",
+      "dataset": "locomo",
+      "dataset_revision": "3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376",
+      "dataset_version": null,
+      "description": "Optional full LoCoMo target gate for certified official/adapted artifacts; overall Recall@5 >=0.75, multi-hop Recall@5 >=0.50 and ingestion >=250 records/sec.",
+      "engine": "hippocampai",
+      "evaluation_class": "full_certification",
+      "failures": [
+        "recall_at_5=0.612447 < min 0.75",
+        "by_category.multi_hop.recall_at_5=0.372387 < min 0.5"
+      ],
+      "fairness_track": "B_native_memory_engine",
+      "gate": "locomo-full-targets",
+      "ingest_mode": "turn",
+      "metrics": {
+        "by_category.multi_hop.recall_at_5": {
+          "actual": 0.37238740108391755,
+          "max": null,
+          "min": 0.5,
+          "passed": false
+        },
+        "ingestion.records_per_sec": {
+          "actual": 256.8897386466245,
+          "max": null,
+          "min": 250.0,
+          "passed": true
+        },
+        "recall_at_5": {
+          "actual": 0.6124465437580651,
+          "max": null,
+          "min": 0.75,
+          "passed": false
+        }
+      },
+      "passed": false,
+      "ranking_protocol": "shared_depth",
+      "report": "/private/var/folders/6k/gnrx15_574gf18x1fs68f7240000gn/T/opencode/p86-final/locomo_full_engine/run.json",
+      "result_label": "adapted",
+      "status": "FAIL"
+    },
+    {
+      "answer_model": null,
+      "config_sha256": "a4fb1ba91a74d81215fabc865b6290bafba235268e2d3c164ce6b7c69a96e387",
+      "dataset": "beir",
+      "dataset_revision": "d4122f4dcf2482626289535fe1f7d1fa7a0ef6467e88781dc39b6631d122f2fa",
+      "dataset_version": "scifact:test",
+      "description": "Required actual industry BEIR SciFact gate using the controlled sparse baseline; shared-depth ranking protocol is recorded in provenance and nDCG is evaluated at the configured k=10 cutoff.",
+      "engine": "bm25_sparse",
+      "evaluation_class": "full_certification",
+      "failures": [],
+      "fairness_track": "A_controlled_retrieval",
+      "gate": "beir-scifact-bm25",
+      "ingest_mode": "document",
+      "metrics": {
+        "ndcg_at_k": {
+          "actual": 0.6644511502901209,
+          "max": null,
+          "min": 0.6,
+          "passed": true
+        },
+        "recall_at_5": {
+          "actual": 0.7226111111111111,
+          "max": null,
+          "min": 0.65,
+          "passed": true
+        }
+      },
+      "passed": true,
+      "ranking_protocol": "shared_depth",
+      "report": "/private/var/folders/6k/gnrx15_574gf18x1fs68f7240000gn/T/opencode/p86-final/baselines/beir_scifact_bm25/run.json",
+      "result_label": "adapted",
+      "status": "PASS"
+    },
+    {
+      "answer_model": null,
+      "config_sha256": "9b4fb8022685da70d6566eeaa609c8bd82f7f7b91edb2f9b68ff417f18d2022e",
+      "dataset": "beir",
+      "dataset_revision": "d4122f4dcf2482626289535fe1f7d1fa7a0ef6467e88781dc39b6631d122f2fa",
+      "dataset_version": "scifact:test",
+      "description": "Optional full actual-dataset BEIR SciFact gate evaluated through the native HippocampAI engine; shared-depth ranking protocol is recorded in provenance and nDCG is evaluated at the configured k=10 cutoff.",
+      "engine": "hippocampai",
+      "evaluation_class": "full_certification",
+      "failures": [],
+      "fairness_track": "B_native_memory_engine",
+      "gate": "beir-scifact-hippocampai-full",
+      "ingest_mode": "document",
+      "metrics": {
+        "ndcg_at_k": {
+          "actual": 0.6776428284073401,
+          "max": null,
+          "min": 0.5,
+          "passed": true
+        },
+        "recall_at_5": {
+          "actual": 0.7329444444444444,
+          "max": null,
+          "min": 0.5,
+          "passed": true
+        }
+      },
+      "passed": true,
+      "ranking_protocol": "shared_depth",
+      "report": "/private/var/folders/6k/gnrx15_574gf18x1fs68f7240000gn/T/opencode/p86-final/beir_scifact_hippocampai/run.json",
+      "result_label": "adapted",
+      "status": "PASS"
+    },
+    {
+      "answer_model": null,
+      "config_sha256": "afa14b2f43a2bcd87a74a7ab8b99b438a4ab1a24d9c9211afdc7dfbc545a2b28",
+      "dataset": "longmemeval",
+      "dataset_revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+      "dataset_version": null,
+      "description": "Phase 77 proposed LongMemEval engineering targets (R@5 97%, complete session@5 95%, returned evidence@5 90%, P95 <=100ms, ingestion >=200 rec/s).",
+      "engine": "hippocampai",
+      "evaluation_class": "full_certification",
+      "failures": [
+        "recall_at_5=0.95117 < min 0.97",
+        "complete_session_coverage_at_5=0.891489 < min 0.95",
+        "latency_p95_ms=153.74 > max 100.0",
+        "ingestion.records_per_sec=75.3121 < min 200.0"
+      ],
+      "fairness_track": "B_native_memory_engine",
+      "gate": "longmemeval-engineering-targets",
+      "ingest_mode": "session",
+      "metrics": {
+        "complete_returned_evidence_coverage_at_5": {
+          "actual": 0.9063829787234042,
+          "max": null,
+          "min": 0.9,
+          "passed": true
+        },
+        "complete_session_coverage_at_5": {
+          "actual": 0.8914893617021277,
+          "max": null,
+          "min": 0.95,
+          "passed": false
+        },
+        "ingestion.records_per_sec": {
+          "actual": 75.31207590255983,
+          "max": null,
+          "min": 200.0,
+          "passed": false
+        },
+        "latency_p95_ms": {
+          "actual": 153.74036600405788,
+          "max": 100.0,
+          "min": null,
+          "passed": false
+        },
+        "recall_at_5": {
+          "actual": 0.9511702127659575,
+          "max": null,
+          "min": 0.97,
+          "passed": false
+        }
+      },
+      "passed": false,
+      "ranking_protocol": "shared_depth",
+      "report": "/private/var/folders/6k/gnrx15_574gf18x1fs68f7240000gn/T/opencode/p86-final/longmemeval_full_engine/run.json",
+      "result_label": "adapted",
+      "status": "FAIL"
+    },
+    {
+      "answer_model": null,
+      "config_sha256": "5f64d4ef22db4ab0ce90cf472388f276b908654b17f020ea756946436247d910",
+      "dataset": "locomo",
+      "dataset_revision": "3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376",
+      "dataset_version": null,
+      "description": "Phase 77 proposed LoCoMo engineering targets and explicit regression gate (R@5 >=85%, multi-hop R@5 >=75%, P95 <=50ms, ingestion >=250 rec/s).",
+      "engine": "hippocampai",
+      "evaluation_class": "full_certification",
+      "failures": [
+        "recall_at_5=0.612447 < min 0.85",
+        "by_category.multi_hop.recall_at_5=0.372387 < min 0.75",
+        "latency_p95_ms=67.4867 > max 50.0"
+      ],
+      "fairness_track": "B_native_memory_engine",
+      "gate": "locomo-engineering-targets",
+      "ingest_mode": "turn",
+      "metrics": {
+        "by_category.multi_hop.recall_at_5": {
+          "actual": 0.37238740108391755,
+          "max": null,
+          "min": 0.75,
+          "passed": false
+        },
+        "ingestion.records_per_sec": {
+          "actual": 256.8897386466245,
+          "max": null,
+          "min": 250.0,
+          "passed": true
+        },
+        "latency_p95_ms": {
+          "actual": 67.48667678039055,
+          "max": 50.0,
+          "min": null,
+          "passed": false
+        },
+        "recall_at_5": {
+          "actual": 0.6124465437580651,
+          "max": null,
+          "min": 0.85,
+          "passed": false
+        }
+      },
+      "passed": false,
+      "ranking_protocol": "shared_depth",
+      "report": "/private/var/folders/6k/gnrx15_574gf18x1fs68f7240000gn/T/opencode/p86-final/locomo_full_engine/run.json",
+      "result_label": "adapted",
+      "status": "FAIL"
+    },
+    {
+      "answer_model": null,
+      "config_sha256": "5f64d4ef22db4ab0ce90cf472388f276b908654b17f020ea756946436247d910",
+      "dataset": "locomo",
+      "dataset_revision": "3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376",
+      "dataset_version": null,
+      "description": "Explicit LoCoMo evidence completeness regression guard (evidence@5 >=80%, session@5 >=85%).",
+      "engine": "hippocampai",
+      "evaluation_class": "full_certification",
+      "failures": [
+        "complete_evidence_coverage_at_5=0.56817 < min 0.8",
+        "complete_session_coverage_at_5=0.799797 < min 0.85"
+      ],
+      "fairness_track": "B_native_memory_engine",
+      "gate": "locomo-regression-complete-evidence",
+      "ingest_mode": "turn",
+      "metrics": {
+        "complete_evidence_coverage_at_5": {
+          "actual": 0.5681702990369994,
+          "max": null,
+          "min": 0.8,
+          "passed": false
+        },
+        "complete_session_coverage_at_5": {
+          "actual": 0.799797263051191,
+          "max": null,
+          "min": 0.85,
+          "passed": false
+        }
+      },
+      "passed": false,
+      "ranking_protocol": "shared_depth",
+      "report": "/private/var/folders/6k/gnrx15_574gf18x1fs68f7240000gn/T/opencode/p86-final/locomo_full_engine/run.json",
+      "result_label": "adapted",
+      "status": "FAIL"
+    }
+  ],
+  "schema_version": 1,
+  "status": "FAIL"
+}

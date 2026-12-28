@@ -1,42 +1,42 @@
 {
-  "schema_version": 1,
-  "benchmark_set": "phase62-70-certification",
   "artifacts": {
-    "longmemeval": "docs/benchmarks/phase62-70-certification/longmemeval_full_engine_metrics.json",
-    "locomo": "docs/benchmarks/phase62-70-certification/locomo_full_engine_metrics.json",
-    "beir_native": "docs/benchmarks/phase62-70-certification/beir_scifact_hippocampai_metrics.json",
     "baselines": {
-      "longmemeval_bm25": "docs/benchmarks/phase62-70-certification/baselines/longmemeval_bm25_session_metrics.json",
-      "locomo_bm25": "docs/benchmarks/phase62-70-certification/baselines/locomo_bm25_turn_metrics.json",
-      "beir_bm25": "docs/benchmarks/phase62-70-certification/baselines/beir_scifact_bm25_metrics.json"
+      "beir_bm25": "docs/benchmarks/phase86-certification/baselines/beir_scifact_bm25_metrics.json",
+      "locomo_bm25": "docs/benchmarks/phase86-certification/baselines/locomo_bm25_turn_metrics.json",
+      "longmemeval_bm25": "docs/benchmarks/phase86-certification/baselines/longmemeval_bm25_session_metrics.json"
     },
+    "beir_native": "docs/benchmarks/phase86-certification/beir_scifact_hippocampai_metrics.json",
     "historical_controls": {
       "beir_dense": "docs/benchmarks/phase26-certification/artifacts/beir_scifact_dense_qdrant/report.json",
       "beir_hybrid": "docs/benchmarks/phase26-certification/artifacts/beir_scifact_hybrid/report.json",
       "beir_native_phase26": "docs/benchmarks/phase26-certification/artifacts/beir_scifact_hippocampai/report.json"
-    }
+    },
+    "locomo": "docs/benchmarks/phase86-certification/locomo_full_engine_metrics.json",
+    "longmemeval": "docs/benchmarks/phase86-certification/longmemeval_full_engine_metrics.json"
   },
-  "gates": "bench/eval/quality_gates.json",
+  "benchmark_set": "phase86-certification",
   "blocked_comparisons": [
     {
       "name": "Official QA answer/judge accuracy (LongMemEval/LoCoMo/MemoryAgentBench)",
-      "status": "BLOCKED",
-      "reason": "No answer/judge LLM credentials or local runtime configured; retrieval-only metrics are not answer accuracy."
+      "reason": "No answer/judge LLM credentials or local runtime configured; retrieval-only metrics are not answer accuracy.",
+      "status": "BLOCKED"
     },
     {
       "name": "LongMemEval-M",
-      "status": "BLOCKED",
-      "reason": "Official dataset/spec not available locally; requires pinned artifact in bench/comparison-lock.json."
+      "reason": "Official dataset/spec not available locally; requires pinned artifact in bench/comparison-lock.json.",
+      "status": "BLOCKED"
     },
     {
       "name": "Competitor engine runs (Mem0, Zep, LangGraph, Graphiti, Letta, MemOS, Cognee, Supermemory)",
-      "status": "BLOCKED",
-      "reason": "Optional packages/credentials/services unavailable; adapters fail explicitly and no scores are fabricated."
+      "reason": "Optional packages/credentials/services unavailable; adapters fail explicitly and no scores are fabricated.",
+      "status": "BLOCKED"
     },
     {
-      "name": "1M-10M scale and real HTTP k6/Locust load tests",
-      "status": "BLOCKED",
-      "reason": "Local memory/time budget and no k6/Locust/seeded API service; no estimates are reported."
+      "name": "1M-10M real infrastructure scale and external k6/Locust load tests",
+      "reason": "Local capacity cannot certify 1M/10M tiers and k6/Locust binaries are unavailable; Phase 85 local HTTP API+Qdrant concurrent load test is recorded separately and is not production capacity.",
+      "status": "BLOCKED"
     }
-  ]
+  ],
+  "gates": "bench/eval/quality_gates.json",
+  "schema_version": 1
 }
