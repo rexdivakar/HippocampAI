@@ -20,13 +20,22 @@ import sys
 from pathlib import Path
 from typing import Any, Optional, TypeGuard
 
+from bench.eval.provenance import EVALUATION_CLASSES, compute_config_sha256
+
 CHARS_DIV_4_ESTIMATE = "chars_div_4_estimate"
+
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+_CONFIG_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _QA_METRIC_KEYS = (
     "qa_accuracy",
     "qa_answerable_accuracy",
     "qa_abstention_accuracy",
     "qa_mean_score",
+)
+_SCORED_DENOMINATOR_KEYS = (
+    "retrieval_scored_questions",
+    "metric_scored_questions",
+    "scored_questions",
 )
 
 
@@ -60,6 +69,8 @@ def _is_full(report: dict[str, Any]) -> bool:
     return (
         config.get("max_samples") is None
         and config.get("max_questions_per_sample") is None
+        and config.get("max_questions") is None
+        and config.get("max_queries") is None
     )
 
 
@@ -69,6 +80,64 @@ def _finite_number(value: Any) -> TypeGuard[int | float]:
         and not isinstance(value, bool)
         and math.isfinite(float(value))
     )
+
+
+def _has_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _lookup_metric_path(
+    report: dict[str, Any],
+    overall: dict[str, Any],
+    metric: str,
+) -> tuple[bool, Any]:
+    """Resolve a metric name or dotted path (e.g. by_category.multi_hop.recall_at_5)."""
+    parts = metric.split(".")
+    if len(parts) == 1:
+        return (metric in overall, overall.get(metric))
+    if parts[0] == "overall":
+        current: Any = overall
+        remaining = parts[1:]
+    elif parts[0] == "by_category":
+        current = report.get("by_category")
+        remaining = parts[1:]
+    elif parts[0] == "by_token_budget":
+        current = report.get("by_token_budget")
+        remaining = parts[1:]
+    else:
+        current = report
+        remaining = parts
+    for part in remaining:
+        if not isinstance(current, dict) or part not in current:
+            return (False, None)
+        current = current[part]
+    return (True, current)
+
+
+def _lookup_confidence_interval(
+    report: dict[str, Any],
+    metric: str,
+) -> Optional[dict[str, Any]]:
+    ci = report.get("confidence_intervals")
+    if not isinstance(ci, dict):
+        return None
+    parts = metric.split(".")
+    entry: Any = None
+    if parts[0] == "by_category" and len(parts) >= 3:
+        category = parts[1]
+        metric_name = ".".join(parts[2:])
+        by_category = ci.get("by_category")
+        if isinstance(by_category, dict) and isinstance(by_category.get(category), dict):
+            entry = by_category[category].get(metric_name)
+    elif parts[0] == "overall" and len(parts) == 2:
+        overall_ci = ci.get("overall")
+        if isinstance(overall_ci, dict):
+            entry = overall_ci.get(parts[1])
+    elif len(parts) == 1:
+        overall_ci = ci.get("overall")
+        if isinstance(overall_ci, dict):
+            entry = overall_ci.get(parts[0])
+    return entry if isinstance(entry, dict) else None
 
 
 def _as_count(value: Any) -> Optional[int]:
@@ -208,6 +277,360 @@ def _check_provenance_commit(
         failures.append(f"invalid provenance git commit SHA '{commit}'")
 
 
+def _check_config_sha256(
+    config: dict[str, Any],
+    provenance: dict[str, Any],
+    gate: dict[str, Any],
+    require_provenance_fields: list[str],
+    failures: list[str],
+) -> None:
+    expected: Optional[str] = None
+    for key in ("config_sha256", "expected_config_sha256"):
+        if gate.get(key) is not None:
+            expected = str(gate[key]).strip()
+            break
+    required = bool(
+        gate.get("require_config_sha256")
+        or gate.get("require_config_hash")
+        or expected is not None
+        or "config_sha256" in require_provenance_fields
+    )
+    if not required and expected is None:
+        return
+    recorded = provenance.get("config_sha256")
+    if not _has_text(recorded):
+        failures.append("missing provenance config_sha256")
+        return
+    recorded_str = str(recorded).strip()
+    if not _CONFIG_SHA256_RE.match(recorded_str):
+        failures.append(f"invalid provenance config_sha256 '{recorded_str}'")
+    recomputed = compute_config_sha256(
+        config or {},
+        provenance.get("engine_settings") or {},
+        provenance.get("environment") or {},
+    )
+    if _CONFIG_SHA256_RE.match(recorded_str) and recorded_str != recomputed:
+        failures.append(
+            f"provenance config_sha256 mismatch: recorded {recorded_str} "
+            f"!= recomputed {recomputed}"
+        )
+    if expected is not None and recorded_str != expected:
+        failures.append(
+            f"config_sha256 '{recorded_str}' != required '{expected}'"
+        )
+
+
+def _check_dataset_metadata(
+    provenance: dict[str, Any],
+    gate: dict[str, Any],
+    require_provenance_fields: list[str],
+    failures: list[str],
+) -> None:
+    expected_version = gate.get("dataset_version")
+    if expected_version is None:
+        expected_version = gate.get("expected_dataset_version")
+    expected_revision = gate.get("dataset_revision")
+    if expected_revision is None:
+        expected_revision = gate.get("expected_dataset_revision")
+    require_metadata = bool(gate.get("require_dataset_metadata"))
+    require_version = bool(
+        gate.get("require_dataset_version")
+        or require_metadata
+        or expected_version is not None
+        or "dataset_version" in require_provenance_fields
+    )
+    require_revision = bool(
+        gate.get("require_dataset_revision")
+        or expected_revision is not None
+        or "dataset_revision" in require_provenance_fields
+    )
+    if not (require_version or require_revision):
+        return
+    meta = provenance.get("dataset")
+    if not isinstance(meta, dict) or not meta:
+        failures.append("missing provenance dataset metadata")
+        return
+    version = meta.get("version")
+    revision = meta.get("revision")
+    if require_version and not (_has_text(version) or _has_text(revision)):
+        failures.append("missing provenance dataset version/revision metadata")
+    if require_revision and not _has_text(revision):
+        failures.append("missing provenance dataset revision metadata")
+    if expected_version is not None and str(version).strip() != str(expected_version).strip():
+        failures.append(
+            f"dataset version '{version}' != required '{expected_version}'"
+        )
+    if (
+        expected_revision is not None
+        and str(revision).strip() != str(expected_revision).strip()
+    ):
+        failures.append(
+            f"dataset revision '{revision}' != required '{expected_revision}'"
+        )
+
+
+def _check_dependency_versions(
+    provenance: dict[str, Any],
+    gate: dict[str, Any],
+    require_provenance_fields: list[str],
+    failures: list[str],
+) -> None:
+    expected = (
+        gate.get("dependency_versions")
+        or gate.get("expected_dependency_versions")
+        or gate.get("required_dependency_versions")
+    )
+    required = gate.get("required_dependencies")
+    if isinstance(required, dict):
+        expected = required
+        required = None
+    require_present = bool(
+        gate.get("require_dependency_versions")
+        or gate.get("require_dependencies")
+        or expected is not None
+        or required is not None
+        or "dependencies" in require_provenance_fields
+    )
+    if not require_present:
+        return
+    deps = provenance.get("dependencies")
+    if not isinstance(deps, dict) or not deps:
+        failures.append("missing provenance dependency versions metadata")
+        return
+    non_null = [
+        key
+        for key, value in deps.items()
+        if _has_text(value)
+    ]
+    if not non_null:
+        failures.append("provenance dependency versions metadata has no version entries")
+    if isinstance(required, (list, tuple, set)):
+        for name in required:
+            key = str(name)
+            if not _has_text(deps.get(key)):
+                failures.append(f"missing dependency version for '{key}'")
+    if isinstance(expected, dict):
+        for name, expected_version in expected.items():
+            key = str(name)
+            actual = deps.get(key)
+            if not _has_text(actual):
+                failures.append(f"missing dependency version for '{key}'")
+            elif str(actual).strip() != str(expected_version).strip():
+                failures.append(
+                    f"dependency {key} version '{actual}' != required "
+                    f"'{expected_version}'"
+                )
+    landscape: dict[str, Any] = {}
+    engine = provenance.get("engine")
+    if isinstance(engine, dict):
+        package = engine.get("package")
+        package_version = engine.get("package_version")
+        if _has_text(package) and _has_text(package_version):
+            landscape[str(package)] = package_version
+    for package, package_version in landscape.items():
+        recorded = deps.get(package)
+        if _has_text(recorded) and str(recorded).strip() != str(package_version).strip():
+            failures.append(
+                f"engine package version for {package} '{package_version}' "
+                f"!= dependency version '{recorded}'"
+            )
+
+
+def _check_model_identity(
+    provenance: dict[str, Any],
+    gate: dict[str, Any],
+    require_provenance_fields: list[str],
+    failures: list[str],
+) -> None:
+    expected = gate.get("models") if isinstance(gate.get("models"), dict) else None
+    if expected is None:
+        candidate_models = gate.get("expected_models")
+        if isinstance(candidate_models, dict):
+            expected = candidate_models
+    expected_identity = (
+        gate.get("model_identities")
+        if isinstance(gate.get("model_identities"), dict)
+        else None
+    )
+    if expected_identity is None:
+        candidate_identity = gate.get("expected_model_identities")
+        if isinstance(candidate_identity, dict):
+            expected_identity = candidate_identity
+    require_identity = bool(
+        gate.get("require_model_identity")
+        or gate.get("require_models")
+        or gate.get("require_model_versions")
+        or expected is not None
+        or expected_identity is not None
+        or "models" in require_provenance_fields
+    )
+    require_revision = bool(
+        gate.get("require_model_revision")
+        or gate.get("require_model_revisions")
+        or gate.get("require_model_versions")
+        or gate.get("embedding_revision") is not None
+    )
+    expected_embedding = gate.get("embedding_model")
+    if expected_embedding is not None and not require_identity:
+        require_identity = True
+    if not (require_identity or require_revision):
+        return
+    models = provenance.get("models")
+    if not isinstance(models, dict) or not models:
+        failures.append("missing provenance model identity/revision metadata")
+        return
+    embedding = models.get("embedding")
+    embedding_revision = models.get("embedding_revision")
+    if require_identity and not _has_text(embedding):
+        failures.append("missing embedding model identity in provenance.models")
+    if require_revision and not _has_text(embedding_revision):
+        failures.append("missing embedding model revision in provenance.models")
+    if expected_embedding is not None and str(embedding).strip() != str(expected_embedding).strip():
+        failures.append(
+            f"embedding model '{embedding}' != required '{expected_embedding}'"
+        )
+    if gate.get("embedding_revision") is not None and str(embedding_revision).strip() != str(
+        gate.get("embedding_revision")
+    ).strip():
+        failures.append(
+            f"embedding revision '{embedding_revision}' != required "
+            f"'{gate.get('embedding_revision')}'"
+        )
+    for expected_map in (expected, expected_identity):
+        if not isinstance(expected_map, dict):
+            continue
+        for key, expected_value in expected_map.items():
+            actual = models.get(key)
+            if str(actual).strip() != str(expected_value).strip():
+                failures.append(
+                    f"model metadata {key} '{actual}' != required '{expected_value}'"
+                )
+
+
+def _check_hardware_metadata(
+    provenance: dict[str, Any],
+    gate: dict[str, Any],
+    require_provenance_fields: list[str],
+    failures: list[str],
+) -> None:
+    expected = gate.get("hardware") if isinstance(gate.get("hardware"), dict) else None
+    if expected is None:
+        candidate_hardware = gate.get("expected_hardware")
+        if isinstance(candidate_hardware, dict):
+            expected = candidate_hardware
+    required = bool(
+        gate.get("require_hardware")
+        or gate.get("require_hardware_identity")
+        or expected is not None
+        or "hardware" in require_provenance_fields
+    )
+    if not required:
+        return
+    hardware = provenance.get("hardware")
+    if not isinstance(hardware, dict) or not hardware:
+        failures.append("missing provenance hardware metadata")
+        return
+    if gate.get("require_hardware") or gate.get("require_hardware_identity"):
+        for key in ("platform", "system", "machine"):
+            if not _has_text(hardware.get(key)):
+                failures.append(f"hardware metadata missing/invalid '{key}'")
+        cpu_count = _as_count(hardware.get("cpu_count"))
+        if cpu_count is None or cpu_count <= 0:
+            failures.append("hardware metadata cpu_count missing/invalid")
+    if expected is not None:
+        for key, expected_value in expected.items():
+            actual = hardware.get(key)
+            if str(actual).strip() != str(expected_value).strip():
+                failures.append(
+                    f"hardware metadata {key} '{actual}' != required '{expected_value}'"
+                )
+
+
+def _check_evaluation_class(
+    report: dict[str, Any],
+    provenance: dict[str, Any],
+    config: dict[str, Any],
+    gate: dict[str, Any],
+    require_provenance_fields: list[str],
+    failures: list[str],
+) -> Optional[str]:
+    candidates: list[tuple[str, str]] = []
+    for source, value in (
+        ("report.evaluation_class", report.get("evaluation_class")),
+        ("provenance.evaluation_class", provenance.get("evaluation_class")),
+        ("provenance.config.evaluation_class", config.get("evaluation_class")),
+    ):
+        if value is None:
+            continue
+        if not _has_text(value):
+            failures.append(f"invalid empty evaluation_class at {source}")
+            continue
+        candidates.append((source, str(value).strip()))
+    unique = sorted({value for _source, value in candidates})
+    actual: Optional[str] = None
+    if len(unique) > 1:
+        failures.append(f"inconsistent evaluation_class metadata values {unique}")
+        actual = unique[0]
+    elif unique:
+        actual = unique[0]
+    if actual is not None and actual not in EVALUATION_CLASSES:
+        failures.append(f"invalid evaluation_class '{actual}'")
+
+    allowed: Optional[list[str]] = None
+    allowed_values = gate.get("allowed_evaluation_classes")
+    if allowed_values is None:
+        allowed_values = gate.get("allowed_evaluation_class")
+    if allowed_values is not None:
+        if isinstance(allowed_values, str):
+            allowed = [allowed_values.strip()]
+        elif isinstance(allowed_values, (list, tuple, set)):
+            allowed = [str(item).strip() for item in allowed_values]
+    expected: Optional[str] = None
+    if isinstance(gate.get("evaluation_class"), str):
+        expected = str(gate["evaluation_class"]).strip()
+    if isinstance(gate.get("expected_evaluation_class"), str):
+        expected = str(gate["expected_evaluation_class"]).strip()
+    required_class = gate.get("required_evaluation_class")
+    if isinstance(required_class, str):
+        expected = required_class.strip()
+    elif isinstance(required_class, (list, tuple, set)):
+        if allowed is None:
+            allowed = [str(item).strip() for item in required_class]
+    required_flag = gate.get("require_evaluation_class")
+    full_required = bool(
+        gate.get("require_full_certification")
+        or gate.get("full_certification")
+        or gate.get("scope") == "full"
+    )
+    requires_any = bool(
+        required_flag
+        or "evaluation_class" in require_provenance_fields
+        or expected is not None
+        or allowed is not None
+        or full_required
+    )
+    if not requires_any:
+        return actual
+    if actual is None:
+        suffix = " (full_certification required)" if full_required else ""
+        failures.append(f"missing provenance evaluation_class{suffix}")
+        return None
+    if full_required and actual != "full_certification":
+        failures.append(
+            f"evaluation_class '{actual}' != required 'full_certification' "
+            "for full-scope gate"
+        )
+    if allowed is not None and actual not in allowed:
+        failures.append(
+            f"evaluation_class '{actual}' not in allowed classes {allowed}"
+        )
+    if expected is not None and actual != expected:
+        failures.append(
+            f"evaluation_class '{actual}' != required '{expected}'"
+        )
+    return actual
+
+
 def _check_artifact_completeness(
     report: dict[str, Any],
     provenance: dict[str, Any],
@@ -226,18 +649,33 @@ def _check_artifact_completeness(
     for field in required_fields:
         if field not in report:
             failures.append(f"artifact missing required field '{field}'")
+    overall_raw = report.get("overall")
+    overall = overall_raw if isinstance(overall_raw, dict) else {}
     results = report.get("results")
+    num_samples = _as_count(report.get("num_samples"))
+    sample_size = _as_count(provenance.get("sample_size"))
+    if num_samples is None or num_samples <= 0:
+        failures.append("num_samples missing, invalid or non-positive")
+    elif sample_size is not None and sample_size <= 0:
+        failures.append("provenance sample_size missing/invalid/non-positive")
+    elif sample_size is not None and sample_size != num_samples:
+        failures.append(
+            f"provenance sample_size {sample_size} != num_samples {num_samples}"
+        )
+
     num_questions = _as_count(report.get("num_questions"))
+    if num_questions is None or num_questions <= 0:
+        failures.append("num_questions missing, invalid or non-positive")
     if not isinstance(results, list):
         failures.append("artifact results missing or not a list")
     else:
-        if num_questions is None:
-            failures.append("num_questions missing/invalid for result completeness")
-        elif len(results) != num_questions:
+        if num_questions is not None and num_questions > 0 and len(results) != num_questions:
             failures.append(
                 f"results length {len(results)} != num_questions {num_questions} "
                 "(missing/extra results)"
             )
+        if not results:
+            failures.append("artifact results list is empty (missing/zero results)")
         for index, result in enumerate(results):
             if not isinstance(result, dict):
                 failures.append(f"result[{index}] is not an object")
@@ -245,6 +683,10 @@ def _check_artifact_completeness(
             if "question_id" not in result:
                 failures.append(f"result[{index}] missing question_id")
                 break
+            if not _has_text(str(result.get("question_id") or "")):
+                failures.append(f"result[{index}] has empty question_id")
+                break
+
     failures_list = report.get("failures")
     if not isinstance(failures_list, list):
         failures.append("artifact failures accounting list missing or not a list")
@@ -257,14 +699,91 @@ def _check_artifact_completeness(
         failures.append("artifact overall metrics missing or empty")
     if not isinstance(report.get("by_category"), dict):
         failures.append("artifact by_category metrics missing or not an object")
-    num_samples = _as_count(report.get("num_samples"))
-    sample_size = _as_count(provenance.get("sample_size"))
-    if num_samples is None or num_samples < 0:
-        failures.append("num_samples missing or invalid")
-    elif sample_size is not None and sample_size != num_samples:
+
+    planned_questions = report.get("num_questions_planned")
+    if planned_questions is not None:
+        planned_count = _as_count(planned_questions)
+        if planned_count is None or planned_count <= 0:
+            failures.append("num_questions_planned missing, invalid or non-positive")
+        elif num_questions is not None and planned_count < num_questions:
+            failures.append(
+                f"num_questions_planned {planned_count} < num_questions {num_questions}"
+            )
+
+    total_questions_raw = overall.get("total_questions")
+    if total_questions_raw is not None:
+        total_questions = _as_count(total_questions_raw)
+        if total_questions is None or total_questions <= 0:
+            failures.append("overall total_questions missing, invalid or non-positive")
+        elif num_questions is not None and total_questions != num_questions:
+            failures.append(
+                f"overall total_questions {total_questions} != num_questions {num_questions}"
+            )
+
+    found_denominator = False
+    for key in _SCORED_DENOMINATOR_KEYS:
+        if key not in overall:
+            continue
+        found_denominator = True
+        raw_value = overall.get(key)
+        count_value = _as_count(raw_value)
+        if count_value is None or count_value < 0:
+            failures.append(
+                f"scored_questions denominator {key} missing/invalid: {raw_value!r}"
+            )
+        elif count_value == 0:
+            failures.append(f"scored_questions denominator {key} is zero")
+        elif num_questions is not None and count_value > num_questions:
+            failures.append(
+                f"scored_questions denominator {key} {count_value} "
+                f"exceeds num_questions {num_questions}"
+            )
+    if not found_denominator:
         failures.append(
-            f"provenance sample_size {sample_size} != num_samples {num_samples}"
+            "missing scored_questions denominator (retrieval_scored_questions)"
         )
+
+    if "qa_evaluated" in report:
+        qa_evaluated = _as_count(report.get("qa_evaluated"))
+        if qa_evaluated is None or qa_evaluated < 0:
+            failures.append(f"qa_evaluated missing/invalid: {report.get('qa_evaluated')!r}")
+        else:
+            if num_questions is not None and qa_evaluated > num_questions:
+                failures.append(
+                    f"qa_evaluated {qa_evaluated} > num_questions {num_questions}"
+                )
+            if isinstance(results, list):
+                qa_result_count = sum(
+                    1
+                    for item in results
+                    if isinstance(item, dict)
+                    and (item.get("qa_correct") is not None or item.get("qa_score") is not None)
+                )
+                if qa_evaluated != qa_result_count:
+                    failures.append(
+                        f"qa_evaluated {qa_evaluated} != QA-scored results count "
+                        f"{qa_result_count}"
+                    )
+            if qa_evaluated == 0 and any(
+                overall.get(key) is not None for key in _QA_METRIC_KEYS
+            ):
+                failures.append(
+                    "QA accuracy metrics present while qa_evaluated is zero "
+                    "(inconsistent QA counts)"
+                )
+            config = _report_config(report)
+            if config.get("do_qa") is True and "qa_unevaluated_questions" in overall:
+                unevaluated = _as_count(overall.get("qa_unevaluated_questions"))
+                if unevaluated is None or unevaluated < 0:
+                    failures.append("qa_unevaluated_questions missing/invalid")
+                elif num_questions is not None and (
+                    unevaluated != num_questions - qa_evaluated
+                ):
+                    failures.append(
+                        f"qa_unevaluated_questions {unevaluated} != "
+                        f"num_questions - qa_evaluated "
+                        f"({num_questions - qa_evaluated})"
+                    )
 
 
 def _check_answer_model(
@@ -477,8 +996,7 @@ def evaluate_gate(
         or gate.get("require_artifact_completeness")
         or gate.get("require_results")
     )
-    if strict_complete:
-        _check_artifact_completeness(report, provenance, failures)
+    _check_artifact_completeness(report, provenance, failures)
 
     require_provenance_fields = list(gate.get("require_provenance", []))
     if gate.get("require_valid_commit") and "commit" not in require_provenance_fields:
@@ -503,8 +1021,28 @@ def evaluate_gate(
         elif field == "ranking_protocol":
             if not provenance.get("ranking_protocol"):
                 failures.append("missing provenance ranking_protocol label")
+        elif field in {
+            "config_sha256",
+            "evaluation_class",
+            "dependencies",
+            "models",
+            "dataset_version",
+            "dataset_revision",
+        }:
+            continue
         elif not provenance.get(field):
             failures.append(f"missing provenance field '{field}'")
+
+    _check_config_sha256(
+        config, provenance, gate, require_provenance_fields, failures
+    )
+    _check_dataset_metadata(provenance, gate, require_provenance_fields, failures)
+    _check_dependency_versions(provenance, gate, require_provenance_fields, failures)
+    _check_model_identity(provenance, gate, require_provenance_fields, failures)
+    _check_hardware_metadata(provenance, gate, require_provenance_fields, failures)
+    evaluation_class = _check_evaluation_class(
+        report, provenance, config, gate, require_provenance_fields, failures
+    )
 
     if gate.get("require_clean_commit"):
         dirty = (provenance.get("git") or {}).get("dirty")
@@ -650,9 +1188,65 @@ def evaluate_gate(
     elif scope == "subset":
         if _is_full(report):
             failures.append("gate requires subset report but received full dataset run")
+    if gate.get("min_scored_questions") is not None:
+        denominator: Optional[int] = None
+        for key in _SCORED_DENOMINATOR_KEYS:
+            if key in overall:
+                denominator = _as_count(overall.get(key))
+                break
+        minimum_scored = _as_count(gate.get("min_scored_questions"))
+        if minimum_scored is None or minimum_scored <= 0:
+            failures.append("gate min_scored_questions configuration invalid")
+        elif denominator is None:
+            failures.append(
+                f"scored_questions denominator missing/invalid "
+                f"(minimum required {gate['min_scored_questions']})"
+            )
+        elif denominator < minimum_scored:
+            failures.append(
+                f"scored_questions {denominator} < required {minimum_scored}"
+            )
+    for marker_label, marker_value in (
+        ("report.status", report.get("status")),
+        ("provenance.status", provenance.get("status")),
+        ("report.blocked", report.get("blocked")),
+        ("provenance.blocked", provenance.get("blocked")),
+        (
+            "provenance.engine.blocked",
+            (provenance.get("engine") or {}).get("blocked")
+            if isinstance(provenance.get("engine"), dict)
+            else None,
+        ),
+    ):
+        if marker_label in {"report.status", "provenance.status"}:
+            if isinstance(marker_value, str) and marker_value.strip().lower() in {
+                "blocked",
+                "unavailable",
+                "not_run",
+                "not-run",
+                "skipped",
+                "failed",
+                "error",
+                "incomplete",
+            }:
+                failures.append(
+                    f"artifact status '{marker_value}' at {marker_label} is blocked/"
+                    "non-certifiable"
+                )
+        elif marker_value is True:
+            failures.append(
+                f"artifact marked blocked at {marker_label}; blocked reports are rejected"
+            )
 
     strict_failure_accounting = bool(gate.get("require_failure_accounting"))
     max_failed_samples = gate.get("max_failed_samples")
+    max_failed_queries = gate.get("max_failed_queries")
+    failure_accounting_active = bool(
+        strict_failure_accounting
+        or max_failed_samples is not None
+        or max_failed_queries is not None
+        or strict_complete
+    )
     if max_failed_samples is not None or strict_failure_accounting:
         raw_failed_samples = overall.get("failed_samples")
         failed_samples = _as_count(raw_failed_samples)
@@ -662,7 +1256,6 @@ def evaluate_gate(
             failures.append(
                 f"failed_samples {raw_failed_samples} > allowed {max_failed_samples}"
             )
-    max_failed_queries = gate.get("max_failed_queries")
     if max_failed_queries is not None or strict_failure_accounting:
         raw_failed_queries = overall.get("failed_queries")
         if raw_failed_queries is None:
@@ -674,11 +1267,7 @@ def evaluate_gate(
             failures.append(
                 f"failed_queries {raw_failed_queries} > allowed {max_failed_queries}"
             )
-    if (
-        strict_failure_accounting
-        or max_failed_samples is not None
-        or max_failed_queries is not None
-    ):
+    if failure_accounting_active:
         failures_list = report.get("failures")
         if isinstance(failures_list, list):
             malformed = any(
@@ -709,7 +1298,7 @@ def evaluate_gate(
                         f"failed_queries {recorded_queries} != non-ingest failures "
                         f"{query_count} in failures list"
                     )
-                if strict_failure_accounting:
+                if failure_accounting_active:
                     prov_query = _as_count(provenance.get("failed_query_count"))
                     prov_sample = _as_count(provenance.get("failed_sample_count"))
                     if prov_query is None or prov_sample is None:
@@ -727,32 +1316,37 @@ def evaluate_gate(
                                 f"provenance failed_sample_count {prov_sample} != "
                                 f"failures list ingest count {ingest_count}"
                             )
-        elif (
-            strict_failure_accounting
-            or max_failed_samples is not None
-            or max_failed_queries is not None
-        ):
+        elif failure_accounting_active:
             failures.append("failures list missing for failure-accounting validation")
 
     metric_results: dict[str, dict[str, Any]] = {}
     require_metrics = gate.get("require_metrics")
-    if require_metrics is True and not overall:
-        failures.append("report overall metrics missing or empty")
+    if require_metrics is True:
+        if not overall:
+            failures.append("report overall metrics missing or empty")
+        elif not any(_finite_number(value) for value in overall.values()):
+            failures.append("report overall contains no finite numeric metrics")
     if isinstance(require_metrics, list):
         for metric_name in require_metrics:
-            actual = overall.get(metric_name)
-            if actual is None:
+            exists, actual = _lookup_metric_path(report, overall, metric_name)
+            if not exists or actual is None:
                 failures.append(f"required metric {metric_name} missing from report")
             elif not _finite_number(actual):
                 failures.append(
                     f"required metric {metric_name} is non-finite or non-numeric: "
                     f"{actual!r}"
                 )
+    gate_requires_ci = bool(
+        gate.get("require_confidence_intervals")
+        or gate.get("require_ci")
+        or gate.get("require_ci_for_metrics")
+    )
     for metric, bounds in (gate.get("metrics") or {}).items():
-        actual = overall.get(metric)
-        passed = actual is not None
+        exists, actual = _lookup_metric_path(report, overall, metric)
+        passed = exists and actual is not None
         metric_failures: list[str] = []
-        if actual is None:
+        if not exists or actual is None:
+            passed = False
             metric_failures.append(f"{metric} missing from report")
         elif isinstance(actual, bool):
             passed = False
@@ -772,6 +1366,7 @@ def evaluate_gate(
                     max_bound = bounds.get("max")
                     if min_bound is not None:
                         if not _finite_number(min_bound):
+                            passed = False
                             failures.append(
                                 f"gate metric {metric} min bound is non-finite: {min_bound!r}"
                             )
@@ -782,6 +1377,7 @@ def evaluate_gate(
                             )
                     if max_bound is not None:
                         if not _finite_number(max_bound):
+                            passed = False
                             failures.append(
                                 f"gate metric {metric} max bound is non-finite: {max_bound!r}"
                             )
@@ -790,28 +1386,123 @@ def evaluate_gate(
                             metric_failures.append(
                                 f"{metric}={value:.6g} > max {max_bound}"
                             )
+
+        min_n_raw = bounds.get("min_n")
+        if min_n_raw is None:
+            min_n_raw = bounds.get("min_sample_size")
+        if min_n_raw is None:
+            min_n_raw = gate.get("min_ci_sample_size")
+        if min_n_raw is None:
+            min_n_raw = gate.get("min_ci_n")
+        if (
+            min_n_raw is None
+            and (bounds.get("require_ci") or gate_requires_ci)
+        ):
+            min_n_raw = gate.get("min_n")
+        if (
+            min_n_raw is None
+            and (bounds.get("require_ci") or gate_requires_ci)
+        ):
+            min_n_raw = gate.get("min_sample_size")
+        need_ci = bool(
+            gate_requires_ci
+            or bounds.get("require_ci")
+            or bounds.get("require_confidence_interval")
+            or min_n_raw is not None
+            or bounds.get("min_ci_width") is not None
+            or bounds.get("max_ci_width") is not None
+        )
+        ci_entry = _lookup_confidence_interval(report, metric)
+        ci_result: Optional[dict[str, Any]] = None
+        if need_ci:
+            if ci_entry is None:
+                passed = False
+                metric_failures.append(
+                    f"{metric} confidence interval missing from report"
+                )
+            else:
+                ci_low = ci_entry.get("low")
+                ci_high = ci_entry.get("high")
+                ci_n = _as_count(ci_entry.get("n"))
+                ci_result = {
+                    "low": _json_safe_metric(ci_low),
+                    "high": _json_safe_metric(ci_high),
+                    "n": ci_n,
+                }
+                if not _finite_number(ci_low) or not _finite_number(ci_high):
+                    passed = False
+                    metric_failures.append(
+                        f"{metric} confidence interval bounds missing/non-finite"
+                    )
+                else:
+                    low_value = float(ci_low)
+                    high_value = float(ci_high)
+                    if low_value > high_value:
+                        passed = False
+                        metric_failures.append(
+                            f"{metric} confidence interval low {low_value} > high "
+                            f"{high_value}"
+                        )
+                    width = high_value - low_value
+                    min_width = bounds.get("min_ci_width")
+                    max_width = bounds.get("max_ci_width")
+                    if min_width is not None:
+                        if not _finite_number(min_width):
+                            passed = False
+                            failures.append(
+                                f"gate metric {metric} min_ci_width is non-finite"
+                            )
+                        elif width < float(min_width):
+                            passed = False
+                            metric_failures.append(
+                                f"{metric} confidence interval width {width:.6g} "
+                                f"< min {min_width}"
+                            )
+                    if max_width is not None:
+                        if not _finite_number(max_width):
+                            passed = False
+                            failures.append(
+                                f"gate metric {metric} max_ci_width is non-finite"
+                            )
+                        elif width > float(max_width):
+                            passed = False
+                            metric_failures.append(
+                                f"{metric} confidence interval width {width:.6g} "
+                                f"> max {max_width}"
+                            )
+                if ci_n is None or ci_n <= 0:
+                    passed = False
+                    metric_failures.append(
+                        f"{metric} confidence interval n missing/invalid: "
+                        f"{ci_entry.get('n')!r}"
+                    )
+                elif min_n_raw is not None:
+                    min_n = _as_count(min_n_raw)
+                    if min_n is None or min_n <= 0:
+                        passed = False
+                        failures.append(
+                            f"gate metric {metric} min_n configuration invalid: "
+                            f"{min_n_raw!r}"
+                        )
+                    elif ci_n < min_n:
+                        passed = False
+                        metric_failures.append(
+                            f"{metric} confidence interval n={ci_n} < min {min_n}"
+                        )
         if not passed:
             failures.extend(metric_failures)
-        metric_results[metric] = {
+        metric_result: dict[str, Any] = {
             "actual": _json_safe_metric(actual),
-            "min": bounds.get("min"),
-            "max": bounds.get("max"),
+            "min": _json_safe_metric(bounds.get("min")),
+            "max": _json_safe_metric(bounds.get("max")),
             "passed": passed,
         }
+        if ci_result is not None:
+            metric_result["ci"] = ci_result
+            metric_result["n"] = ci_result.get("n")
+        metric_results[metric] = metric_result
 
-    nonfinite: list[str] = []
-    for scope_label, payload in (
-        ("overall", overall),
-        ("by_category", report.get("by_category") or {}),
-        ("by_token_budget", report.get("by_token_budget") or {}),
-    ):
-        nonfinite.extend(_nonfinite_paths(payload, scope_label, limit=10))
-    if (
-        gate.get("require_finite_metrics")
-        or require_metrics
-        or strict_complete
-    ):
-        nonfinite.extend(_nonfinite_paths(report, "report", limit=20))
+    nonfinite = _nonfinite_paths(report, "report", limit=50)
     seen_nonfinite: set[str] = set()
     for item in nonfinite:
         if item in seen_nonfinite:
@@ -843,6 +1534,18 @@ def evaluate_gate(
         "ingest_mode": config.get("ingest_mode"),
         "result_label": config.get("result_label"),
         "fairness_track": config.get("fairness_track"),
+        "evaluation_class": evaluation_class,
+        "config_sha256": provenance.get("config_sha256"),
+        "dataset_version": (
+            (provenance.get("dataset") or {}).get("version")
+            if isinstance(provenance.get("dataset"), dict)
+            else None
+        ),
+        "dataset_revision": (
+            (provenance.get("dataset") or {}).get("revision")
+            if isinstance(provenance.get("dataset"), dict)
+            else None
+        ),
         "ranking_protocol": provenance.get("ranking_protocol")
         or report.get("ranking_protocol"),
         "answer_model": (
@@ -878,7 +1581,9 @@ def run_gates(
                 continue
             matched.append((path, report))
         if not matched:
-            required = bool(gate.get("required", False))
+            # An explicitly selected gate must fail if its report is absent
+            # (e.g. a benchmark job crashed before writing the artifact).
+            required = bool(gate.get("required", False) or selected)
             results.append(
                 {
                     "gate": name,

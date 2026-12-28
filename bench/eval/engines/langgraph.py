@@ -5,9 +5,13 @@ harness and datasets can score it. This is a volatile, process-local baseline
 (not LangGraph's production Postgres store) and is intended for matched
 retrieval-evidence comparisons on identical encoders.
 
-Install: ``pip install langgraph-checkpoint sentence-transformers``. Set
+Version pin (from the isolated memory-comparison workflow):
+``langgraph-checkpoint==4.4.2``. Install:
+``pip install langgraph-checkpoint==4.4.2 sentence-transformers==5.7.0``. Set
 ``BENCH_MODEL_PATH`` (or ``EMBED_MODEL``) to a local embedding model directory;
-otherwise ``BAAI/bge-small-en-v1.5`` is used.
+otherwise ``BAAI/bge-small-en-v1.5`` is used. Missing package, version mismatch,
+or missing encoder raises ``EngineUnavailableError`` with exact reproduction
+instructions.
 """
 
 from __future__ import annotations
@@ -16,6 +20,8 @@ import os
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
+
+from bench.eval.engines.registry import assert_pinned_version, unavailable_error
 
 
 @dataclass
@@ -76,22 +82,35 @@ class LangGraphAdapter:
 
 
 def build(embedder: Callable[[list[str]], list[list[float]]] | None = None) -> LangGraphAdapter:
-    """Construct an isolated in-memory LangGraph store for harness scoring."""
+    """Construct an isolated in-memory LangGraph store for harness scoring.
+
+    Missing pinned package or encoder raises ``EngineUnavailableError`` with
+    exact install/reproduction steps.
+    """
     try:
         from langgraph.store.memory import InMemoryStore
     except ImportError as exc:  # pragma: no cover - optional dependency
-        raise ImportError(
-            "The LangGraph engine adapter requires 'langgraph-checkpoint'. "
-            "Install it with: pip install langgraph-checkpoint sentence-transformers"
+        raise unavailable_error(
+            "langgraph",
+            reason=(
+                "package 'langgraph-checkpoint' is not installed in this "
+                "environment (pinned requirement: langgraph-checkpoint==4.4.2)"
+            ),
         ) from exc
+
+    assert_pinned_version("langgraph")
 
     if embedder is None:
         try:
             from sentence_transformers import SentenceTransformer
         except ImportError as exc:  # pragma: no cover - optional dependency
-            raise ImportError(
-                "The LangGraph engine adapter embeds through sentence-transformers. "
-                "Install it with: pip install sentence-transformers"
+            raise unavailable_error(
+                "langgraph",
+                reason=(
+                    "sentence-transformers is required for LangGraph embeddings "
+                    "(pinned workflow requirement: sentence-transformers==5.7.0) "
+                    "or pass an explicit embedder callable"
+                ),
             ) from exc
 
         model_path = (

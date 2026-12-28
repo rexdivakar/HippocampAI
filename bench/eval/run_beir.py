@@ -17,6 +17,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import resource
+import sys
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -28,6 +30,8 @@ from bench.eval.harness import (
     EvalHarness,
     QuestionResult,
     _call_with_timeout,
+    build_cost_summary,
+    resource_usage_snapshot,
     timeout_executor_stats,
 )
 from bench.eval.provenance import apply_ranking_protocol, collect_provenance
@@ -124,10 +128,12 @@ def run_beir(
     seed: int = 0,
     result_label: str = "adapted",
     fairness_track: Optional[str] = None,
+    evaluation_class: Optional[str] = None,
     output_prefix: Optional[str | Path] = None,
     query_timeout: Optional[float] = None,
 ) -> dict[str, Any]:
     start = time.perf_counter()
+    resource_start = resource.getrusage(resource.RUSAGE_SELF)
     corpus, queries, qrels, checksums = load_beir_directory(root, split=split)
     if not corpus:
         raise ValueError("BEIR corpus is empty")
@@ -138,11 +144,14 @@ def run_beir(
         raise ValueError("No queries with qrels found in BEIR directory")
 
     engine = build_engine(engine_name)
+    harness = EvalHarness(engine, engine_name=engine_name)
+    retrieval_context_tokens_total = 0
     spec = ENGINE_SPECS.get(engine_name, {})
     track = fairness_track or str(spec.get("fairness_track") or "A_controlled_retrieval")
     config = EvalConfig(
         k=k,
         do_qa=False,
+        max_queries=max_queries,
         cutoffs=tuple(cutoffs),
         stats_samples=stats_samples,
         seed=seed,
@@ -150,6 +159,7 @@ def run_beir(
         result_label=result_label,
         fairness_track=track,
         ingest_mode="document",
+        evaluation_class=evaluation_class,
     )
     cuts = tuple(sorted(set(cutoffs) | {k}))
     retrieval_k = max(cuts)
@@ -160,7 +170,9 @@ def run_beir(
     texts_by_mem: dict[str, str] = {}
 
     ingest_start = time.perf_counter()
+    ingestion_content_tokens = 0
     for doc_id, text in corpus.items():
+        ingestion_content_tokens += harness._count_context_tokens(text)
         try:
             memory = engine.remember(
                 text=text, user_id="beir-corpus", session_id=doc_id, type="fact"
@@ -185,7 +197,6 @@ def run_beir(
     msg_to_session = {doc_id: doc_id for doc_id in corpus}
     session_ids = set(corpus)
 
-    harness = EvalHarness(engine, engine_name=engine_name)
     for query_id in query_ids:
         query_text = queries[query_id]
 
@@ -254,15 +265,28 @@ def run_beir(
         qr.latency_ms = latency_ms
         context = "\n".join(f"- {text}" for text in retrieved_texts)
         qr.context_tokens = harness._count_context_tokens(context) if context else 0
+        retrieval_context_tokens_total += int(qr.context_tokens or 0)
         results.append(qr)
 
     duration = time.perf_counter() - start
+    folder_name = Path(root).expanduser().name or "beir"
+    revision_manifest = hashlib.sha256(
+        json.dumps(checksums, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
     dataset_info = {
         "name": "beir",
         "class": "BEIR local directory",
         "path": str(Path(root).resolve()),
         "sha256": checksums.get("corpus.jsonl"),
         "size_bytes": None,
+        "version": f"{folder_name}:{split}",
+        "revision": revision_manifest,
+        "version_source": "directory_split",
+        "revision_source": "beir_file_sha256_manifest",
+        "metadata": {
+            "split": split,
+            "file_sha256": checksums,
+        },
         "source": f"BEIR local export ({Path(root).name}, split={split})",
         "source_url": "https://github.com/beir-cellar/beir",
         "source_filter": split,
@@ -314,6 +338,13 @@ def run_beir(
         failures=failures,
         ingestion=ingestion,
         num_questions_planned=len(query_ids),
+        resources=resource_usage_snapshot(resource_start, duration),
+        costs=build_cost_summary(
+            ingestion_content_tokens=ingestion_content_tokens,
+            retrieval_context_tokens_total=retrieval_context_tokens_total,
+            qa_answer_tokens_total=0,
+            tokenizer_method=getattr(harness, "_context_counter_method", "chars_div_4_estimate"),
+        ),
     )
     payload = report.to_dict()
     if output_prefix is not None:
@@ -340,26 +371,94 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--result-label",
         default="adapted",
-        choices=["official", "adapted", "synthetic", "preliminary"],
+        choices=["official", "adapted", "synthetic", "preliminary", "diagnostic", "ablation"],
+    )
+    parser.add_argument(
+        "--evaluation-class",
+        default=None,
+        choices=[
+            "synthetic_smoke_test",
+            "smoke_test",
+            "diagnostic_ablation",
+            "full_certification",
+        ],
     )
     parser.add_argument("--fairness-track", default=None)
     parser.add_argument("--query-timeout", type=float, default=None)
     parser.add_argument("--output", required=True)
     args = parser.parse_args(argv)
-    payload = run_beir(
-        root=args.path,
-        engine_name=args.engine,
-        split=args.split,
-        max_queries=args.max_queries,
-        cutoffs=args.cutoffs,
-        k=args.k,
-        stats_samples=args.stats_samples,
-        seed=args.seed,
-        result_label=args.result_label,
-        fairness_track=args.fairness_track,
-        output_prefix=args.output,
-        query_timeout=args.query_timeout,
-    )
+    try:
+        payload = run_beir(
+            root=args.path,
+            engine_name=args.engine,
+            split=args.split,
+            max_queries=args.max_queries,
+            cutoffs=args.cutoffs,
+            k=args.k,
+            stats_samples=args.stats_samples,
+            seed=args.seed,
+            result_label=args.result_label,
+            fairness_track=args.fairness_track,
+            evaluation_class=args.evaluation_class,
+            output_prefix=args.output,
+            query_timeout=args.query_timeout,
+        )
+    except Exception as exc:  # noqa: BLE001 - publish failure artifacts instead of losing evidence
+        error = f"{type(exc).__name__}: {exc}"
+        track = args.fairness_track or str(
+            ENGINE_SPECS.get(args.engine, {}).get("fairness_track")
+            or "A_controlled_retrieval"
+        )
+        config = EvalConfig(
+            k=args.k,
+            do_qa=False,
+            max_queries=args.max_queries,
+            cutoffs=args.cutoffs,
+            stats_samples=args.stats_samples,
+            seed=args.seed,
+            query_timeout_sec=args.query_timeout,
+            result_label=args.result_label,
+            fairness_track=track,
+            ingest_mode="document",
+            evaluation_class=args.evaluation_class,
+        )
+        provenance = collect_provenance(
+            dataset=None,
+            config=config,
+            engine=None,
+            seed=args.seed,
+            engine_name=args.engine,
+            sample_size=0,
+            failed_query_count=0,
+            failed_sample_count=0,
+        )
+        provenance["status"] = "FAILED"
+        report = EvalHarness._build_report(
+            "beir",
+            config,
+            0,
+            [],
+            0.0,
+            provenance=provenance,
+            failures=[
+                {
+                    "stage": "run",
+                    "sample_id": "beir-corpus",
+                    "question_id": None,
+                    "error": error,
+                }
+            ],
+            num_questions_planned=0,
+        )
+        prefix = Path(args.output)
+        prefix.parent.mkdir(parents=True, exist_ok=True)
+        prefix.with_suffix(".json").write_text(
+            json.dumps(report.to_dict(), indent=2, allow_nan=False), encoding="utf-8"
+        )
+        prefix.with_suffix(".md").write_text(report.to_markdown(), encoding="utf-8")
+        _write_csvs(report, prefix)
+        print(f"[error] BEIR evaluation failed: {error}", file=sys.stderr)
+        return 1
     report = payload["overall"]
     print(
         f"BEIR {args.path}: queries={payload['num_questions']} "

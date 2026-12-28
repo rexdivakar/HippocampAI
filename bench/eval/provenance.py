@@ -5,13 +5,22 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
+import math
 import os
 import platform
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
+
+EVALUATION_CLASSES = (
+    "synthetic_smoke_test",
+    "smoke_test",
+    "diagnostic_ablation",
+    "full_certification",
+)
+DEFAULT_TOKEN_BUDGETS = (512, 1024, 2048, 4096, 8192)
 
 
 def sha256_file(path: str | Path) -> str:
@@ -33,6 +42,147 @@ def _json_safe(value: Any) -> Any:
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     return str(value)
+
+
+def _normalized_hash_value(value: Any) -> Any:
+    """Canonicalize JSON-like values for a deterministic config hash."""
+    if isinstance(value, Mapping):
+        return {
+            str(key): _normalized_hash_value(child)
+            for key, child in sorted(value.items(), key=lambda item: str(item[0]))
+        }
+    if isinstance(value, (list, tuple)):
+        return [_normalized_hash_value(child) for child in value]
+    if isinstance(value, set):
+        normalized = [_normalized_hash_value(child) for child in value]
+        return sorted(normalized, key=lambda item: json.dumps(item, sort_keys=True))
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, bool) or value is None or isinstance(value, (str, int)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return str(value)
+        # Normalize integral floats so 5 and 5.0 hash identically.
+        if value.is_integer():
+            return int(value)
+        return value
+    return str(value)
+
+
+def compute_config_sha256(
+    config: Any,
+    engine_settings: Any = None,
+    environment: Any = None,
+) -> str:
+    """Return a stable SHA-256 over config + engine settings + relevant env.
+
+    The payload is canonicalized (sorted keys, tuples/sets normalized, paths
+    stringified) before hashing so equivalent configs hash identically across
+    processes and platforms.
+    """
+    payload = {
+        "config": _normalized_hash_value(config or {}),
+        "engine_settings": _normalized_hash_value(engine_settings or {}),
+        "environment": _normalized_hash_value(environment or {}),
+    }
+    canonical = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _normalize_token_budgets(value: Any) -> Optional[tuple[int, ...]]:
+    if value is None:
+        return DEFAULT_TOKEN_BUDGETS
+    if not isinstance(value, (list, tuple, set)):
+        return None
+    budgets: list[int] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            return None
+        if isinstance(item, float) and (not math.isfinite(item) or not item.is_integer()):
+            return None
+        count = int(item)
+        if count <= 0:
+            return None
+        budgets.append(count)
+    return tuple(sorted(set(budgets)))
+
+
+def derive_evaluation_class(
+    dataset_name: Optional[str],
+    config: Any,
+    *,
+    explicit: Optional[str] = None,
+) -> str:
+    """Resolve the evaluation class, rejecting unknown explicit values.
+
+    Rules (explicit CLI/config value always wins when valid):
+    - synthetic dataset or ``synthetic`` label -> ``synthetic_smoke_test``
+    - diagnostic/ablation label, configured query timeout, or non-default
+      token budgets -> ``diagnostic_ablation``
+    - subset limits (max samples/questions/queries), preliminary/unspecified
+      labels, or non-certification labels -> ``smoke_test``
+    - otherwise -> ``full_certification``
+    """
+    if hasattr(config, "__dataclass_fields__"):
+        from dataclasses import asdict
+
+        config_dict: dict[str, Any] = asdict(config)
+    elif hasattr(config, "model_dump"):
+        config_dict = dict(config.model_dump(mode="json"))
+    elif isinstance(config, Mapping):
+        config_dict = dict(config)
+    else:
+        config_dict = {}
+
+    supplied = explicit
+    if supplied is None:
+        supplied = config_dict.get("evaluation_class")
+    if supplied is not None:
+        value = str(supplied).strip()
+        if value not in EVALUATION_CLASSES:
+            raise ValueError(
+                f"Invalid evaluation_class '{supplied}'. "
+                f"Allowed values: {', '.join(EVALUATION_CLASSES)}"
+            )
+        return value
+
+    dataset_value = str(dataset_name or "").strip().lower()
+    label = str(config_dict.get("result_label") or "unspecified").strip().lower()
+    if dataset_value == "synthetic" or label == "synthetic":
+        return "synthetic_smoke_test"
+
+    if "diagnostic" in label or "ablation" in label:
+        return "diagnostic_ablation"
+    query_timeout = config_dict.get("query_timeout_sec")
+    if query_timeout is None:
+        query_timeout = config_dict.get("query_timeout")
+    if query_timeout is not None:
+        return "diagnostic_ablation"
+    budgets = _normalize_token_budgets(config_dict.get("token_budgets"))
+    if budgets is None or budgets != tuple(sorted(set(DEFAULT_TOKEN_BUDGETS))):
+        return "diagnostic_ablation"
+
+    subset = any(
+        config_dict.get(key) is not None
+        for key in (
+            "max_samples",
+            "max_questions_per_sample",
+            "max_questions",
+            "max_queries",
+        )
+    )
+    if subset or label in {"preliminary", "unspecified"}:
+        return "smoke_test"
+    if label in {"official", "adapted"}:
+        return "full_certification"
+    return "smoke_test"
 
 
 def _git_info(root: Optional[Path] = None) -> dict[str, Any]:
@@ -150,10 +300,15 @@ _ENV_KEYS = (
     "OMP_NUM_THREADS",
     "MKL_NUM_THREADS",
     "EMBED_MODEL",
+    "EMBED_MODEL_REV",
     "BENCH_MODEL_PATH",
     "BENCH_MODEL_REV",
     "RERANKER_MODEL",
+    "RERANKER_MODEL_REV",
+    "RERANKER_REV",
     "LLM_PROVIDER",
+    "ANSWER_MODEL",
+    "ANSWER_TOKENIZER_MODEL",
     "RETRIEVAL_PROFILE",
     "ENABLE_RERANKING",
     "BM25_BACKEND",
@@ -205,6 +360,9 @@ _ENV_KEYS = (
     "MULTI_HOP_MAX_SUBQUERIES",
     "MULTI_HOP_ENTITY_HOP",
     "EVIDENCE_DIVERSITY_THRESHOLD",
+    "ADAPTIVE_RERANK_ESCALATION",
+    "RERANK_ESCALATION_CANDIDATES",
+    "RERANK_ESCALATION_MAX_CANDIDATES",
     "MAX_MEMORY_TEXT_CHARS",
 )
 
@@ -371,20 +529,51 @@ def collect_provenance(
     sample_size: int = 0,
     failed_query_count: int = 0,
     failed_sample_count: int = 0,
+    evaluation_class: Optional[str] = None,
     extra: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Collect machine-readable provenance required for every benchmark result."""
+    lock = _comparison_lock()
+    dataset_name = getattr(dataset, "name", type(dataset).__name__ if dataset else None)
+    dataset_metadata = getattr(dataset, "metadata", None)
+    if not isinstance(dataset_metadata, dict):
+        dataset_metadata = {}
     dataset_path: Optional[Path] = None
     if dataset is not None and getattr(dataset, "path", None):
         candidate = Path(str(dataset.path)).expanduser()
         if candidate.exists() and candidate.is_file():
             dataset_path = candidate
+    raw_version = (
+        getattr(dataset, "version", None)
+        or dataset_metadata.get("version")
+        or dataset_metadata.get("dataset_version")
+    )
+    raw_revision = (
+        getattr(dataset, "revision", None)
+        or dataset_metadata.get("revision")
+        or dataset_metadata.get("dataset_revision")
+    )
+    version_source = "dataset_metadata" if raw_version else None
+    revision_source = "dataset_metadata" if raw_revision else None
+    lock_key = str(dataset_name).strip().lower() if dataset_name else None
+    if raw_revision is None and lock_key:
+        for candidate_key in (lock_key, f"dataset_{lock_key}"):
+            lock_value = lock.get(candidate_key)
+            if isinstance(lock_value, str) and lock_value.strip():
+                raw_revision = lock_value.strip()
+                revision_source = "comparison_lock"
+                break
     dataset_meta: dict[str, Any] = {
-        "name": getattr(dataset, "name", type(dataset).__name__ if dataset else None),
+        "name": dataset_name,
         "class": type(dataset).__name__ if dataset is not None else None,
         "path": str(dataset_path) if dataset_path else None,
         "sha256": None,
         "size_bytes": None,
+        "version": _json_safe(raw_version),
+        "revision": _json_safe(raw_revision),
+        "version_source": version_source,
+        "revision_source": revision_source,
+        "metadata": _json_safe(dataset_metadata),
         "source": getattr(dataset, "source", None),
         "source_url": getattr(dataset, "source_url", None),
         "source_filter": getattr(dataset, "source_filter", None),
@@ -396,7 +585,7 @@ def collect_provenance(
         dataset_meta["sha256"] = sha256_file(dataset_path)
         dataset_meta["size_bytes"] = dataset_path.stat().st_size
 
-    config_dict = {}
+    config_dict: dict[str, Any] = {}
     if config is not None:
         if hasattr(config, "__dataclass_fields__"):
             from dataclasses import asdict
@@ -408,6 +597,14 @@ def collect_provenance(
             config_dict = dict(config)
         else:
             config_dict = {"value": config}
+    resolved_evaluation_class = derive_evaluation_class(
+        str(dataset_name) if dataset_name is not None else None,
+        config_dict,
+        explicit=evaluation_class,
+    )
+    # Record the resolved class in the config so downstream gates can recompute
+    # config_sha256 from the provenance alone.
+    config_dict["evaluation_class"] = resolved_evaluation_class
 
     engine_info: dict[str, Any] = {
         "name": engine_name
@@ -424,12 +621,23 @@ def collect_provenance(
         "metadata": getattr(engine, "engine_metadata", None) if engine is not None else None,
     }
 
+    env_values = environment_info()
+    settings_values = engine_settings(engine)
+    config_sha256 = compute_config_sha256(config_dict, settings_values, env_values)
+    embedding_revision = os.environ.get("BENCH_MODEL_REV") or os.environ.get("EMBED_MODEL_REV")
+    embedding_revision_source = "environment" if embedding_revision else None
+    if not embedding_revision:
+        lock_embedding = lock.get("embedding")
+        if isinstance(lock_embedding, str) and lock_embedding.strip():
+            embedding_revision = lock_embedding.strip()
+            embedding_revision_source = "comparison_lock"
+
     payload = {
         "schema_version": 2,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "git": _git_info(),
         "hardware": hardware_info(),
-        "environment": environment_info(),
+        "environment": env_values,
         "python": {
             "version": platform.python_version(),
             "executable": sys.executable,
@@ -440,22 +648,27 @@ def collect_provenance(
             "embedding": os.environ.get("EMBED_MODEL")
             or os.environ.get("BENCH_MODEL_PATH")
             or "BAAI/bge-small-en-v1.5",
-            "embedding_revision": os.environ.get("BENCH_MODEL_REV"),
+            "embedding_revision": embedding_revision,
+            "embedding_revision_source": embedding_revision_source,
             "reranker": os.environ.get("RERANKER_MODEL"),
+            "reranker_revision": os.environ.get("RERANKER_MODEL_REV")
+            or os.environ.get("RERANKER_REV"),
             "llm_provider": os.environ.get("LLM_PROVIDER"),
         },
         "dataset": dataset_meta,
         "seed": int(seed),
         "config": _json_safe(config_dict),
+        "config_sha256": config_sha256,
+        "evaluation_class": resolved_evaluation_class,
         "warmup_policy": warmup_policy or "explicit warmup queries excluded where supported",
         "timeout_policy": timeout_policy
         or "per-query timeout enforced by client/provider configuration",
         "failed_query_count": int(failed_query_count),
         "failed_sample_count": int(failed_sample_count),
         "sample_size": int(sample_size),
-        "comparison_lock": _comparison_lock(),
+        "comparison_lock": lock,
         "engine": engine_info,
-        "engine_settings": engine_settings(engine),
+        "engine_settings": settings_values,
     }
     if extra:
         payload.update(_json_safe(extra))

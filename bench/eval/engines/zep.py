@@ -3,7 +3,11 @@
 Wraps `Zep <https://www.getzep.com/>`_'s Cloud client so the same harness scores
 it on the same dataset.
 
-Install: ``pip install zep-cloud``.  Set ``ZEP_API_KEY`` in the environment.
+Version pin (from the isolated memory-comparison workflow): ``zep-cloud==4.2.0``.
+Install: ``pip install zep-cloud==4.2.0 qdrant-client==1.21.0``. Set
+``ZEP_API_KEY`` in the environment. Missing package, version mismatch, or
+missing API key raises ``EngineUnavailableError`` with exact reproduction
+instructions. Zep Cloud is a hosted SaaS label, separate from Graphiti/OSS.
 
 Caveats:
 
@@ -16,7 +20,8 @@ Caveats:
 - Zep extracts entities/facts asynchronously. Brand-new memories may not be
   fully indexed for a short window. The harness ingests then queries within the
   same sample, so very fresh writes occasionally miss; if you see lower-than-
-  expected recall, retry with a small per-sample sleep (``ZEP_INDEX_DELAY_S``).
+  expected recall, retry with a small per-sample sleep (``ZEP_INDEX_DELAY_S``;
+  the isolated workflow sets 1.0 second).
 """
 
 from __future__ import annotations
@@ -26,6 +31,8 @@ import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
+
+from bench.eval.engines.registry import assert_pinned_version, unavailable_error
 
 
 @dataclass
@@ -154,19 +161,31 @@ class ZepAdapter:
 
 
 def build() -> ZepAdapter:
-    """Construct a Zep Cloud client and wrap it for the harness."""
+    """Construct a Zep Cloud client and wrap it for the harness.
+
+    Missing package, mismatched pinned version, or missing ``ZEP_API_KEY`` raises
+    ``EngineUnavailableError`` with exact install/reproduction steps.
+    """
     try:
         from zep_cloud.client import Zep
     except ImportError as exc:  # pragma: no cover
-        raise ImportError(
-            "The Zep engine adapter requires the 'zep-cloud' package. Install it "
-            "with: pip install zep-cloud. Then set ZEP_API_KEY in the environment."
+        raise unavailable_error(
+            "zep",
+            reason=(
+                "package 'zep-cloud' is not installed in this environment "
+                "(pinned requirement: zep-cloud==4.2.0)"
+            ),
         ) from exc
 
+    assert_pinned_version("zep")
     api_key = os.getenv("ZEP_API_KEY")
     if not api_key:
-        raise RuntimeError(
-            "ZEP_API_KEY is not set. Get one at https://app.getzep.com/ and export it."
+        raise unavailable_error(
+            "zep",
+            reason=(
+                "ZEP_API_KEY is not set; create/obtain a Zep Cloud key at "
+                "https://app.getzep.com/ and export ZEP_API_KEY"
+            ),
         )
     delay = float(os.getenv("ZEP_INDEX_DELAY_S", "0") or 0.0)
     return ZepAdapter(client=Zep(api_key=api_key), index_delay_s=delay)

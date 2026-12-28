@@ -686,6 +686,8 @@ class SyntheticDataset(EvalDataset):
     """
 
     name = "synthetic"
+    version = "bundled-v1"
+    revision = "bundled-synthetic-v1"
     source = "bundled synthetic smoke fixture (not a benchmark)"
     source_url = None
     license = "internal test fixture"

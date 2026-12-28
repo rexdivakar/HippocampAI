@@ -97,8 +97,10 @@ jobs:
             --engine hippocampai --no-qa --cutoffs 1,5,10,20 \
             --stats-samples 1000 --ingest-batch-size 128 --ingest-mode session \
             --result-label adapted --fairness-track B_native_memory_engine \
+            --evaluation-class full_certification \
             --output "$RUNNER_TEMP/reports/longmemeval_engine"
       - name: Enforce LongMemEval target gate
+        if: always()
         run: |
           set +e
           python -m bench.eval.check_gates \
@@ -114,13 +116,23 @@ jobs:
             --status-json "$RUNNER_TEMP/reports/longmemeval_gate_status.json" \
             --summary-path "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+      - name: Render LongMemEval dashboard from available reports
+        if: always()
+        run: |
+          report="$RUNNER_TEMP/reports/longmemeval_engine.json"
+          if [ -s "$report" ]; then
+            python -m bench.eval.dashboard --input "$report" \
+              --output "$RUNNER_TEMP/reports/dashboard"
+          else
+            echo "No EvalReport artifact available; skipping dashboard render"
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
           name: nightly-longmemeval
           path: ${{ runner.temp }}/reports/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   locomo:
     name: LoCoMo full (native HippocampAI)
@@ -194,14 +206,59 @@ jobs:
             --engine hippocampai --no-qa --cutoffs 1,5,10,20 \
             --stats-samples 1000 --ingest-batch-size 128 --ingest-mode turn \
             --result-label adapted --fairness-track B_native_memory_engine \
+            --evaluation-class full_certification \
             --output "$RUNNER_TEMP/reports/locomo_engine"
+      - name: Enforce LoCoMo target gate
+        if: always()
+        run: |
+          set +e
+          python -m bench.eval.check_gates \
+            --input "$RUNNER_TEMP/reports/locomo_engine.json" \
+            --config bench/eval/quality_gates.json --gate locomo-full-targets \
+            --output "$RUNNER_TEMP/reports/locomo_gate"
+          rc=$?
+          python -m bench.eval.gate_status \
+            --gate-name locomo-full-targets \
+            --exit-code "$rc" \
+            --gate-json "$RUNNER_TEMP/reports/locomo_gate.json" \
+            --gate-md "$RUNNER_TEMP/reports/locomo_gate.md" \
+            --status-json "$RUNNER_TEMP/reports/locomo_gate_status.json" \
+            --summary-path "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Enforce explicit LoCoMo engineering/regression gate
+        if: always()
+        run: |
+          set +e
+          python -m bench.eval.check_gates \
+            --input "$RUNNER_TEMP/reports/locomo_engine.json" \
+            --config bench/eval/quality_gates.json --gate locomo-engineering-targets \
+            --output "$RUNNER_TEMP/reports/locomo_engineering_gate"
+          rc=$?
+          python -m bench.eval.gate_status \
+            --gate-name locomo-engineering-targets \
+            --exit-code "$rc" \
+            --gate-json "$RUNNER_TEMP/reports/locomo_engineering_gate.json" \
+            --gate-md "$RUNNER_TEMP/reports/locomo_engineering_gate.md" \
+            --status-json "$RUNNER_TEMP/reports/locomo_engineering_gate_status.json" \
+            --summary-path "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Render LoCoMo dashboard from available reports
+        if: always()
+        run: |
+          report="$RUNNER_TEMP/reports/locomo_engine.json"
+          if [ -s "$report" ]; then
+            python -m bench.eval.dashboard --input "$report" \
+              --output "$RUNNER_TEMP/reports/dashboard"
+          else
+            echo "No EvalReport artifact available; skipping dashboard render"
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
           name: nightly-locomo
           path: ${{ runner.temp }}/reports/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error
 
   beir-scifact:
     name: BEIR SciFact full (native HippocampAI + controlled BM25)
@@ -273,8 +330,24 @@ jobs:
             --path "$RUNNER_TEMP/datasets/scifact" --engine bm25_sparse --split test \
             --cutoffs 1,5,10,20 --stats-samples 1000 \
             --result-label adapted --fairness-track A_controlled_retrieval \
+            --evaluation-class full_certification \
             --output "$RUNNER_TEMP/reports/beir_scifact_bm25"
+      - name: Run full BEIR SciFact through native HippocampAI
+        run: |
+          SQLITE_PATH="$RUNNER_TEMP/beir-auth.db" \
+          JOBS_SQLITE_PATH="$RUNNER_TEMP/beir-jobs.db" \
+          LEXICAL_DB_PATH="$RUNNER_TEMP/beir-lexical.db" \
+          COLLECTION_FACTS="nightly_${{ github.run_id }}_beir_f" \
+          COLLECTION_PREFS="nightly_${{ github.run_id }}_beir_p" \
+          COLLECTION_SESSIONS="nightly_${{ github.run_id }}_beir_s" \
+          python -m bench.eval.run_beir \
+            --path "$RUNNER_TEMP/datasets/scifact" --engine hippocampai --split test \
+            --cutoffs 1,5,10,20 --k 10 --stats-samples 1000 \
+            --result-label adapted --fairness-track B_native_memory_engine \
+            --evaluation-class full_certification \
+            --output "$RUNNER_TEMP/reports/beir_scifact_hippocampai"
       - name: Enforce BEIR SciFact controlled BM25 gate
+        if: always()
         run: |
           set +e
           python -m bench.eval.check_gates \
@@ -290,23 +363,44 @@ jobs:
             --status-json "$RUNNER_TEMP/reports/beir_gate_status.json" \
             --summary-path "$GITHUB_STEP_SUMMARY"
           exit "$rc"
-      - name: Run full BEIR SciFact through native HippocampAI
+      - name: Enforce BEIR SciFact native HippocampAI full gate
+        if: always()
         run: |
-          SQLITE_PATH="$RUNNER_TEMP/beir-auth.db" \
-          JOBS_SQLITE_PATH="$RUNNER_TEMP/beir-jobs.db" \
-          LEXICAL_DB_PATH="$RUNNER_TEMP/beir-lexical.db" \
-          COLLECTION_FACTS="nightly_${{ github.run_id }}_beir_f" \
-          COLLECTION_PREFS="nightly_${{ github.run_id }}_beir_p" \
-          COLLECTION_SESSIONS="nightly_${{ github.run_id }}_beir_s" \
-          python -m bench.eval.run_beir \
-            --path "$RUNNER_TEMP/datasets/scifact" --engine hippocampai --split test \
-            --cutoffs 1,5,10,20 --k 10 --stats-samples 1000 \
-            --result-label adapted --fairness-track B_native_memory_engine \
-            --output "$RUNNER_TEMP/reports/beir_scifact_hippocampai"
+          set +e
+          python -m bench.eval.check_gates \
+            --input "$RUNNER_TEMP/reports/beir_scifact_hippocampai.json" \
+            --config bench/eval/quality_gates.json --gate beir-scifact-hippocampai-full \
+            --output "$RUNNER_TEMP/reports/beir_native_gate"
+          rc=$?
+          python -m bench.eval.gate_status \
+            --gate-name beir-scifact-hippocampai-full \
+            --exit-code "$rc" \
+            --gate-json "$RUNNER_TEMP/reports/beir_native_gate.json" \
+            --gate-md "$RUNNER_TEMP/reports/beir_native_gate.md" \
+            --status-json "$RUNNER_TEMP/reports/beir_native_gate_status.json" \
+            --summary-path "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Render BEIR dashboards from available reports
+        if: always()
+        run: |
+          inputs=()
+          for report in \
+            "$RUNNER_TEMP/reports/beir_scifact_bm25.json" \
+            "$RUNNER_TEMP/reports/beir_scifact_hippocampai.json"; do
+            if [ -s "$report" ]; then
+              inputs+=(--input "$report")
+            fi
+          done
+          if [ ${#inputs[@]} -gt 0 ]; then
+            python -m bench.eval.dashboard "${inputs[@]}" \
+              --output "$RUNNER_TEMP/reports/dashboard"
+          else
+            echo "No EvalReport artifacts available; skipping dashboard render"
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
           name: nightly-beir-scifact
           path: ${{ runner.temp }}/reports/
           retention-days: 30
-          if-no-files-found: warn
+          if-no-files-found: error

@@ -1,0 +1,181 @@
+{
+  "blocked_tiers": [
+    {
+      "reason": "not executed in this local profile; million-to-ten-million document tiers require dedicated/cluster memory and time budgets. Re-run this harness with explicit scale tiers on an isolated host; no estimated score is reported here.",
+      "status": "BLOCKED",
+      "tier": 1000000
+    },
+    {
+      "reason": "not executed in this local profile; million-to-ten-million document tiers require dedicated/cluster memory and time budgets. Re-run this harness with explicit scale tiers on an isolated host; no estimated score is reported here.",
+      "status": "BLOCKED",
+      "tier": 10000000
+    }
+  ],
+  "command": "python -m bench.phase68_profile",
+  "commit": null,
+  "concurrency": [
+    {
+      "concurrency": 1,
+      "documents": 10000,
+      "error_count": 0,
+      "errors": [],
+      "isolation_failures": 0,
+      "latency_ms": {
+        "mean": 3.9471,
+        "p50": 3.9115,
+        "p95": 4.4648
+      },
+      "memories_per_tenant": 1250,
+      "queries": 20,
+      "queries_per_second": 252.57,
+      "tenants": 8,
+      "wall_sec": 0.0792,
+      "warm_build_sec": 0.1491
+    },
+    {
+      "concurrency": 10,
+      "documents": 10000,
+      "error_count": 0,
+      "errors": [],
+      "isolation_failures": 0,
+      "latency_ms": {
+        "mean": 36.6116,
+        "p50": 37.4862,
+        "p95": 57.0059
+      },
+      "memories_per_tenant": 1250,
+      "queries": 200,
+      "queries_per_second": 259.66,
+      "tenants": 8,
+      "wall_sec": 0.7702,
+      "warm_build_sec": 0.2719
+    },
+    {
+      "concurrency": 50,
+      "documents": 10000,
+      "error_count": 0,
+      "errors": [],
+      "isolation_failures": 0,
+      "latency_ms": {
+        "mean": 184.7326,
+        "p50": 190.373,
+        "p95": 287.306
+      },
+      "memories_per_tenant": 1250,
+      "queries": 1000,
+      "queries_per_second": 257.54,
+      "tenants": 8,
+      "wall_sec": 3.8829,
+      "warm_build_sec": 0.1949
+    },
+    {
+      "concurrency": 100,
+      "documents": 10000,
+      "error_count": 0,
+      "errors": [],
+      "isolation_failures": 0,
+      "latency_ms": {
+        "mean": 371.0319,
+        "p50": 381.1163,
+        "p95": 395.4895
+      },
+      "memories_per_tenant": 1250,
+      "queries": 2000,
+      "queries_per_second": 259.84,
+      "tenants": 8,
+      "wall_sec": 7.6969,
+      "warm_build_sec": 0.2744
+    }
+  ],
+  "disclaimer": "Synthetic microbenchmark only; not an end-to-end Qdrant vector/reranker capacity certification. Blocked tiers are explicit and not estimated.",
+  "hardware": {
+    "logical_cpus": 10,
+    "platform": "darwin"
+  },
+  "measured_scale_tiers": [
+    1000,
+    10000,
+    100000
+  ],
+  "peak_rss_mb": 708.609,
+  "planned_scale_tiers": [
+    1000,
+    10000,
+    100000,
+    1000000,
+    10000000
+  ],
+  "platform": "macOS-15.8.4-arm64-arm-64bit-Mach-O",
+  "python": "3.13.17",
+  "scale": [
+    {
+      "cached_query_ms": {
+        "mean": 2.526637475239113,
+        "p50": 2.4502704909536988,
+        "p95": 2.816124993842095
+      },
+      "cached_tenant_cache_size": 8,
+      "documents": 1000,
+      "duration_sec": 0.1379,
+      "first_build_ms": {
+        "mean": 4.039395884319674,
+        "p95": 4.933458054438233
+      },
+      "memories_per_tenant": 125,
+      "peak_rss_mb_after": 481.547,
+      "queries": 40,
+      "queries_per_second": 395.7829367291258,
+      "scroll_passes": 16,
+      "status": "MEASURED",
+      "tenants": 8,
+      "tier": 1000
+    },
+    {
+      "cached_query_ms": {
+        "mean": 4.25523022422567,
+        "p50": 4.187145998002961,
+        "p95": 5.22683298913762
+      },
+      "cached_tenant_cache_size": 8,
+      "documents": 10000,
+      "duration_sec": 0.3272,
+      "first_build_ms": {
+        "mean": 18.27305214101216,
+        "p95": 20.214916032273322
+      },
+      "memories_per_tenant": 1250,
+      "peak_rss_mb_after": 501.891,
+      "queries": 40,
+      "queries_per_second": 235.00491096976342,
+      "scroll_passes": 16,
+      "status": "MEASURED",
+      "tenants": 8,
+      "tier": 10000
+    },
+    {
+      "cached_query_ms": {
+        "mean": 22.794643726956565,
+        "p50": 22.503562504425645,
+        "p95": 26.097541966009885
+      },
+      "cached_tenant_cache_size": 8,
+      "documents": 100000,
+      "duration_sec": 2.896,
+      "first_build_ms": {
+        "mean": 196.13737473264337,
+        "p95": 366.59637495176867
+      },
+      "memories_per_tenant": 12500,
+      "peak_rss_mb_after": 708.609,
+      "queries": 40,
+      "queries_per_second": 43.869955239415155,
+      "scroll_passes": 16,
+      "status": "MEASURED",
+      "tenants": 8,
+      "tier": 100000
+    }
+  ],
+  "schema": "hippocampai-phase68-scale-concurrency-v1",
+  "timestamp": "2026-12-28T14:45:06.084755+00:00",
+  "workload": "synthetic tenant-isolated per-tenant BM25 cache / keyword retrieval microbenchmark (in-memory Qdrant stub, no embedding/reranker)"
+}

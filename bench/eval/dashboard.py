@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from bench.eval.provenance import EVALUATION_CLASSES, derive_evaluation_class
+
 TARGETS: dict[str, tuple[str, float, str]] = {
     "longmemeval_recall_at_5": ("recall_at_5", 0.90, "LongMemEval full Recall@5 >= 90%"),
     "longmemeval_recall_at_20": ("recall_at_20", 0.97, "LongMemEval full Recall@20 >= 97%"),
@@ -97,12 +99,19 @@ def extract_report_row(path: Path, report: dict[str, Any]) -> dict[str, Any]:
         or report.get("cuts")
         or ([report.get("k")] if report.get("k") is not None else [])
     )
+    evaluation_class = provenance.get("evaluation_class") or config.get("evaluation_class")
+    if not isinstance(evaluation_class, str) or not evaluation_class.strip():
+        try:
+            evaluation_class = derive_evaluation_class(report.get("dataset"), config)
+        except ValueError:
+            evaluation_class = str(evaluation_class or "unspecified")
     row: dict[str, Any] = {
         "path": str(path),
         "dataset": report.get("dataset"),
         "engine": engine.get("name") or config.get("engine") or "unknown",
         "result_label": config.get("result_label", "unspecified"),
         "fairness_track": config.get("fairness_track", "unspecified"),
+        "evaluation_class": evaluation_class,
         "ingest_mode": config.get("ingest_mode", "turn"),
         "ingest_batch_size": config.get("ingest_batch_size", 1),
         "is_subset": is_subset,
@@ -119,7 +128,10 @@ def extract_report_row(path: Path, report: dict[str, Any]) -> dict[str, Any]:
         "commit": (provenance.get("git") or {}).get("commit"),
         "dirty": (provenance.get("git") or {}).get("dirty"),
         "timestamp": provenance.get("timestamp"),
+        "config_sha256": provenance.get("config_sha256"),
         "dataset_sha256": dataset.get("sha256"),
+        "dataset_version": dataset.get("version"),
+        "dataset_revision": dataset.get("revision"),
         "dataset_license": dataset.get("license"),
         "concurrency": None,
         "config": config,
@@ -131,6 +143,9 @@ def extract_report_row(path: Path, report: dict[str, Any]) -> dict[str, Any]:
             "environment": provenance.get("environment"),
             "engine_settings": provenance.get("engine_settings"),
             "models": provenance.get("models"),
+            "dependencies": provenance.get("dependencies"),
+            "config_sha256": provenance.get("config_sha256"),
+            "evaluation_class": evaluation_class,
             "seed": provenance.get("seed"),
             "warmup_policy": provenance.get("warmup_policy"),
             "timeout_policy": provenance.get("timeout_policy"),
@@ -171,6 +186,7 @@ def extract_report_row(path: Path, report: dict[str, Any]) -> dict[str, Any]:
         "mean_context_tokens",
         "latency_p50_ms",
         "latency_p95_ms",
+        "latency_p99_ms",
         "latency_mean_ms",
         "failed_queries",
         "failed_samples",
@@ -189,6 +205,7 @@ def extract_report_row(path: Path, report: dict[str, Any]) -> dict[str, Any]:
             "qa_abstention_accuracy",
             "latency_p50_ms",
             "latency_p95_ms",
+            "latency_p99_ms",
         )
         if overall.get(metric) is not None
     }
@@ -205,6 +222,7 @@ def _protocol_key(row: dict[str, Any]) -> tuple[str, ...]:
         str(row.get("dataset")),
         str(row.get("fairness_track")),
         str(row.get("result_label")),
+        str(row.get("evaluation_class") or "unspecified"),
         str(row.get("ingest_mode")),
         "subset" if row.get("is_subset") else "full",
         f"max_samples={config.get('max_samples')}",
@@ -261,20 +279,23 @@ def build_dashboard(rows: list[dict[str, Any]], skipped: Optional[list[str]] = N
             "dataset": key[0],
             "fairness_track": key[1],
             "result_label": key[2],
-            "ingest_mode": key[3],
-            "scope": key[4],
-            "max_samples": key[5],
-            "max_questions_per_sample": key[6],
-            "ranking_protocol": key[7],
+            "evaluation_class": key[3],
+            "ingest_mode": key[4],
+            "scope": key[5],
+            "max_samples": key[6],
+            "max_questions_per_sample": key[7],
+            "ranking_protocol": key[8],
             "ranking_requested_k": items[0].get("ranking_requested_k") if items else None,
             "ranking_cutoffs": items[0].get("ranking_cutoffs") if items else None,
             "note": (
-                "Separate board per fairness track/label/adaptation and ranking "
-                "protocol; never combined."
+                "Separate board per evaluation class/fairness track/label/adaptation and "
+                "ranking protocol; synthetic, smoke, diagnostic and full certification "
+                "results are never combined."
             ),
             "rows": [
                 {
                     "engine": item["engine"],
+                    "evaluation_class": item.get("evaluation_class"),
                     "ranking_protocol": item.get("ranking_protocol"),
                     "ranking_requested_k": item.get("ranking_requested_k"),
                     "recall_at_1": item.get("recall_at_1"),
@@ -293,6 +314,7 @@ def build_dashboard(rows: list[dict[str, Any]], skipped: Optional[list[str]] = N
                     "mean_context_tokens": item.get("mean_context_tokens"),
                     "latency_p50_ms": item.get("latency_p50_ms"),
                     "latency_p95_ms": item.get("latency_p95_ms"),
+                    "latency_p99_ms": item.get("latency_p99_ms"),
                     "retrieval_scored_questions": item.get("retrieval_scored_questions"),
                     "retrieval_failed_questions": item.get("retrieval_failed_questions"),
                     "path": item["path"],
@@ -307,6 +329,7 @@ def build_dashboard(rows: list[dict[str, Any]], skipped: Optional[list[str]] = N
         for row in rows
         if row.get("dataset") == "longmemeval"
         and not row.get("is_subset")
+        and row.get("evaluation_class") == "full_certification"
         and str(row.get("result_label")) in {"official", "adapted"}
     ]
     for target_id, (metric, threshold, label) in TARGETS.items():
@@ -320,7 +343,7 @@ def build_dashboard(rows: list[dict[str, Any]], skipped: Optional[list[str]] = N
                     "status": "NOT_MEASURED",
                     "report": None,
                     "actual": None,
-                    "reason": "Requires a full LongMemEval run labelled official/adapted (no subset fallback).",
+                    "reason": "Requires a full LongMemEval full_certification run labelled official/adapted (no subset, diagnostic or ablation fallback).",
                 }
             )
             continue
@@ -349,6 +372,7 @@ def build_dashboard(rows: list[dict[str, Any]], skipped: Optional[list[str]] = N
                     "engine": row.get("engine"),
                     "fairness_track": row.get("fairness_track"),
                     "result_label": row.get("result_label"),
+                    "evaluation_class": row.get("evaluation_class"),
                     "ingest_mode": row.get("ingest_mode"),
                     "ranking_protocol": row.get("ranking_protocol"),
                     "ranking_requested_k": row.get("ranking_requested_k"),
@@ -361,7 +385,8 @@ def build_dashboard(rows: list[dict[str, Any]], skipped: Optional[list[str]] = N
         "schema_version": 1,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "note": (
-            "Reports keep retrieval-only and QA metrics separate. Tracks A/B/C, result "
+            "Reports keep retrieval-only and QA metrics separate. Evaluation classes "
+            "(synthetic/smoke/diagnostic/full certification), tracks A/B/C, result "
             "labels and protocol adaptations are never merged into a single leaderboard. "
             "All values come from measured EvalReport JSON artifacts."
         ),
@@ -384,6 +409,7 @@ def write_dashboard(dashboard: dict[str, Any], output_dir: Path) -> None:
         "engine",
         "result_label",
         "fairness_track",
+        "evaluation_class",
         "ingest_mode",
         "ingest_batch_size",
         "is_subset",
@@ -410,6 +436,7 @@ def write_dashboard(dashboard: dict[str, Any], output_dir: Path) -> None:
         "mean_context_tokens",
         "latency_p50_ms",
         "latency_p95_ms",
+        "latency_p99_ms",
         "retrieval_scored_questions",
         "retrieval_failed_questions",
         "failed_samples",
@@ -418,7 +445,10 @@ def write_dashboard(dashboard: dict[str, Any], output_dir: Path) -> None:
         "records_per_sec",
         "commit",
         "dirty",
+        "config_sha256",
         "dataset_sha256",
+        "dataset_version",
+        "dataset_revision",
         "dataset_license",
         "timestamp",
         "path",
@@ -444,6 +474,7 @@ def write_dashboard(dashboard: dict[str, Any], output_dir: Path) -> None:
         "engine",
         "result_label",
         "fairness_track",
+        "evaluation_class",
         "ingest_mode",
         "ranking_protocol",
         "ranking_requested_k",
@@ -464,6 +495,7 @@ def write_dashboard(dashboard: dict[str, Any], output_dir: Path) -> None:
         "mean_context_tokens",
         "latency_p50_ms",
         "latency_p95_ms",
+        "latency_p99_ms",
         "path",
     ]
     with (output_dir / "dashboard_categories.csv").open(
@@ -480,6 +512,7 @@ def write_dashboard(dashboard: dict[str, Any], output_dir: Path) -> None:
                         "engine": row.get("engine"),
                         "result_label": row.get("result_label"),
                         "fairness_track": row.get("fairness_track"),
+                        "evaluation_class": row.get("evaluation_class"),
                         "ingest_mode": row.get("ingest_mode"),
                         "category": category,
                         "path": row.get("path"),
@@ -494,10 +527,10 @@ def write_dashboard(dashboard: dict[str, Any], output_dir: Path) -> None:
         "",
         dashboard["note"],
         "",
-        "## Reports (separated by fairness track and label)",
+        "## Reports (separated by evaluation class, fairness track and label)",
         "",
-        "| Dataset | Engine | Label | Track | Ingest | Ranking | Subset | Samples/Q | Recall@1 | Recall@5 | Recall@20 | MRR | Complete evidence@5 | Complete session@5 | QA acc | Abstain acc | Tokens | P50/P95 ms | Failed q | Commit | Artifact |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Dataset | Engine | Label | Evaluation class | Track | Ingest | Ranking | Subset | Samples/Q | Recall@1 | Recall@5 | Recall@20 | MRR | Complete evidence@5 | Complete session@5 | QA acc | Abstain acc | Tokens | P50/P95 ms | Failed q | Commit | Artifact |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for row in dashboard["reports"]:
         ranking_cuts = row.get("ranking_cutoffs") or row.get("cuts") or []
@@ -516,6 +549,7 @@ def write_dashboard(dashboard: dict[str, Any], output_dir: Path) -> None:
                     str(row.get("dataset")),
                     str(row.get("engine")),
                     str(row.get("result_label")),
+                    str(row.get("evaluation_class") or "unspecified"),
                     str(row.get("fairness_track")),
                     str(row.get("ingest_mode")),
                     ranking_label,
@@ -600,11 +634,28 @@ def main(argv: Optional[list[str]] = None) -> int:
         "--input", nargs="+", action="append", required=True, help="Report JSON file or directory"
     )
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--evaluation-class",
+        action="append",
+        choices=list(EVALUATION_CLASSES),
+        default=None,
+        help="Only include rows for this evaluation class (repeatable)",
+    )
     args = parser.parse_args(argv)
     inputs = [item for group in args.input for item in group]
     rows, skipped = load_reports(inputs)
     if not rows:
         raise SystemExit("No EvalReport JSON files found in inputs")
+    if args.evaluation_class:
+        allowed_classes = set(args.evaluation_class)
+        rows = [
+            row for row in rows if row.get("evaluation_class") in allowed_classes
+        ]
+        if not rows:
+            raise SystemExit(
+                "No EvalReport JSON files found for evaluation class(es) "
+                + ",".join(sorted(allowed_classes))
+            )
     dashboard = build_dashboard(rows, skipped)
     write_dashboard(dashboard, args.output)
     print(

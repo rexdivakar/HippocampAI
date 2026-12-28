@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "report_count": 1,
+  "results": [
+    {
+      "answer_model": null,
+      "config_sha256": "0a78498ad1685ede2226325d24d7be848fee2a2e35e33cb77c313fd8e3a722ee",
+      "dataset": "beir",
+      "dataset_revision": "d4122f4dcf2482626289535fe1f7d1fa7a0ef6467e88781dc39b6631d122f2fa",
+      "dataset_version": "scifact:test",
+      "description": "Required actual industry BEIR SciFact gate using the controlled sparse baseline; shared-depth ranking protocol is recorded in provenance and nDCG is evaluated at the configured k=10 cutoff.",
+      "engine": "bm25_sparse",
+      "evaluation_class": "full_certification",
+      "failures": [],
+      "fairness_track": "A_controlled_retrieval",
+      "gate": "beir-scifact-bm25",
+      "ingest_mode": "document",
+      "metrics": {
+        "ndcg_at_k": {
+          "actual": 0.6644511502901209,
+          "max": null,
+          "min": 0.6,
+          "passed": true
+        },
+        "recall_at_5": {
+          "actual": 0.7226111111111111,
+          "max": null,
+          "min": 0.65,
+          "passed": true
+        }
+      },
+      "passed": true,
+      "ranking_protocol": "shared_depth",
+      "report": "/private/var/folders/6k/gnrx15_574gf18x1fs68f7240000gn/T/opencode/p70-final/beir_scifact_bm25/run.json",
+      "result_label": "adapted",
+      "status": "PASS"
+    }
+  ],
+  "schema_version": 1,
+  "status": "PASS"
+}

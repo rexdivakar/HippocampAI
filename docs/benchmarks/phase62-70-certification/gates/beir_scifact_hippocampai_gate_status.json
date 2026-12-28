@@ -1,0 +1,13 @@
+{
+  "exit_code": 0,
+  "failed_quality": false,
+  "failures": [],
+  "gate": "beir-scifact-hippocampai-full",
+  "gate_output": "docs/benchmarks/phase62-70-certification/gates/beir_scifact_hippocampai_gate.json",
+  "gate_passed": true,
+  "passed": true,
+  "report_count": 1,
+  "schema_version": 1,
+  "status": "PASS",
+  "threshold_not_met": false
+}

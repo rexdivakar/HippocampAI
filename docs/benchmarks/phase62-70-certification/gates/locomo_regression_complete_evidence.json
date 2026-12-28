@@ -1,0 +1,44 @@
+{
+  "passed": false,
+  "report_count": 1,
+  "results": [
+    {
+      "answer_model": null,
+      "config_sha256": "8255acf990f09f8962296aa7d0eb0c66bc762e667bfaa6db4602dab3e81d7dcd",
+      "dataset": "locomo",
+      "dataset_revision": "3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376",
+      "dataset_version": null,
+      "description": "Explicit LoCoMo evidence completeness regression guard (evidence@5 >=80%, session@5 >=85%).",
+      "engine": "hippocampai",
+      "evaluation_class": "full_certification",
+      "failures": [
+        "complete_evidence_coverage_at_5=0.56817 < min 0.8",
+        "complete_session_coverage_at_5=0.799797 < min 0.85"
+      ],
+      "fairness_track": "B_native_memory_engine",
+      "gate": "locomo-regression-complete-evidence",
+      "ingest_mode": "turn",
+      "metrics": {
+        "complete_evidence_coverage_at_5": {
+          "actual": 0.5681702990369994,
+          "max": null,
+          "min": 0.8,
+          "passed": false
+        },
+        "complete_session_coverage_at_5": {
+          "actual": 0.799797263051191,
+          "max": null,
+          "min": 0.85,
+          "passed": false
+        }
+      },
+      "passed": false,
+      "ranking_protocol": "shared_depth",
+      "report": ".p80-gate-tmp/locomo_full_engine.json",
+      "result_label": "adapted",
+      "status": "FAIL"
+    }
+  ],
+  "schema_version": 1,
+  "status": "FAIL"
+}
