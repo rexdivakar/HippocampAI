@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="330" viewBox="0 0 960 330" role="img" aria-label="HippocampAI · LoCoMo full retrieval (all 10 conversations / 1,986 QA)">
+<rect width="960" height="330" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+<text x="56" y="36" font-family="Inter,Segoe UI,sans-serif" font-size="22" font-weight="700" fill="#1f2328">HippocampAI · LoCoMo full retrieval (all 10 conversations / 1,986 QA)</text>
+<text x="56" y="59" font-family="Inter,Segoe UI,sans-serif" font-size="12.5" fill="#57606a">Actual dataset · adapted retrieval-only · Track B native engine · commit 66fa604 · artifact date 2026-12-28</text>
+<line x1="261" y1="70" x2="261" y2="266" stroke="#d8dee4" stroke-width="1"/>
+<line x1="261.0" y1="70" x2="261.0" y2="266" stroke="#d8dee4" stroke-width="1" stroke-dasharray="3,5"/>
+<text x="261.0" y="284" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif" font-size="11" fill="#57606a">0%</text>
+<line x1="400.8" y1="70" x2="400.8" y2="266" stroke="#d8dee4" stroke-width="1" stroke-dasharray="3,5"/>
+<text x="400.8" y="284" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif" font-size="11" fill="#57606a">25%</text>
+<line x1="540.5" y1="70" x2="540.5" y2="266" stroke="#d8dee4" stroke-width="1" stroke-dasharray="3,5"/>
+<text x="540.5" y="284" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif" font-size="11" fill="#57606a">50%</text>
+<line x1="680.2" y1="70" x2="680.2" y2="266" stroke="#d8dee4" stroke-width="1" stroke-dasharray="3,5"/>
+<text x="680.2" y="284" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif" font-size="11" fill="#57606a">75%</text>
+<line x1="820.0" y1="70" x2="820.0" y2="266" stroke="#d8dee4" stroke-width="1" stroke-dasharray="3,5"/>
+<text x="820.0" y="284" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif" font-size="11" fill="#57606a">100%</text>
+<text x="251" y="94" text-anchor="end" font-family="Inter,Segoe UI,sans-serif" font-size="12.5" font-weight="600" fill="#1f2328">Recall@5</text>
+<rect x="261" y="80" width="559" height="20" rx="5" fill="#f6f8fa"/>
+<rect x="261" y="80" width="339.1" height="20" rx="5" fill="#cf222e"/>
+<line x1="680.2" y1="75" x2="680.2" y2="105" stroke="#8250df" stroke-width="2.5"/>
+<text x="832" y="94" font-family="Inter,Segoe UI,sans-serif" font-size="12" fill="#1f2328">0.6% FAIL (target 75%)</text>
+<text x="832" y="107" font-family="Inter,Segoe UI,sans-serif" font-size="10.5" fill="#57606a">required 75%</text>
+<text x="251" y="138" text-anchor="end" font-family="Inter,Segoe UI,sans-serif" font-size="12.5" font-weight="600" fill="#1f2328">Multi-hop Recall@5</text>
+<rect x="261" y="124" width="559" height="20" rx="5" fill="#f6f8fa"/>
+<rect x="261" y="124" width="200.2" height="20" rx="5" fill="#cf222e"/>
+<line x1="540.5" y1="119" x2="540.5" y2="149" stroke="#8250df" stroke-width="2.5"/>
+<text x="832" y="138" font-family="Inter,Segoe UI,sans-serif" font-size="12" fill="#1f2328">0.4% FAIL (target 50%)</text>
+<text x="832" y="151" font-family="Inter,Segoe UI,sans-serif" font-size="10.5" fill="#57606a">required 50%</text>
+<text x="251" y="182" text-anchor="end" font-family="Inter,Segoe UI,sans-serif" font-size="12.5" font-weight="600" fill="#1f2328">Recall@20</text>
+<rect x="261" y="168" width="559" height="20" rx="5" fill="#f6f8fa"/>
+<rect x="261" y="168" width="379.3" height="20" rx="5" fill="#0969da"/>
+<text x="832" y="182" font-family="Inter,Segoe UI,sans-serif" font-size="12" fill="#1f2328">0.7% measured</text>
+<text x="251" y="226" text-anchor="end" font-family="Inter,Segoe UI,sans-serif" font-size="12.5" font-weight="600" fill="#1f2328">Complete evidence@5</text>
+<rect x="261" y="212" width="559" height="20" rx="5" fill="#f6f8fa"/>
+<rect x="261" y="212" width="314.8" height="20" rx="5" fill="#0969da"/>
+<text x="832" y="226" font-family="Inter,Segoe UI,sans-serif" font-size="12" fill="#1f2328">0.6% measured</text>
+<text x="56" y="312" font-family="Inter,Segoe UI,sans-serif" font-size="11" fill="#57606a">Purple marker = target. Green = target met; red = unmet; blue = informational. Actual dataset retrieval-only adapted protocol.</text>
+</svg>

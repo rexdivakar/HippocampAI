@@ -1,0 +1,16 @@
+{
+  "exit_code": 1,
+  "failed_quality": false,
+  "failures": [
+    "complete_session_coverage_at_5=0.891489 < min 0.92",
+    "complete_returned_evidence_coverage_at_5=0.614894 < min 0.9"
+  ],
+  "gate": "longmemeval-full-targets",
+  "gate_output": "/private/var/folders/6k/gnrx15_574gf18x1fs68f7240000gn/T/opencode/final-lme/gate.json",
+  "gate_passed": false,
+  "passed": false,
+  "report_count": 1,
+  "schema_version": 1,
+  "status": "threshold-not-met",
+  "threshold_not_met": true
+}

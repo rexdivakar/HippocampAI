@@ -123,61 +123,95 @@ print(f"Found: {results[0].memory.text}")
 ---
 
 
-## Industry-standard benchmark certification
+## Industry-standard benchmark certification (Phases 46–60)
 
 We publish only results measured on **actual benchmark datasets** with recorded
-provenance; synthetic fixtures are internal test/profiling utilities and are not
-published benchmark claims.
+provenance (`git dirty=False`, commit `66fa604`); synthetic fixtures are internal
+test/profiling utilities and are not published benchmark claims. Latest clean
+full-dataset runs used retrieval-only `LLM_PROVIDER=none`, `ENABLE_TELEMETRY=false`,
+`ENABLE_SPAN_VECTORS=false`, balanced defaults, batch 128, disposable local
+Qdrant/Redis, Apple M-series reranker auto `mps:0`.
 
-**Latest clean-commit retrieval/ingestion measurements (Phase 38, commit `9a8714c`):**
-full actual LongMemEval-S and LoCoMo reruns (retrieval-only, `LLM_PROVIDER=none`,
-`ENABLE_TELEMETRY=false`, `ENABLE_SPAN_VECTORS=false`, batch 128) measured
-LongMemEval-S Recall@5 0.9522 / Recall@20 0.9925, complete evidence@5
-0.9085, complete session@5 0.8915 (target >=0.92), complete
-returned-evidence@5 0.4468 (separate excerpt-accounting target), mean
-context 3949.9 tokens, P50/P95 83.5/218.2 ms, session ingestion
-97.9 rec/s (102.2 on an intermediate commit with identical ingestion code;
-target >=100 narrowly missed under run variance); LoCoMo full 1,986 QA
-Recall@5 0.6103 (target >=0.75), multi-hop Recall@5 0.3580 (target >=0.50),
-Recall@20 0.6813, mean context 490.9 tokens, P50/P95 49.8/61.2 ms (target <=50
-ms), turn ingestion 250.7 rec/s (target >=200 PASS), with zero failed
-queries/samples. LongMemEval Recall@5/Recall@20/complete-evidence@5 and LoCoMo
-ingestion targets pass; complete-session/returned-evidence, LoCoMo
-recall/multi-hop/P95, LongMemEval P95 and final-run ingestion narrowly remain
-unmet where shown. Phase 38 also replaced the opt-in SQLite span index with a
-tenant-filtered Qdrant ANN child-span index + durable state/outbox, made
-PostgreSQL batch mutations truly transactional, added genuine independent
-subquery/alias second-hop retrieval + evidence-aware diversity and recalibrated
-rerank gating on actual held-out BEIR SciFact data. Details, negative results,
-controlled CPU/MPS latency diagnostics and remaining blocked suites (official
-QA/judge, LongMemEval-M, competitors, scale, ONNX/CoreML) are recorded in
-[`docs/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md`](docs/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md)
-and [`docs/MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md`](docs/MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md).
+<!-- Charts are generated deterministically from the actual EvalReport artifacts by bench/generate_readme_charts.py -->
+![LongMemEval target attainment](docs/assets/charts/longmemeval-targets.svg)
 
-**Latest certification:** [Phase 38 certification artifacts](docs/benchmarks/phase38-certification/) ·
-[Phase 38 dashboard](docs/benchmarks/phase38-certification/dashboard.md) ·
-[Phase 38 narrative](docs/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md) ·
-[Phase 37 certification artifacts](docs/benchmarks/phase37-certification/) ·
-[historical Phase 26 certification report](docs/PHASE26_BENCHMARK_CERTIFICATION.md) ·
-[Phase 26 dashboard](docs/benchmarks/phase26-certification/dashboard.md)
+![LoCoMo target attainment](docs/assets/charts/locomo-targets.svg)
 
-| Actual dataset (retrieval-only adapted protocol) | Track / engine | Recall@5 | Recall@20 | Complete session@5 / @20 | Returned evidence@5 (complete) | P50/P95 ms |
-| --- | --- | ---: | ---: | --- | --- | --- |
-| LongMemEval-S cleaned, full 500 questions | B native — HippocampAI | 0.9522 | 0.9925 | 0.8915 / 0.9830 | 0.4468 | 83.5 / 218.2 |
-| LoCoMo, all 10 conversations / 1,986 QA | B native — HippocampAI | 0.6103 | 0.6813 | 0.7957 / 0.9088 | 0.5666 | 49.8 / 61.2 |
-| BEIR SciFact, 5,183 docs / 300 queries | B native — HippocampAI | 0.739 | 0.839 | n/a | n/a | 80.3 / 192.6 |
+![Ingestion throughput and retrieval tail latency](docs/assets/charts/performance-targets.svg)
 
-The SciFact row is the prior clean-slice native gate; Phase 38 ran actual-data
-SciFact only for held-out rerank-gating calibration (see narrative), not a full
-BEIR quality rerun. These are adapted retrieval-only measurements on a single
-CPU host, not official answer-accuracy leaderboards; end-to-end QA/abstention
-requires an answer/judge LLM and is not claimed locally. Tracks A (controlled retrieval) and
-B (native engine) are never merged into one leaderboard. MTEB, VectorDBBench,
-ANN-Benchmarks, SWE-bench Verified, RULER, k6/Locust, LongMemEval-M, full BEIR
-NFCorpus/FiQA and competitor native engines remain blocked by unavailable
-external packages/datasets/credentials; see the certification report and
-checklist for honest blocker artifacts and limitations.
+![Recall vs latency Pareto tradeoff](docs/assets/charts/recall-latency-pareto.svg)
 
+![HippocampAI vs controlled sparse/dense/hybrid baselines](docs/assets/charts/engine-comparison.svg)
+
+### Clean-commit results (`66fa604`, `dirty=False`)
+
+| Metric | LongMemEval-S full 500 | LoCoMo full 1,986 QA | Target / honest status |
+| --- | ---: | ---: | --- |
+| Recall@5 | **0.9529** | **0.6066** (multi-hop **0.3581**) | LME PASS >=0.95; LoCoMo FAIL >=0.75 / multi-hop FAIL >=0.50 |
+| Recall@20 | **0.9925** | **0.6785** | LME PASS >=0.99 |
+| Complete evidence@5 | **0.9085** | **0.5631** | LME PASS >=0.90 |
+| Complete session@5 | **0.8915** | **0.7963** | LME FAIL >=0.92 |
+| Complete returned-evidence@5 | **0.6149** | **0.5631** | LME FAIL >=0.90 (up +16.8 pts from Phase 38 0.4468) |
+| Mean context tokens | **3947.9** | **490.5** | LME PASS <=4,096 |
+| P50 / P95 latency | **78.1 / 203.8 ms** | **47.3 / 61.7 ms** | LME P95 FAIL <=100 ms; LoCoMo P95 FAIL <=50 ms |
+| Ingestion | **101.8 rec/s** | **256.9 rec/s** | LME PASS >=100; LoCoMo PASS >=250 |
+| Failed queries / samples | **0 / 0** | **0 / 0** | PASS |
+
+LongMemEval returned-evidence completeness improved **0.4468 → 0.6149 (+16.8
+points)** and P95 improved 218.2 → 203.8 ms vs Phase 38; LoCoMo changed
+non-materially (Recall@5 0.6103 → 0.6066, multi-hop flat 0.3580 → 0.3581, P50
+49.8 → 47.3 ms, P95 61.2 → 61.7 ms, ingestion 250.7 → 256.9 rec/s). Remaining
+target misses are shown as FAIL in the charts/tables and are **not** hidden.
+The strict LongMemEval gate artifact explicitly reports `threshold-not-met`
+because complete-session@5 and complete-returned-evidence@5 miss thresholds
+(`docs/benchmarks/phase60-certification/gates/`), and nightly/benchmark gates no
+longer swallow failures with shell `|| echo`.
+
+### How we validate other memory engines against the same actual datasets
+
+The same `bench/eval` harness and pinned datasets evaluate controlled baselines
+(Track A) and native engine adapters (Track B); tracks/protocols are never merged
+into one leaderboard:
+
+| Engine / track | Status in this environment | Reproduction command |
+| --- | --- | --- |
+| HippocampAI native (Track B) | Implemented/measured full actual datasets above | `python -m bench.eval.run_eval --dataset locomo --path locomo.json --engine hippocampai --no-qa --output run` |
+| BM25 sparse control (Track A) | Implemented/measured full fresh baselines | `python -m bench.eval.run_eval --dataset longmemeval --path lme.json --engine bm25_sparse --no-qa --output run` |
+| Dense Qdrant / dense+sparse hybrid / raw history (Track A) | Implemented; BEIR SciFact full historical controls verified | `python -m bench.eval.run_beir --path scifact --engine dense_qdrant --output run` |
+| Mem0 OSS adapter | Adapter present; blocked locally (`mem0ai` package + LLM/embedder provider credentials unavailable) | install `mem0ai`, configure provider per adapter docstring, run `--engine mem0` |
+| Zep Cloud adapter | Adapter present; blocked locally (`zep-cloud` package + `ZEP_API_KEY`) | install `zep-cloud`, export `ZEP_API_KEY`, run `--engine zep` |
+| LangGraph Store adapter | Adapter present; blocked locally (`langgraph-checkpoint`/embedder package unavailable) | install `langgraph-checkpoint`, run `--engine langgraph` |
+| Graphiti comparison script | Historical script present; blocked locally (Graphiti/Neo4j/OpenAI credentials unavailable) | install pinned Graphiti/Neo4j stack and run comparison workflow |
+| Letta / MemOS / Cognee / Supermemory | No verified implemented adapter; no claims or fabricated results | verify current SDK/API and credentials before adding |
+
+Fresh same-commit controlled baselines (Track A vs Track B, kept separate):
+
+| Dataset | Engine / track | Recall@5 | Recall@20 | P95 ms | Honest takeaway |
+| --- | --- | ---: | ---: | ---: | --- |
+| LongMemEval-S session | HippocampAI Track B | **0.9529** | **0.9925** | 203.8 | higher recall/evidence + memory lifecycle features |
+| LongMemEval-S session | BM25 sparse Track A | 0.9180 | 0.9809 | 9.1 | in-memory sparse baseline; much faster |
+| LoCoMo turn | HippocampAI Track B | **0.6066** | **0.6785** | 61.7 | higher recall than sparse baseline; latency still misses target |
+| LoCoMo turn | BM25 available-text Track A | 0.4853 | 0.6358 | 5.2 | simple sparse baseline; much faster |
+
+HippocampAI wins measured retrieval recall/evidence on both memory benchmarks and
+provides tenant isolation, lifecycle/retention, bi-temporal facts, hierarchical
+provenance, durable recovery and security controls that a raw sparse baseline
+does not. It loses raw latency/ingestion throughput to in-memory BM25, and on
+historical full BEIR SciFact native nDCG@10 0.6458 remains below dense/hybrid
+controls (0.7200/0.7199; BM25 0.6645) — reported honestly rather than hidden.
+Fresh native BEIR SciFact slice gate passes locally (Recall@5 0.75, nDCG@10
+0.6577). Real hosted competitor runs, official QA/abstention judging, span-
+enabled full certification, 100K–10M/concurrency 128–256 and several unavailable
+benchmarks remain blocked/pending; no unmeasured result is claimed.
+
+**Latest certification:** [Phase 60 artifacts](docs/benchmarks/phase60-certification/) ·
+[Phase 60 dashboard](docs/benchmarks/phase60-certification/dashboard/dashboard.md) ·
+[Phase 46–60 narrative](docs/PHASE46_60_EVIDENCE_AND_CERTIFICATION.md) ·
+[Phase 46–60 progress](docs/PHASE46_60_OVERNIGHT_PROGRESS.md) ·
+[master checklist](docs/MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md) ·
+historical [Phase 38 certification](docs/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md) ·
+[Phase 37](docs/PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md) ·
+[Phase 26](docs/PHASE26_BENCHMARK_CERTIFICATION.md).
 
 ## Key Features
 

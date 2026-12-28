@@ -1,0 +1,18 @@
+{
+  "cached_query_ms": {
+    "mean": 1.9306041698049132,
+    "p50": 1.9117915071547031,
+    "p95": 2.08958302391693
+  },
+  "cached_tenant_cache_size": 8,
+  "documents": 1000,
+  "first_build_ms": {
+    "mean": 3.3601457689655945,
+    "p95": 3.868791041895747
+  },
+  "memories_per_tenant": 125,
+  "queries": 24,
+  "queries_per_second": 517.9725681940538,
+  "scroll_passes": 16,
+  "tenants": 8
+}
