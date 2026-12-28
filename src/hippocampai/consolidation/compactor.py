@@ -704,6 +704,8 @@ Summary:"""
         embedder = get_embedder(
             model_name=config.embed_model, batch_size=config.embed_batch_size,
             quantized=config.embed_quantized, dimension=config.embed_dimension,
+            max_seq_length=getattr(config, "embed_max_seq_length", 512),
+            device=getattr(config, "embed_device", None),
         )
         collection = config.collection_facts
 

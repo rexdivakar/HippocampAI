@@ -3518,6 +3518,11 @@ class HybridRetriever:
         if base < 1200:
             return base
         rank = result_index + 1
+        if rank > 5:
+            # Keep the configured context budget focused on the top-ranked
+            # result page: deep-tail excerpts stay compact while top evidence
+            # can claim long answer turns (default context mean <= 4096).
+            return min(base, 600)
         if assistant_intent:
             if rank == 1:
                 return max(base, 6000)
@@ -3525,7 +3530,7 @@ class HybridRetriever:
                 return max(base, 3600)
             return base
         if rank == 1:
-            return max(base, 1900)
+            return max(base, 4200)
         if rank == 2:
             return max(base, 2100)
         return base
@@ -3565,7 +3570,11 @@ class HybridRetriever:
             max_chars = self._result_excerpt_budget(
                 result_index, assistant_intent=assistant_intent
             )
-            if len(text) <= max_chars:
+            # Leave short non-selected-result memories untouched; only long
+            # session texts are excerpted or compacted.
+            if len(text) <= (
+                max_chars if result_index < 5 else self.excerpt_max_chars
+            ):
                 continue
             payload = candidate_map.get(result.memory.id) or {
                 "id": result.memory.id,

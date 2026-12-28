@@ -274,6 +274,7 @@ class MemoryClient:
                 quantized=self.config.embed_quantized,
                 dimension=self.config.embed_dimension,
                 max_seq_length=getattr(self.config, "embed_max_seq_length", 512),
+                device=getattr(self.config, "embed_device", None),
             )
 
         self.reranker = Reranker(

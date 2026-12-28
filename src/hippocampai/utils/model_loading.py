@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +49,27 @@ def load_model_local_first(loader: Any, model_name: str, **kwargs: Any) -> Any:
                 type(exc).__name__,
             )
     return loader(model_name, **kwargs)
+
+
+def resolve_model_device(requested: Optional[str] = None) -> Optional[str]:
+    """Resolve an explicit or automatic torch device without breaking CPU hosts.
+
+    ``auto``/unset selects Apple MPS or CUDA when available; otherwise returns
+    ``None`` so sentence-transformers keeps its default CPU placement.
+    """
+    value = str(requested or "").strip().lower()
+    if value in {"", "auto"}:
+        try:
+            import torch
+
+            if torch.backends.mps.is_available():
+                return "mps"
+            if torch.cuda.is_available():
+                return "cuda"
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+    return value
 
 
 def configure_torch_threads(requested: int | None = None) -> int | None:

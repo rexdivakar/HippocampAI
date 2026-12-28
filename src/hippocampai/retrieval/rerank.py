@@ -15,7 +15,11 @@ from typing import Any, Optional
 from sentence_transformers import CrossEncoder
 
 from hippocampai.utils.cache import get_cache
-from hippocampai.utils.model_loading import configure_torch_threads, load_model_local_first
+from hippocampai.utils.model_loading import (
+    configure_torch_threads,
+    load_model_local_first,
+    resolve_model_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +59,8 @@ class Reranker:
         self.cache = get_cache(ttl=cache_ttl)
         self.batch_size = max(1, int(batch_size))
         self.concurrency = max(1, int(concurrency))
-        self.device = device or os.getenv("RERANK_DEVICE") or None
+        requested_device = device or os.getenv("RERANK_DEVICE") or "auto"
+        self.device = resolve_model_device(requested_device)
         self.queue_timeout_ms = max(0.0, float(queue_timeout_ms))
         self.max_pair_tokens = max(16, int(max_pair_tokens))
         if max_query_chars is None:

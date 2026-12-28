@@ -79,6 +79,7 @@ is configured through `REDIS_URL` / `Config(redis_url=...)` and is not a
 | `EF_CONSTRUCTION` | `ef_construction` | int | `256` |  |
 | `EF_SEARCH` | `ef_search` | int | `128` |  |
 | `EMBED_MODEL` | `embed_model` | str | `BAAI/bge-small-en-v1.5` |  |
+| `EMBED_DEVICE` | `embed_device` | str | `auto` |  |
 | `EMBED_QUANTIZED` | `embed_quantized` | bool | `false` |  |
 | `EMBED_BATCH_SIZE` | `embed_batch_size` | int | `128` |  |
 | `EMBED_DIMENSION` | `embed_dimension` | int | `384` |  |
@@ -113,7 +114,7 @@ is configured through `REDIS_URL` / `Config(redis_url=...)` and is not a
 | `MULTI_HOP_MAX_SUBQUERIES` | `multi_hop_max_subqueries` | int | `3` | Ge(ge=1); Le(le=6) |
 | `MULTI_HOP_ENTITY_HOP` | `multi_hop_entity_hop` | bool | `true` |  |
 | `EVIDENCE_DIVERSITY_THRESHOLD` | `evidence_diversity_threshold` | float | `0.98` | Ge(ge=0.5); Le(le=1.0) |
-| `RETRIEVAL_CANDIDATE_PRUNE_LIMIT` | `retrieval_candidate_prune_limit` | int | `0` | Ge(ge=0); Le(le=5000) |
+| `RETRIEVAL_CANDIDATE_PRUNE_LIMIT` | `retrieval_candidate_prune_limit` | int | `40` | Ge(ge=0); Le(le=5000) |
 | `ADAPTIVE_RERANK_ESCALATION` | `adaptive_rerank_escalation` | bool | `true` |  |
 | `RERANK_ESCALATION_CANDIDATES` | `rerank_escalation_candidates` | int | `12` | Ge(ge=1); Le(le=64) |
 | `RERANK_ESCALATION_MAX_CANDIDATES` | `rerank_escalation_max_candidates` | int | `32` | Ge(ge=1); Le(le=128) |
