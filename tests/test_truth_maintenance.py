@@ -1,5 +1,7 @@
 """Tests for the Truth Maintenance System."""
 
+from unittest.mock import Mock
+
 import pytest
 
 from hippocampai.embed.embedder import Embedder
@@ -185,6 +187,41 @@ class TestBeliefRevisionOnNewEvidence:
 
 class TestConfidencePropagation:
     """Test that retracting a belief propagates to dependent beliefs."""
+
+    @pytest.mark.parametrize("new_state", ["retracted", "suspended"])
+    def test_repeated_revision_does_not_penalize_dependent_twice(self, new_state: str) -> None:
+        """Repeated state requests keep their audit record but do not lose support again."""
+        resolver = Mock(spec=MemoryConflictResolver)
+        resolver.detect_conflicts.return_value = []
+        tms = TruthMaintenanceSystem(conflict_resolver=resolver, config=_FakeConfig())
+        first_support = tms.evaluate_belief("m1", "First supporting fact", "alice", confidence=0.5)
+        second_support = tms.evaluate_belief(
+            "m2", "Second supporting fact", "alice", confidence=0.5
+        )
+        dependent = tms.evaluate_belief("m3", "Derived fact", "alice", confidence=0.5)
+        dependent.supported_by.extend([first_support.belief_id, second_support.belief_id])
+
+        tms.revise_belief(first_support.belief_id, new_state, reason="support lost")
+        assert dependent.confidence == pytest.approx(0.375)
+        assert dependent.state == BeliefState.ACTIVE
+        assert len(dependent.revisions) == 1
+
+        repeated = tms.revise_belief(first_support.belief_id, new_state, reason="replayed request")
+        assert repeated.old_state == repeated.new_state == BeliefState(new_state)
+        assert first_support.revisions[-1] == repeated
+        assert len(first_support.revisions) == 2
+        assert dependent.confidence == pytest.approx(0.375)
+        assert dependent.state == BeliefState.ACTIVE
+        assert len(dependent.revisions) == 1
+
+        # Losing a different support is a real change and must still propagate.
+        tms.revise_belief(second_support.belief_id, new_state, reason="other support lost")
+        assert dependent.confidence == pytest.approx(0.28125)
+        assert dependent.state == BeliefState.SUSPENDED
+        assert [revision.triggered_by for revision in dependent.revisions] == [
+            first_support.belief_id,
+            second_support.belief_id,
+        ]
 
     def test_retraction_reduces_dependent_confidence(self, tms):
         """Retracting a support reduces dependent belief confidence."""

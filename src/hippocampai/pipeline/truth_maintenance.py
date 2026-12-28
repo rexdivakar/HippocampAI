@@ -567,8 +567,11 @@ class TruthMaintenanceSystem:
         )
         belief.revisions.append(revision)
 
-        # Propagate changes if belief was retracted
-        if parsed_state in (BeliefState.RETRACTED, BeliefState.SUSPENDED):
+        # Propagate only on a state change; repeated requests still record a revision.
+        if old_state != parsed_state and parsed_state in (
+            BeliefState.RETRACTED,
+            BeliefState.SUSPENDED,
+        ):
             self.propagate_confidence(belief_id)
 
         logger.info("Revised belief %s: %s -> %s", belief_id, old_state.value, parsed_state.value)
