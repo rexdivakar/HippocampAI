@@ -1,10 +1,10 @@
 {
   "coefficients": [
-    0.025893659458460894,
-    0.47973140718540164,
-    1.134697271181335,
-    1.9877240150140034,
-    0.3782320454946877
+    0.4244783060768338,
+    0.39660997413885596,
+    -0.2520717428844871,
+    0.9896604782650632,
+    0.6432990152673599
   ],
   "feature_names": [
     "top_score",
@@ -13,25 +13,71 @@
     "query_coverage",
     "identifier_presence"
   ],
-  "intercept": 0.3984521341365987,
+  "intercept": -0.48664615083327617,
   "provenance": {
-    "dataset": "synthetic calibration split (disjoint from quality_eval held-out)",
-    "generated_at": "2026-12-27T03:07:58.263085+00:00",
+    "dataset": "BEIR SciFact (local official corpus/queries/qrels, actual data)",
+    "documents_indexed": 500,
+    "generated_at": "2026-12-28T02:18:29.357739+00:00",
+    "gold_documents": 98,
     "label": "top-1 pre-rerank fused candidate is annotated relevant",
-    "note": "Retrieval confidence features calibrated before reranking; raw reranker logits are not used for the gate.",
+    "labels": "official qrels relevant>=1 for top-1 pre-rerank candidate",
+    "license": "SciFact/BEIR local copy; see upstream dataset card (not redistributed in repo)",
+    "max_docs": 500,
+    "negative_documents": 402,
+    "note": "Retrieval confidence features calibrated before reranking; raw reranker logits are not used for the gate. Held-out validation uses official SciFact test qrels disjoint from coefficient/threshold fitting.",
     "platform": "macOS-15.8.4-arm64-arm-64bit-Mach-O",
     "python": "3.13.17",
+    "query_text_source": "BEIR SciFact queries.jsonl",
+    "raw_query_counts": {
+      "fit": 45,
+      "held_out": 30,
+      "test": 30,
+      "threshold": 15,
+      "train": 60
+    },
     "seed": 73021,
-    "train_samples": 109,
-    "validation_samples": 35
+    "source_files": {
+      "corpus.jsonl": {
+        "bytes": 8106566,
+        "sha256": "dec31c8182f3d744c7d2c09423756fd1d17cbef75808db13ba01cc0aab4d1ac6"
+      },
+      "qrels/test.tsv": {
+        "bytes": 5389,
+        "sha256": "0864bb985e0ca2367ba217977e72004d549054b2b06666ed9d4825ac7c21284c"
+      },
+      "qrels/train.tsv": {
+        "bytes": 14502,
+        "sha256": "a53f2114831916c096b6c37d9e54da68cef4efdcdbd5ed46533601af972acf1d"
+      },
+      "queries.jsonl": {
+        "bytes": 209731,
+        "sha256": "8ff84a7c903f722981cd8d595c022660140c51867b27608a6d4910db86080313"
+      }
+    },
+    "split": {
+      "fit": "official qrels/train.tsv queries (hash-threshold 0.7)",
+      "held_out": "official qrels/test.tsv queries (never used for fit/threshold)",
+      "threshold_selection": "disjoint official qrels/train.tsv queries (hash >= 0.7)"
+    },
+    "threshold_samples": 15,
+    "threshold_selection": {
+      "eligible_thresholds": 2,
+      "precision": 1.0,
+      "skip_fraction": 0.3333333333333333,
+      "split": "official SciFact train qrels hash>=0.7",
+      "threshold": 0.65
+    },
+    "train_samples": 45,
+    "validation_samples": 30
   },
-  "threshold": 0.87,
+  "threshold": 0.65,
   "validation": {
-    "accuracy": 0.8857142857142857,
-    "brier": 0.06863606785619357,
-    "count": 35.0,
-    "ece": 0.15236772217797223,
-    "mean_prediction": 0.8372958865301515,
-    "positive_rate": 0.8857142857142857
+    "accuracy": 0.6333333333333333,
+    "brier": 0.19846803718051273,
+    "count": 30.0,
+    "ece": 0.25476393214859333,
+    "mean_prediction": 0.62449345144569,
+    "positive_rate": 0.6333333333333333,
+    "threshold_precision_selection": 1.0
   }
 }

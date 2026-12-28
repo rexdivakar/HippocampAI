@@ -200,7 +200,7 @@ class KnowledgeGraph(MemoryGraph):
         """
         entity_node_id = self._entity_index.get(entity_id)
         if not entity_node_id:
-            logger.warning(f"Entity {entity_id} not found in graph")
+            logger.debug("Entity %s not found in graph", entity_id)
             return False
 
         result: bool = self.add_relationship(
@@ -225,7 +225,7 @@ class KnowledgeGraph(MemoryGraph):
         """
         fact_node_id = self._fact_index.get(fact_id)
         if not fact_node_id:
-            logger.warning(f"Fact {fact_id} not found in graph")
+            logger.debug("Fact %s not found in graph", fact_id)
             return False
 
         result: bool = self.add_relationship(
@@ -252,7 +252,7 @@ class KnowledgeGraph(MemoryGraph):
         entity_node_id = self._entity_index.get(entity_id)
 
         if not fact_node_id or not entity_node_id:
-            logger.warning("Fact or entity not found in graph")
+            logger.debug("Fact or entity not found in graph")
             return False
 
         result: bool = self.add_relationship(
@@ -277,7 +277,7 @@ class KnowledgeGraph(MemoryGraph):
         to_node_id = self._entity_index.get(relationship.to_entity_id)
 
         if not from_node_id or not to_node_id:
-            logger.warning("One or both entities not found in graph")
+            logger.debug("One or both entities not found in graph")
             return False
 
         # Map entity relation types to graph relation types

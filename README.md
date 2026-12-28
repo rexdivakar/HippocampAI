@@ -129,42 +129,49 @@ We publish only results measured on **actual benchmark datasets** with recorded
 provenance; synthetic fixtures are internal test/profiling utilities and are not
 published benchmark claims.
 
-**Latest clean-commit retrieval/ingestion measurements (Phase 37, commit `f49dffe`):**
+**Latest clean-commit retrieval/ingestion measurements (Phase 38, commit `9a8714c`):**
 full actual LongMemEval-S and LoCoMo reruns (retrieval-only, `LLM_PROVIDER=none`,
-`ENABLE_TELEMETRY=false`, batch 128) measured LongMemEval-S Recall@5
-0.9501 / Recall@20 0.9904, complete evidence@5 0.9064, complete
-session@5 0.8894 (target >=0.92), complete returned-evidence@5
-0.4447 (separate excerpt-accounting target), mean context
-3947.5 tokens, P50/P95 70.8/207.1 ms, session ingestion
-83.0 rec/s; LoCoMo full 1,986 QA Recall@5 0.6119 (target >=0.75),
-multi-hop Recall@5 0.3569 (target >=0.50), Recall@20 0.6809, mean
-context 491.2 tokens, P50/P95 44.5/54.6 ms (target <=50 ms
-nominal; environment variance historically measured), turn ingestion
-214.6 rec/s (target >=200 PASS), with zero failed queries/samples.
-LongMemEval Recall@5/Recall@20/complete-evidence@5 and LoCoMo ingestion targets
-pass; complete-session/returned-evidence, LoCoMo recall/multi-hop/P95 and
-LongMemEval ingestion/P95 targets remain unmet where shown. Details, negative
-results and remaining blocked suites (official QA/judge, LongMemEval-M,
-competitors, scale, ONNX/CoreML) are recorded in
-[`docs/PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md`](docs/PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md)
+`ENABLE_TELEMETRY=false`, `ENABLE_SPAN_VECTORS=false`, batch 128) measured
+LongMemEval-S Recall@5 0.9522 / Recall@20 0.9925, complete evidence@5
+0.9085, complete session@5 0.8915 (target >=0.92), complete
+returned-evidence@5 0.4468 (separate excerpt-accounting target), mean
+context 3949.9 tokens, P50/P95 83.5/218.2 ms, session ingestion
+97.9 rec/s (102.2 on an intermediate commit with identical ingestion code;
+target >=100 narrowly missed under run variance); LoCoMo full 1,986 QA
+Recall@5 0.6103 (target >=0.75), multi-hop Recall@5 0.3580 (target >=0.50),
+Recall@20 0.6813, mean context 490.9 tokens, P50/P95 49.8/61.2 ms (target <=50
+ms), turn ingestion 250.7 rec/s (target >=200 PASS), with zero failed
+queries/samples. LongMemEval Recall@5/Recall@20/complete-evidence@5 and LoCoMo
+ingestion targets pass; complete-session/returned-evidence, LoCoMo
+recall/multi-hop/P95, LongMemEval P95 and final-run ingestion narrowly remain
+unmet where shown. Phase 38 also replaced the opt-in SQLite span index with a
+tenant-filtered Qdrant ANN child-span index + durable state/outbox, made
+PostgreSQL batch mutations truly transactional, added genuine independent
+subquery/alias second-hop retrieval + evidence-aware diversity and recalibrated
+rerank gating on actual held-out BEIR SciFact data. Details, negative results,
+controlled CPU/MPS latency diagnostics and remaining blocked suites (official
+QA/judge, LongMemEval-M, competitors, scale, ONNX/CoreML) are recorded in
+[`docs/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md`](docs/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md)
 and [`docs/MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md`](docs/MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md).
 
-**Latest certification:** [Phase 37 certification artifacts](docs/benchmarks/phase37-certification/) ·
-[Phase 37 dashboard](docs/benchmarks/phase37-certification/dashboard.md) ·
-[Phase 37 narrative](docs/PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md) ·
+**Latest certification:** [Phase 38 certification artifacts](docs/benchmarks/phase38-certification/) ·
+[Phase 38 dashboard](docs/benchmarks/phase38-certification/dashboard.md) ·
+[Phase 38 narrative](docs/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md) ·
+[Phase 37 certification artifacts](docs/benchmarks/phase37-certification/) ·
 [historical Phase 26 certification report](docs/PHASE26_BENCHMARK_CERTIFICATION.md) ·
 [Phase 26 dashboard](docs/benchmarks/phase26-certification/dashboard.md)
 
 | Actual dataset (retrieval-only adapted protocol) | Track / engine | Recall@5 | Recall@20 | Complete session@5 / @20 | Returned evidence@5 (complete) | P50/P95 ms |
 | --- | --- | ---: | ---: | --- | --- | --- |
-| LongMemEval-S cleaned, full 500 questions | B native — HippocampAI | 0.9501 | 0.9904 | 0.8894 / 0.9809 | 0.4447 | 70.8 / 207.1 |
-| LoCoMo, all 10 conversations / 1,986 QA | B native — HippocampAI | 0.6119 | 0.6809 | 0.7973 / 0.9093 | 0.5682 | 44.5 / 54.6 |
+| LongMemEval-S cleaned, full 500 questions | B native — HippocampAI | 0.9522 | 0.9925 | 0.8915 / 0.9830 | 0.4468 | 83.5 / 218.2 |
+| LoCoMo, all 10 conversations / 1,986 QA | B native — HippocampAI | 0.6103 | 0.6813 | 0.7957 / 0.9088 | 0.5666 | 49.8 / 61.2 |
 | BEIR SciFact, 5,183 docs / 300 queries | B native — HippocampAI | 0.739 | 0.839 | n/a | n/a | 80.3 / 192.6 |
 
-The SciFact row is the prior clean-slice native gate; Phase 37 did not re-run
-BEIR. These are adapted retrieval-only measurements on a single CPU host, not
-official answer-accuracy leaderboards; end-to-end QA/abstention requires an
-answer/judge LLM and is not claimed locally. Tracks A (controlled retrieval) and
+The SciFact row is the prior clean-slice native gate; Phase 38 ran actual-data
+SciFact only for held-out rerank-gating calibration (see narrative), not a full
+BEIR quality rerun. These are adapted retrieval-only measurements on a single
+CPU host, not official answer-accuracy leaderboards; end-to-end QA/abstention
+requires an answer/judge LLM and is not claimed locally. Tracks A (controlled retrieval) and
 B (native engine) are never merged into one leaderboard. MTEB, VectorDBBench,
 ANN-Benchmarks, SWE-bench Verified, RULER, k6/Locust, LongMemEval-M, full BEIR
 NFCorpus/FiQA and competitor native engines remain blocked by unavailable

@@ -372,8 +372,18 @@ class PersistentLexicalStore:
             self._insert_identifiers_locked(user_id, collection, doc_id, text)
             return
 
-        # Strict document bound: evict the oldest document when full.
-        if self._doc_count_locked() >= self.max_documents:
+        # Strict document bound: evict the oldest document when full. Using
+        # MAX(rowid) is O(1) in SQLite and avoids a full COUNT(*) scan on every
+        # steady-state insert when the table is below max_documents.
+        needs_eviction = False
+        if self.max_documents > 0:
+            max_row = self._conn.execute(
+                "SELECT MAX(rowid) AS max_rowid FROM lexical_docs"
+            ).fetchone()
+            max_rowid = int(max_row["max_rowid"] or 0) if max_row else 0
+            if max_rowid >= self.max_documents:
+                needs_eviction = self._doc_count_locked() >= self.max_documents
+        if needs_eviction:
             victim = self._conn.execute(
                 "SELECT rowid, user_id, collection, doc_id, text, tenant_token "
                 "FROM lexical_docs ORDER BY updated_at ASC, rowid ASC LIMIT 1"

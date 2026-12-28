@@ -88,6 +88,9 @@ class Config(BaseSettings):
     max_request_body_bytes: int = Field(
         default=10 * 1024 * 1024, gt=0, validation_alias="MAX_REQUEST_BODY_BYTES"
     )
+    max_memory_text_chars: int = Field(
+        default=1_000_000, ge=256, le=10_000_000, validation_alias="MAX_MEMORY_TEXT_CHARS"
+    )
     api_max_batch_items: int = Field(
         default=1000, ge=1, le=10000, validation_alias="API_MAX_BATCH_ITEMS"
     )
@@ -143,8 +146,38 @@ class Config(BaseSettings):
         default=32768, ge=64, le=262144, validation_alias="LEXICAL_CACHE_KIB"
     )
     enable_span_vectors: bool = Field(default=False, validation_alias="ENABLE_SPAN_VECTORS")
+    span_vector_backend: Literal["qdrant", "sqlite"] = Field(
+        default="qdrant", validation_alias="SPAN_VECTOR_BACKEND"
+    )
     span_vector_db_path: Optional[str] = Field(
         default=None, validation_alias="SPAN_VECTOR_DB_PATH"
+    )
+    span_vector_state_db_path: Optional[str] = Field(
+        default=None, validation_alias="SPAN_VECTOR_STATE_DB_PATH"
+    )
+    span_vector_collection: Optional[str] = Field(
+        default=None, validation_alias="SPAN_VECTOR_COLLECTION"
+    )
+    span_vector_model_id: Optional[str] = Field(
+        default=None, validation_alias="SPAN_VECTOR_MODEL_ID"
+    )
+    span_vector_min_span_chars: int = Field(
+        default=1, ge=1, validation_alias="SPAN_VECTOR_MIN_SPAN_CHARS"
+    )
+    query_max_chars: int = Field(
+        default=4096, ge=64, le=32768, validation_alias="QUERY_MAX_CHARS"
+    )
+    query_max_tokens: int = Field(
+        default=512, ge=16, le=2048, validation_alias="QUERY_MAX_TOKENS"
+    )
+    multi_hop_max_subqueries: int = Field(
+        default=3, ge=1, le=6, validation_alias="MULTI_HOP_MAX_SUBQUERIES"
+    )
+    multi_hop_entity_hop: bool = Field(
+        default=True, validation_alias="MULTI_HOP_ENTITY_HOP"
+    )
+    evidence_diversity_threshold: float = Field(
+        default=0.98, ge=0.5, le=1.0, validation_alias="EVIDENCE_DIVERSITY_THRESHOLD"
     )
     bm25_max_bytes: int = Field(
         default=64 * 1024 * 1024, ge=1024, validation_alias="BM25_MAX_BYTES"
@@ -176,7 +209,7 @@ class Config(BaseSettings):
         default=160, ge=0, le=4096, validation_alias="RERANK_MAX_QUERY_CHARS"
     )
     rerank_pre_confidence_threshold: Optional[float] = Field(
-        default=0.995, ge=0.0, le=1.0, validation_alias="RERANK_PRE_CONFIDENCE_THRESHOLD"
+        default=None, ge=0.0, le=1.0, validation_alias="RERANK_PRE_CONFIDENCE_THRESHOLD"
     )
     rerank_backend: Literal["torch", "onnx", "openvino"] = Field(
         default="torch", validation_alias="RERANK_BACKEND"

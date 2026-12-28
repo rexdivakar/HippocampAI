@@ -224,6 +224,13 @@ class MemoryManagementService:
         rerank_queue_timeout_ms: float = 50.0,
         rerank_max_pair_tokens: int = 64,
         rerank_pre_confidence_threshold: Optional[float] = None,
+        span_index: Optional[Any] = None,
+        query_max_chars: int = 4096,
+        query_max_tokens: int = 512,
+        multi_hop_max_subqueries: int = 3,
+        multi_hop_entity_hop: bool = True,
+        evidence_diversity_threshold: float = 0.98,
+        max_memory_text_chars: int = 1_000_000,
     ):
         """
         Initialize memory management service.
@@ -303,7 +310,15 @@ class MemoryManagementService:
             rerank_queue_timeout_ms=rerank_queue_timeout_ms,
             rerank_max_pair_tokens=rerank_max_pair_tokens,
             rerank_pre_confidence_threshold=rerank_pre_confidence_threshold,
+            span_index=span_index,
+            query_max_chars=query_max_chars,
+            query_max_tokens=query_max_tokens,
+            multi_hop_max_subqueries=multi_hop_max_subqueries,
+            multi_hop_entity_hop=multi_hop_entity_hop,
+            evidence_diversity_threshold=evidence_diversity_threshold,
         )
+        self.span_index = span_index
+        self.max_memory_text_chars = max(1, int(max_memory_text_chars))
         self.enable_reranking = bool(enable_reranking)
         self._ingestion_semaphore = asyncio.Semaphore(max(1, int(max_concurrent_ingestions)))
         coordinator = getattr(self, "mutation_coordinator", None)
@@ -777,6 +792,11 @@ class MemoryManagementService:
         Returns:
             Created memory
         """
+        if not isinstance(text, str) or len(text) > self.max_memory_text_chars:
+            raise ValueError(
+                "Memory text exceeds configured maximum of "
+                f"{self.max_memory_text_chars} characters"
+            )
         # Create memory object
         memory = Memory(
             text=text,
@@ -1148,6 +1168,13 @@ class MemoryManagementService:
         operation_id: Optional[str] = None,
     ) -> Optional[Memory]:
         """Serialize updates per memory ID before applying mutation coordination."""
+        if text is not None and (
+            not isinstance(text, str) or len(text) > self.max_memory_text_chars
+        ):
+            raise ValueError(
+                "Memory text exceeds configured maximum of "
+                f"{self.max_memory_text_chars} characters"
+            )
         lock = await _memory_lock_manager.acquire(memory_id)
         try:
             return await self._update_memory_locked(
@@ -1662,8 +1689,13 @@ class MemoryManagementService:
 
         async def stage_lexical() -> dict[str, Any]:
             self.retriever.remove_from_corpus([memory_id], collection, user_id=owner)
+            scrubbed = (
+                self.retriever.scrub_span_outbox(owner, memory_id, collection)
+                if mode is DeletionMode.HARD_FORGET and owner
+                else 0
+            )
             await self._mark_bm25_dirty(owner)
-            return {"lexical_removed": True}
+            return {"lexical_removed": True, "span_outbox_scrubbed": int(scrubbed)}
 
         async def stage_lifecycle() -> dict[str, Any]:
             if self.truth_maintenance is not None:
@@ -1778,6 +1810,8 @@ class MemoryManagementService:
             if callable(getter):
                 if getter(collection, memory_id) is not None:
                     raise RuntimeError("Vector record still visible after deletion")
+            if owner and not self.retriever.verify_span_deletion(owner, memory_id, collection):
+                raise RuntimeError("Child-span deletion verification failed")
             if mode is DeletionMode.HARD_FORGET and verify_text and memory.text:
                 if coordinator is not None:
                     refs = coordinator.store.find_content_references(
@@ -3545,6 +3579,25 @@ JSON:"""
 
         logger.info(f"Expired {expired_count} memories")
         return expired_count
+
+    async def reconcile_span_index(
+        self, *, limit: int = 50, owner: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Retry durable child-span index outbox operations (thread offloaded)."""
+        retriever = getattr(self, "retriever", None)
+        reconcile = getattr(retriever, "reconcile_span_index", None)
+        if not callable(reconcile):
+            return {"checked": 0, "unsupported": True}
+        return await asyncio.to_thread(reconcile, limit=limit, owner=owner)
+
+    def span_index_status(
+        self, user_id: str, collection: Optional[str] = None
+    ) -> dict[str, Any]:
+        retriever = getattr(self, "retriever", None)
+        status = getattr(retriever, "span_index_status", None)
+        if not callable(status):
+            return {"ready": True, "backend": "none"}
+        return status(user_id, collection)
 
     async def reconcile_pending_mutations(self, limit: int = 100) -> dict[str, Any]:
         """Replay durable pending mutations into Qdrant/cache idempotently.

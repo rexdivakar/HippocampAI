@@ -700,15 +700,43 @@ def _validate_sqlite_file(path: Path, expected_sha: str, *, label: str) -> None:
         raise RestoreError(f"SQLite integrity check failed for backup {label}: {check}")
 
 
+_EXTRA_SQLITE_KINDS = frozenset({"lexical", "span_state"})
+_EXTRA_SQLITE_FILES = {"lexical": "lexical.db", "span_state": "span_state.db"}
+
+
+def _validate_extra_sqlite(extra_sqlite: Optional[dict[str, str]]) -> dict[str, Path]:
+    resolved: dict[str, Path] = {}
+    for kind, raw_path in (extra_sqlite or {}).items():
+        key = str(kind)
+        if key in {"auth", "jobs"} or key not in _EXTRA_SQLITE_KINDS:
+            raise BackupError(
+                f"Unsupported extra metadata SQLite kind {key!r}; "
+                f"allowed: {sorted(_EXTRA_SQLITE_KINDS)}"
+            )
+        if not raw_path:
+            continue
+        resolved[key] = Path(str(raw_path)).expanduser()
+    return resolved
+
+
 def backup_metadata(
     auth_path: str | Path,
     jobs_path: Optional[str | Path],
     output_dir: str | Path,
+    *,
+    extra_sqlite: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
-    """Create a consistent backup directory for SQLite auth and jobs DBs."""
+    """Create a consistent backup directory for SQLite auth/jobs and derived state.
+
+    ``extra_sqlite`` may include ``lexical`` and ``span_state`` SQLite
+    checkpoints/outboxes when those files exist. Derived state is included so
+    operators can inspect/reproduce indexing checkpoints; restore always resets
+    derived indexing state to force rebuild against parent Qdrant + tombstones.
+    """
     auth = Path(auth_path).expanduser()
     if not auth.exists():
         raise BackupError(f"Auth metadata DB does not exist: {auth}")
+    extra_paths = _validate_extra_sqlite(extra_sqlite)
     out = Path(output_dir).expanduser()
     if out.exists() and any(out.iterdir()):
         raise BackupError(f"Backup output directory already exists and is not empty: {out}")
@@ -736,6 +764,10 @@ def backup_metadata(
         jobs = Path(jobs_path).expanduser()
         if jobs.exists():
             _add("jobs", jobs, "jobs.db", "sqlite-job-queue")
+
+    for kind, source in sorted(extra_paths.items()):
+        if source.exists():
+            _add(kind, source, _EXTRA_SQLITE_FILES[kind], "sqlite-derived-state")
 
     manifest = {
         "format": 1,
@@ -961,14 +993,96 @@ def restore_postgres_metadata(
     }
 
 
+def invalidate_derived_sqlite_state(
+    *,
+    lexical_path: Optional[str | Path] = None,
+    span_state_path: Optional[str | Path] = None,
+) -> dict[str, int]:
+    """Reset derived indexing checkpoints after a metadata restore.
+
+    Restoring an older auth/mutation snapshot while derived state stays newer
+    (or restoring an older span state while parent Qdrant/tombstones are newer)
+    can otherwise skip/rewind change events or replay stale outbox upserts.
+    Resetting checkpoints forces a fresh rebuild from parent Qdrant + durable
+    tombstones and clears queued derived work/verification records.
+    """
+    result = {
+        "lexical_scopes_reset": 0,
+        "span_scopes_invalidated": 0,
+        "span_outbox_cleared": 0,
+        "span_verifications_cleared": 0,
+    }
+    if lexical_path:
+        path = Path(lexical_path).expanduser()
+        if path.exists():
+            conn = sqlite3.connect(path, timeout=10.0)
+            try:
+                tables = {
+                    str(row[0])
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    ).fetchall()
+                }
+                if "lexical_sync_state" in tables:
+                    cursor = conn.execute(
+                        "UPDATE lexical_sync_state SET applied_version = 0, "
+                        "initialized = 0, updated_at = ?",
+                        (_iso(_utcnow()),),
+                    )
+                    result["lexical_scopes_reset"] = int(cursor.rowcount or 0)
+                conn.commit()
+            finally:
+                conn.close()
+    if span_state_path:
+        path = Path(span_state_path).expanduser()
+        if path.exists():
+            conn = sqlite3.connect(path, timeout=10.0)
+            try:
+                tables = {
+                    str(row[0])
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    ).fetchall()
+                }
+                now = _iso(_utcnow())
+                if "span_sync_state" in tables:
+                    cursor = conn.execute(
+                        """
+                        UPDATE span_sync_state
+                        SET applied_version = 0, initialized = 0, lease_owner = NULL,
+                            lease_expires_at = NULL,
+                            fencing_token = fencing_token + 1, updated_at = ?
+                        """,
+                        (now,),
+                    )
+                    result["span_scopes_invalidated"] = int(cursor.rowcount or 0)
+                if "span_index_outbox" in tables:
+                    cursor = conn.execute("DELETE FROM span_index_outbox")
+                    result["span_outbox_cleared"] = int(cursor.rowcount or 0)
+                if "span_deletion_verifications" in tables:
+                    cursor = conn.execute("DELETE FROM span_deletion_verifications")
+                    result["span_verifications_cleared"] = int(cursor.rowcount or 0)
+                conn.commit()
+            finally:
+                conn.close()
+    return result
+
+
 def restore_metadata(
     backup_dir: str | Path,
     auth_path: str | Path,
     jobs_path: Optional[str | Path] = None,
     *,
     force: bool = False,
+    extra_sqlite: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
-    """Verify and restore SQLite metadata backup into configured target paths."""
+    """Verify and restore SQLite metadata backup into configured target paths.
+
+    When ``extra_sqlite`` supplies derived ``lexical``/``span_state`` targets,
+    manifests containing those kinds are restored with checksum validation, and
+    all derived checkpoints/outboxes are invalidated afterwards so stale child
+    spans or index state cannot survive a restore/resurrection.
+    """
     backup = Path(backup_dir).expanduser()
     manifest_path = backup / "manifest.json"
     if not manifest_path.exists():
@@ -983,9 +1097,11 @@ def restore_metadata(
     if not isinstance(entries, list) or not entries:
         raise RestoreError("Backup manifest has no files")
 
+    extra_targets = _validate_extra_sqlite(extra_sqlite)
     target_by_kind: dict[str, Path] = {"auth": Path(auth_path).expanduser()}
     if jobs_path:
         target_by_kind["jobs"] = Path(jobs_path).expanduser()
+    target_by_kind.update(extra_targets)
 
     verified: list[tuple[dict[str, Any], Path, Path]] = []
     seen_kinds: set[str] = set()
@@ -997,6 +1113,11 @@ def restore_metadata(
                 raise RestoreError(
                     "Backup contains a jobs DB but no jobs_path was supplied for restore"
                 )
+            if kind in _EXTRA_SQLITE_KINDS:
+                raise RestoreError(
+                    f"Backup contains {kind!r} state but no target path was supplied "
+                    "in extra_sqlite for restore"
+                )
             raise RestoreError(f"Unknown backup file kind: {kind!r}")
         if kind in seen_kinds:
             raise RestoreError(f"Duplicate kind in backup manifest: {kind!r}")
@@ -1007,12 +1128,19 @@ def restore_metadata(
         _validate_sqlite_file(source, str(entry.get("sha256", "")), label=kind)
         verified.append((entry, source, target_by_kind[kind]))
 
-    existing = [str(target) for _, _, target in verified if target.exists()]
+    existing = [
+        str(target)
+        for entry, _source, target in verified
+        if target.exists() and entry.get("kind") not in _EXTRA_SQLITE_KINDS
+    ]
     if existing and not force:
         raise RestoreError(
             "Refusing to overwrite existing metadata files without force: "
             f"{existing}. Pass force=True (CLI: --force) after confirming a backup."
         )
+    # Derived lexical/span-state targets are rebuildable and are invalidated
+    # immediately after restore, so overwriting them does not require force and
+    # cannot resurrect stale child spans/checkpoints.
 
     timestamp = _utcnow().strftime("%Y%m%dT%H%M%SZ")
     pre_restore: list[str] = []
@@ -1059,10 +1187,15 @@ def restore_metadata(
             }
         )
 
+    derived_invalidation = invalidate_derived_sqlite_state(
+        lexical_path=extra_targets.get("lexical"),
+        span_state_path=extra_targets.get("span_state"),
+    )
     return {
         "restored": restored,
         "pre_restore_backups": pre_restore,
         "source_backup": str(backup),
+        "derived_state_invalidated": derived_invalidation,
         "schema_version": next(
             (entry.get("schema_version") for entry in entries if entry.get("kind") == "auth"),
             None,

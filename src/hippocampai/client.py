@@ -291,19 +291,10 @@ class MemoryClient:
         )
 
         lexical_db_path = resolve_lexical_db_path(self.config)
-        span_index = None
-        if bool(getattr(self.config, "enable_span_vectors", False)):
-            span_db_path = getattr(self.config, "span_vector_db_path", None) or (
-                f"{lexical_db_path}.spans.db" if lexical_db_path else None
-            )
-            if not span_db_path:
-                sqlite_path = str(getattr(self.config, "sqlite_path", "") or "")
-                if sqlite_path and sqlite_path != ":memory:":
-                    span_db_path = f"{sqlite_path}.spans.db"
-            if span_db_path:
-                from hippocampai.hierarchy.span_index import SpanVectorIndex
+        from hippocampai.hierarchy.span_index import build_span_vector_index
 
-                span_index = SpanVectorIndex(str(span_db_path))
+        span_index = build_span_vector_index(self.config, self.qdrant, self.embedder)
+        self.span_index = span_index
 
         self.retriever = HybridRetriever(
             qdrant_store=self.qdrant,
@@ -342,6 +333,17 @@ class MemoryClient:
             ),
             excerpt_max_chars=int(
                 getattr(self.config, "retrieval_excerpt_max_chars", 1800)
+            ),
+            query_max_chars=int(getattr(self.config, "query_max_chars", 4096)),
+            query_max_tokens=int(getattr(self.config, "query_max_tokens", 512)),
+            multi_hop_max_subqueries=int(
+                getattr(self.config, "multi_hop_max_subqueries", 3)
+            ),
+            multi_hop_entity_hop=bool(
+                getattr(self.config, "multi_hop_entity_hop", True)
+            ),
+            evidence_diversity_threshold=float(
+                getattr(self.config, "evidence_diversity_threshold", 0.98)
             ),
             # graph_retriever and feedback_manager are wired after their initialization below
         )
@@ -820,6 +822,26 @@ class MemoryClient:
                 pass
         return excluded
 
+    def reconcile_span_index(
+        self, *, limit: int = 50, owner: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Retry durable child-span index outbox operations."""
+        retriever = getattr(self, "retriever", None)
+        reconcile = getattr(retriever, "reconcile_span_index", None)
+        if not callable(reconcile):
+            return {"checked": 0, "unsupported": True}
+        return reconcile(limit=limit, owner=owner)
+
+    def span_index_status(
+        self, user_id: str, collection: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Return explicit child-span indexing readiness for a tenant/scope."""
+        retriever = getattr(self, "retriever", None)
+        status = getattr(retriever, "span_index_status", None)
+        if not callable(status):
+            return {"ready": True, "backend": "none"}
+        return status(user_id, collection)
+
     def _restore_latest_committed_sync(
         self,
         memory_id: str,
@@ -1287,6 +1309,11 @@ class MemoryClient:
             ...     resolution_strategy="auto_merge"  # Merges with existing
             ... )
         """
+        max_text_chars = int(getattr(self.config, "max_memory_text_chars", 1_000_000))
+        if not isinstance(text, str) or len(text) > max_text_chars:
+            raise ValueError(
+                f"Memory text exceeds configured maximum of {max_text_chars} characters"
+            )
         trace_id = self.telemetry.start_trace(
             operation=OperationType.REMEMBER,
             user_id=user_id,
@@ -1970,6 +1997,14 @@ class MemoryClient:
         unless ``raise_on_error`` is set. ``replace_metadata`` replaces the metadata
         dict instead of merging into it (used by portable restore/rollback).
         """
+        if text is not None and (
+            not isinstance(text, str)
+            or len(text) > int(getattr(self.config, "max_memory_text_chars", 1_000_000))
+        ):
+            max_text_chars = int(getattr(self.config, "max_memory_text_chars", 1_000_000))
+            raise ValueError(
+                f"Memory text exceeds configured maximum of {max_text_chars} characters"
+            )
         trace_id = self.telemetry.start_trace(
             operation=OperationType.UPDATE,
             user_id="system",
@@ -2238,6 +2273,41 @@ class MemoryClient:
             self.kv_store.delete_memory(memory_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Cache cleanup failed for deleted memory %s: %s", memory_id, exc)
+
+        retriever = getattr(self, "retriever", None)
+        if retriever is not None and owner:
+            qdrant = getattr(self, "qdrant", None)
+            facts_collection = str(
+                getattr(qdrant, "collection_facts", None)
+                or getattr(self.config, "collection_facts", "hippocampai_facts")
+            )
+            prefs_collection = str(
+                getattr(qdrant, "collection_prefs", None)
+                or getattr(self.config, "collection_prefs", "hippocampai_prefs")
+            )
+            targets: list[str]
+            if memory is not None:
+                try:
+                    targets = [
+                        memory.collection_name(facts_collection, prefs_collection)
+                    ]
+                except Exception:  # noqa: BLE001
+                    targets = [facts_collection, prefs_collection]
+            else:
+                targets = [facts_collection, prefs_collection]
+            for target in targets:
+                try:
+                    retriever.remove_from_corpus([memory_id], target, user_id=owner)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Derived lexical/span cleanup failed for deleted memory %s: %s",
+                        memory_id,
+                        exc,
+                    )
+            try:
+                retriever.scrub_span_outbox(owner, memory_id, None)
+            except Exception:  # noqa: BLE001
+                pass
 
         lifecycle_store = getattr(self, "lifecycle_store", None)
         if lifecycle_store is not None:
@@ -2747,7 +2817,12 @@ class MemoryClient:
 
         def stage_lexical() -> dict[str, Any]:
             self.retriever.remove_from_corpus([memory_id], collection, user_id=owner)
-            return {"lexical_removed": True}
+            scrubbed = (
+                self.retriever.scrub_span_outbox(owner, memory_id, collection)
+                if mode is DeletionMode.HARD_FORGET and owner
+                else 0
+            )
+            return {"lexical_removed": True, "span_outbox_scrubbed": int(scrubbed)}
 
         def stage_lifecycle() -> dict[str, Any]:
             self.forget_memory_artifacts(
@@ -2820,6 +2895,8 @@ class MemoryClient:
             getter = getattr(self.qdrant, "get", None)
             if callable(getter) and getter(collection, memory_id) is not None:
                 raise RuntimeError("Vector record still visible after deletion")
+            if owner and not self.retriever.verify_span_deletion(owner, memory_id, collection):
+                raise RuntimeError("Child-span deletion verification failed")
             if getattr(self, "kv_store", None) is not None:
                 if self.kv_store.get_memory(memory_id) is not None:
                     raise RuntimeError("In-process cache still contains forgotten memory")
@@ -3730,11 +3807,11 @@ class MemoryClient:
             )
             batch_owner = self._mutation_owner("batch")
             for (idx, memory, mem_data, snapshot) in prepared:
+                text_sha256 = hashlib.sha256(memory.text.encode("utf-8")).hexdigest()
                 if memory.expires_at is None:
                     identity_fields = {
                         field: snapshot.get(field)
                         for field in (
-                            "text",
                             "user_id",
                             "type",
                             "session_id",
@@ -3746,6 +3823,7 @@ class MemoryClient:
                             "importance",
                         )
                     }
+                    identity_fields["text_sha256"] = text_sha256
                     identity_key = hashlib.sha256(
                         json.dumps(identity_fields, sort_keys=True, default=str).encode()
                     ).hexdigest()
@@ -3780,12 +3858,9 @@ class MemoryClient:
                 collection = memory.collection_name(
                     self.config.collection_facts, self.config.collection_prefs
                 )
-                if coordinator is not None:
-                    try:
-                        coordinator.ensure_not_tombstoned(memory.id)
-                    except Exception as exc:  # noqa: BLE001
-                        logger.debug("Batch operation reservation failed for %s: %s", memory.id, exc)
-                        raise
+                # Coordinator batch reservation validates tombstones once for the
+                # whole batch in one durable query (instead of one SQLite
+                # connection per item) before any operation is reserved.
                 pending.append(
                     {
                         "slot": idx,
@@ -3813,7 +3888,17 @@ class MemoryClient:
                             "user_id": memory.user_id,
                             "memory_id": memory.id,
                             "payload": payload,
-                            "request_digest": request_hash({"op": "create", **payload}),
+                            "request_digest": request_hash(
+                                {
+                                    "op": "create",
+                                    "memory_id": memory.id,
+                                    "user_id": memory.user_id,
+                                    "collection": item["collection"],
+                                    "text_sha256": hashlib.sha256(
+                                        memory.text.encode("utf-8")
+                                    ).hexdigest(),
+                                }
+                            ),
                             "claim_owner": item["owner"],
                             "lease_seconds": lease_seconds,
                         }

@@ -489,16 +489,55 @@ class ContextAssembler:
                 memory.session_id,
                 tags=list(memory.tags or []),
             )
+        preferred_span_ids: list[str] = []
+        preferred_span_ranges: list[dict[str, Any]] = []
+        evidence = (score_breakdown or {}).get("span_evidence")
+        if isinstance(evidence, list):
+            for span in evidence[:6]:
+                if not isinstance(span, dict):
+                    continue
+                if span.get("span_id"):
+                    preferred_span_ids.append(str(span["span_id"]))
+                if isinstance(span.get("char_start"), int) and isinstance(
+                    span.get("char_end"), int
+                ):
+                    preferred_span_ranges.append(
+                        {
+                            "span_id": str(span.get("span_id") or ""),
+                            "char_start": int(span["char_start"]),
+                            "char_end": int(span["char_end"]),
+                        }
+                    )
         selection = select_hierarchy_excerpt(
             {"text": memory.text, "hierarchy": hierarchy},
             query,
             max_chars,
+            preferred_span_ids=preferred_span_ids or None,
+            preferred_span_ranges=preferred_span_ranges or None,
         )
         if selection is None:
             return None
         excerpt, prov = selection
         display_text = excerpt
         tokens = self._estimate_tokens(display_text)
+        if tokens > available_tokens:
+            # Retry once with a smaller character budget when tokenizer density
+            # is higher than the heuristic estimate; never exceed hard budget.
+            shrunk_chars = max(
+                32,
+                int(max_chars * (available_tokens / max(1, tokens)) * 0.9),
+            )
+            if shrunk_chars < max_chars:
+                retry = select_hierarchy_excerpt(
+                    {"text": memory.text, "hierarchy": hierarchy},
+                    query,
+                    shrunk_chars,
+                    preferred_span_ids=preferred_span_ids or None,
+                    preferred_span_ranges=preferred_span_ranges or None,
+                )
+                if retry is not None:
+                    display_text, prov = retry
+                    tokens = self._estimate_tokens(display_text)
         if tokens > available_tokens or not display_text.strip():
             return None
         mem_type = memory.type.value if hasattr(memory.type, "value") else str(memory.type)
@@ -510,6 +549,9 @@ class ContextAssembler:
                 "hierarchy_span_ids": list(prov.get("selected_span_ids") or []),
                 "excerpt_char_start": prov.get("char_start"),
                 "excerpt_char_end": prov.get("char_end"),
+                "multi_span_joined": bool(prov.get("multi_span_joined")),
+                "span_count": int(prov.get("span_count") or 1),
+                "char_ranges": list(prov.get("char_ranges") or []),
             }
         )
         return SelectedItem(

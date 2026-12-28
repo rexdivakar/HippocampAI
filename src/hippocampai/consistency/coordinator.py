@@ -86,6 +86,15 @@ class MemoryMutationCoordinator:
         self, requests: list[dict[str, Any]]
     ) -> list[MutationRecord]:
         """Reserve create operations in one batch when the store supports it."""
+        memory_ids = [str(request["memory_id"]) for request in requests if request]
+        tombstone_lookup = getattr(self.store, "get_tombstoned_ids_among", None)
+        if memory_ids and callable(tombstone_lookup):
+            tombstoned = tombstone_lookup(memory_ids)
+            if tombstoned:
+                first = next(
+                    memory_id for memory_id in memory_ids if memory_id in tombstoned
+                )
+                raise TombstonedMemoryError(f"Memory {first} is durably deleted")
         batch_fn = getattr(self.store, "begin_create_operations_batch", None)
         if (
             getattr(self.store, "batch_mutations_supported", False)

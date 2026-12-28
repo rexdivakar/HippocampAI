@@ -40,6 +40,11 @@ class RetrievalSettings:
     rerank_queue_timeout_ms: float = 50.0
     rerank_max_pair_tokens: int = 64
     rerank_pre_confidence_threshold: float | None = None
+    query_max_chars: int = 4096
+    query_max_tokens: int = 512
+    multi_hop_max_subqueries: int = 3
+    multi_hop_entity_hop: bool = True
+    evidence_diversity_threshold: float = 0.98
     weights: dict[str, float] | None = None
     half_lives: dict[str, int] | None = None
 
@@ -65,6 +70,11 @@ class RetrievalSettings:
             "rerank_queue_timeout_ms": self.rerank_queue_timeout_ms,
             "rerank_max_pair_tokens": self.rerank_max_pair_tokens,
             "rerank_pre_confidence_threshold": self.rerank_pre_confidence_threshold,
+            "query_max_chars": self.query_max_chars,
+            "query_max_tokens": self.query_max_tokens,
+            "multi_hop_max_subqueries": self.multi_hop_max_subqueries,
+            "multi_hop_entity_hop": self.multi_hop_entity_hop,
+            "evidence_diversity_threshold": self.evidence_diversity_threshold,
             "weights": self.weights,
             "half_lives": self.half_lives,
         }
@@ -98,9 +108,52 @@ class RetrievalSettings:
             rerank_pre_confidence_threshold=getattr(
                 config, "rerank_pre_confidence_threshold", None
             ),
+            query_max_chars=int(getattr(config, "query_max_chars", 4096)),
+            query_max_tokens=int(getattr(config, "query_max_tokens", 512)),
+            multi_hop_max_subqueries=int(getattr(config, "multi_hop_max_subqueries", 3)),
+            multi_hop_entity_hop=bool(getattr(config, "multi_hop_entity_hop", True)),
+            evidence_diversity_threshold=float(
+                getattr(config, "evidence_diversity_threshold", 0.98)
+            ),
             weights=weights,
             half_lives=half_lives,
         )
+
+
+@dataclass(frozen=True)
+class SpanIndexSettings:
+    """Canonical child-span vector index configuration for every entrypoint."""
+
+    enabled: bool = False
+    backend: str = "qdrant"
+    db_path: str | None = None
+    state_db_path: str | None = None
+    collection: str | None = None
+    model_id: str | None = None
+    min_span_chars: int = 1
+
+    @classmethod
+    def from_config(cls, config: Any) -> "SpanIndexSettings":
+        return cls(
+            enabled=bool(getattr(config, "enable_span_vectors", False)),
+            backend=str(getattr(config, "span_vector_backend", "qdrant") or "qdrant"),
+            db_path=getattr(config, "span_vector_db_path", None),
+            state_db_path=getattr(config, "span_vector_state_db_path", None),
+            collection=getattr(config, "span_vector_collection", None),
+            model_id=getattr(config, "span_vector_model_id", None),
+            min_span_chars=int(getattr(config, "span_vector_min_span_chars", 1) or 1),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "backend": self.backend,
+            "db_path": self.db_path,
+            "state_db_path": self.state_db_path,
+            "collection": self.collection,
+            "model_id": self.model_id,
+            "min_span_chars": self.min_span_chars,
+        }
 
 
 def resolve_lexical_db_path(config: Any) -> Optional[str]:
@@ -143,10 +196,12 @@ class EngineSettings:
     rerank_backend: str = "torch"
     rerank_int8: bool = False
     max_concurrent_ingestions: int = 64
+    max_memory_text_chars: int = 1_000_000
     query_cache_ttl: int = 60
     lexical_db_path: str | None = None
     lexical_cache_kib: int = 32768
     deployment_profile: str = "auto"
+    span_index: SpanIndexSettings = SpanIndexSettings()
 
     @classmethod
     def from_config(cls, config: Any) -> "EngineSettings":
@@ -166,10 +221,12 @@ class EngineSettings:
             rerank_backend=str(getattr(config, "rerank_backend", "torch")),
             rerank_int8=bool(getattr(config, "rerank_int8", False)),
             max_concurrent_ingestions=int(getattr(config, "max_concurrent_ingestions", 64)),
+            max_memory_text_chars=int(getattr(config, "max_memory_text_chars", 1_000_000)),
             query_cache_ttl=int(getattr(config, "redis_cache_ttl", 60)),
             lexical_db_path=resolve_lexical_db_path(config),
             lexical_cache_kib=int(getattr(config, "lexical_cache_kib", 32768)),
             deployment_profile=str(getattr(config, "deployment_profile", "auto")),
+            span_index=SpanIndexSettings.from_config(config),
         )
 
     def retrieval_kwargs(self) -> dict[str, Any]:
@@ -200,9 +257,15 @@ class EngineSettings:
             "rerank_queue_timeout_ms": retrieval.rerank_queue_timeout_ms,
             "rerank_max_pair_tokens": retrieval.rerank_max_pair_tokens,
             "rerank_pre_confidence_threshold": retrieval.rerank_pre_confidence_threshold,
+            "query_max_chars": retrieval.query_max_chars,
+            "query_max_tokens": retrieval.query_max_tokens,
+            "multi_hop_max_subqueries": retrieval.multi_hop_max_subqueries,
+            "multi_hop_entity_hop": retrieval.multi_hop_entity_hop,
+            "evidence_diversity_threshold": retrieval.evidence_diversity_threshold,
             "profile": retrieval.profile,
             "enable_reranking": self.enable_reranking,
             "max_concurrent_ingestions": self.max_concurrent_ingestions,
+            "max_memory_text_chars": self.max_memory_text_chars,
             "lexical_db_path": self.lexical_db_path,
             "lexical_cache_kib": self.lexical_cache_kib,
             "enable_truth_maintenance": self.enable_truth_maintenance,
@@ -266,5 +329,6 @@ __all__ = [
     "LifecycleRepository",
     "MutationRepository",
     "RetrievalSettings",
+    "SpanIndexSettings",
     "create_engine_repositories",
 ]

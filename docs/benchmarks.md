@@ -6,13 +6,47 @@ and internal profiling utilities; they are not published benchmark results and
 must not be cited as industry benchmark scores.
 
 Latest certification:
-[`docs/PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md`](PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md) ·
-[Phase 37 dashboard](benchmarks/phase37-certification/dashboard.md) ·
-[Phase 37 artifacts](benchmarks/phase37-certification/README.md) ·
+[`docs/PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md`](PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md) ·
+[Phase 38 dashboard](benchmarks/phase38-certification/dashboard.md) ·
+[Phase 38 artifacts](benchmarks/phase38-certification/README.md) ·
+[Phase 37 narrative](PHASE37_CORRECTNESS_AND_RETRIEVAL_INTELLIGENCE.md) ·
 historical [Phase 26 certification](PHASE26_BENCHMARK_CERTIFICATION.md) /
 [dashboard](benchmarks/phase26-certification/dashboard.md).
 
-## Phase 37 clean-commit measurements (commit `f49dffe`)
+## Phase 38 clean-commit measurements (commit `9a8714c`)
+
+Actual-dataset retrieval-only preliminary runs (`LLM_PROVIDER=none`,
+`ENABLE_TELEMETRY=false`, `ENABLE_SPAN_VECTORS=false`, balanced defaults, batch
+128; local disposable Qdrant/Redis, Apple M-series, reranker auto=`mps:0`).
+Provenance records `dirty=False` on commit `9a8714c`; raw per-question reports
+are included as `.raw.json.gz`.
+
+| Dataset | Recall@5 | Recall@20 | Complete evidence@5 | Complete session@5 | Returned evidence@5 (complete) | Context tokens | P50/P95 ms | Ingestion rec/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| LongMemEval-S full 500 | 0.9522 | 0.9925 | 0.9085 | 0.8915 | 0.4468 | 3949.9 | 83.5 / 218.2 | 97.9 |
+| LoCoMo full 1,986 QA | 0.6103 (multi-hop 0.3580) | 0.6813 | 0.5666 | 0.7957 | 0.5666 | 490.9 | 49.8 / 61.2 | 250.7 |
+
+Honest status: LongMemEval Recall@5/Recall@20/complete-evidence@5 pass; LoCoMo
+ingestion passes 250.7 rec/s; complete-session/returned-evidence, LoCoMo
+recall/multi-hop, P50/P95 targets and final-run LongMemEval ingestion 97.9
+(intermediate identical-ingestion run 102.2) miss in this clean run. Zero
+failed queries/samples. A controlled CPU/MPS/load/gating diagnostic
+(`bench/latency_breakdown.py`, artifacts under
+`benchmarks/phase38-certification/latency/`) measured P95 70.1 ms with automatic
+MPS, 162.6 ms with explicit CPU and unchanged tail with calibrated gating skipping
+9/16 rerank calls; full-run P95 218.2 ms indicates production-scale cumulative
+state/tail, not a simple MPS variance claim. Phase 38 also adds bounded linear
+query parsing, Qdrant tenant-filtered child-span ANN indexing with durable
+outbox/checkpoints/fencing/deletion verification, PostgreSQL atomic batch
+mutations, genuine independent multi-hop/alias retrieval, evidence-aware
+diversity, multi-span context packing and actual-data SciFact held-out
+calibration (Brier 0.1985/ECE 0.2548, modest honest result). Span-vectors-enabled
+full certification remains pending. Narrative and blockers:
+[`PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md`](PHASE38_SECURITY_SCALABLE_SPANS_AND_CERTIFICATION.md),
+[`MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md`](MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md),
+[`benchmarks/phase38-certification/README.md`](benchmarks/phase38-certification/README.md).
+
+## Historical Phase 37 clean-commit measurements (commit `f49dffe`)
 
 Actual-dataset retrieval-only preliminary runs (`LLM_PROVIDER=none`,
 `ENABLE_TELEMETRY=false`, balanced defaults, batch 128; local disposable

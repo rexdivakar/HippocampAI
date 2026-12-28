@@ -56,6 +56,46 @@ _CATEGORY_PATTERNS: tuple[tuple[MemoryType, tuple[re.Pattern[str], ...]], ...] =
         ),
     ),
 )
+# Sound necessary whole-word hints per category pattern (patterns are applied
+# to lowercased text). Skipping a pattern whose trigger words are all absent
+# cannot skip a match; it avoids scanning long session transcripts repeatedly.
+_CATEGORY_PATTERN_WORD_HINTS: dict[MemoryType, tuple[tuple[str, ...], ...]] = {
+    MemoryType.GOAL: (
+        ("want", "plan", "planning", "goal", "aim", "trying", "working"),
+        ("will", "going"),
+    ),
+    MemoryType.PREFERENCE: (
+        (
+            "love",
+            "like",
+            "prefer",
+            "prefers",
+            "preferred",
+            "preferring",
+            "preference",
+            "preferences",
+            "enjoy",
+            "favorite",
+            "hate",
+            "dislike",
+        ),
+        ("want", "need", "wish"),
+    ),
+    MemoryType.FACT: (
+        ("is", "are", "was", "were", "has", "have"),
+        ("work", "works", "working", "live", "lives", "living"),
+        ("name", "age", "from", "born"),
+    ),
+    MemoryType.HABIT: (
+        ("always", "usually", "often", "regularly", "every", "daily", "weekly"),
+        ("routine", "habit", "practice"),
+    ),
+    MemoryType.EVENT: (
+        ("happened", "occurred", "went", "attended", "visited"),
+        ("yesterday", "last", "on"),
+    ),
+}
+_WORD_TOKEN_RE = re.compile(r"[a-z]+")
 
 
 class MemoryCluster:
@@ -154,10 +194,11 @@ class SemanticCategorizer:
             if word not in {"that", "this", "with", "from", "have", "been", "were"}:
                 suggested.add(word)
 
-        # Add topic-based tags (compiled alternation preserves substring match
-        # semantics while scanning each document once per topic).
-        for topic, pattern in self._topic_patterns.items():
-            if pattern.search(text_lower):
+        # Add topic-based tags. Keyword substring checks are equivalent to the
+        # alternation patterns over the same lowercased text and faster on long
+        # ingestion documents.
+        for topic, keywords in self.topic_keywords.items():
+            if any(keyword in text_lower for keyword in keywords):
                 suggested.add(topic)
 
         # Add type-based tag
@@ -208,8 +249,13 @@ Tags:"""
         # Score each precompiled category pattern (same order and regex
         # semantics as the inline patterns, avoiding repeated re compilation).
         scores: dict[MemoryType, int] = defaultdict(int)
+        word_hints_present = set(_WORD_TOKEN_RE.findall(text_lower))
         for category, patterns in _CATEGORY_PATTERNS:
-            for pattern in patterns:
+            hints = _CATEGORY_PATTERN_WORD_HINTS.get(category, ())
+            for index, pattern in enumerate(patterns):
+                pattern_hints = hints[index] if index < len(hints) else ()
+                if pattern_hints and word_hints_present.isdisjoint(pattern_hints):
+                    continue
                 if pattern.search(text_lower):
                     scores[category] += 1
 
@@ -469,7 +515,12 @@ Category (respond with only the category name):"""
             Enriched memory with tags and refined category
         """
         text_lower = memory.text.lower()
-        enriched = memory.model_copy(deep=True)
+        # Shallow model copy + copied mutable fields preserves "does not mutate
+        # caller's memory" semantics without deep-copying large nested metadata
+        # on every ingestion record.
+        enriched = memory.model_copy(deep=False)
+        enriched.tags = list(memory.tags)
+        enriched.metadata = dict(memory.metadata)
 
         # Always verify/correct category using pattern-based detection
         suggested_type = self.assign_category(memory, text_lower=text_lower)

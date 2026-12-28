@@ -18,6 +18,15 @@ _TOKEN_SEPARATORS = frozenset("_.:/@-")
 _STOP_IDENTIFIERS = {"http", "https", "www"}
 _MAX_IDENTIFIERS = 32
 _MAX_IDENTIFIER_LENGTH = 128
+# Linear scanner: allowed token characters, any non-letter token character
+# (digits/separators), and leading/trailing punctuation stripped from tokens.
+# Scanning only non-letter token chars skips pure-alpha prose words in C regex
+# while expanding token boundaries in one bounded pass.
+_TOKEN_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:/@-"
+)
+_TOKEN_STRIP_CHARS = ".,;:()[]{}<>\"'"
+_NON_ALPHA_TOKEN_CHAR_RE = re.compile(r"[0-9_.:/@-]")
 
 
 def _bounded(value: str, limit: int = _MAX_IDENTIFIER_LENGTH) -> str:
@@ -40,8 +49,8 @@ def _symbol_fragments(token: str) -> list[str]:
 def _proper_name_phrases(query: str) -> list[str]:
     """Extract bounded capitalized multi-word names without nested quantifiers."""
     found: list[str] = []
-    for match in _PROPER_NAME_RE.finditer(query[:10000]):
-        phrase = " ".join(match.group(0).split()).lower()
+    for matched in _PROPER_NAME_RE.findall(query[:10000]):
+        phrase = " ".join(matched.split()).lower()
         if phrase:
             found.append(_bounded(phrase))
     return found
@@ -49,12 +58,30 @@ def _proper_name_phrases(query: str) -> list[str]:
 def _extract_linear_tokens(query: str) -> list[str]:
     """Return identifier/number candidates using a linear scan."""
     found: list[str] = []
-    for match in _IDENTIFIER_TOKEN_RE.finditer(query):
-        token = match.group(0).strip(".,;:()[]{}<>\"'")
-        if not token or len(token) < 3:
+    length = len(query)
+    cursor = 0
+    for match in _NON_ALPHA_TOKEN_CHAR_RE.finditer(query):
+        position = match.start()
+        if position < cursor:
             continue
-        # Pure alphabetic words are handled by proper-name phrase extraction;
-        # C-level isalpha avoids per-character Python loops on long inputs.
+        start = position
+        while start > 0 and query[start - 1] in _TOKEN_CHARS:
+            start -= 1
+        end = position + 1
+        while end < length and query[end] in _TOKEN_CHARS:
+            end += 1
+        cursor = end
+        raw_token = query[start:end]
+        if len(raw_token) < 3:
+            continue
+        token = (
+            raw_token.strip(_TOKEN_STRIP_CHARS)
+            if raw_token[0] in _TOKEN_STRIP_CHARS or raw_token[-1] in _TOKEN_STRIP_CHARS
+            else raw_token
+        )
+        if len(token) < 3:
+            continue
+        # Pure alphabetic words are handled by proper-name phrase extraction.
         if token.isalpha():
             continue
         lower = token.lower()
