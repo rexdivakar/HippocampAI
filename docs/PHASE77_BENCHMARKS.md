@@ -24,6 +24,7 @@ full-dataset run (updated by the final Phase 80 rerun when available).
 | LoCoMo full Recall@5 | ≥ 0.85 | 0.6117 | **FAIL (unresolved)** |
 | LoCoMo multi-hop Recall@5 | ≥ 0.75 | 0.3706 | **FAIL (unresolved)** |
 | LoCoMo P95 latency | ≤ 50 ms | 75.6 ms | **FAIL (unresolved)** |
+| LoCoMo ingestion throughput | ≥ 250 rec/s | 243.7 rec/s | **FAIL (unresolved)** |
 
 Additional metrics are kept in reports: Recall@1/5/10/20, MRR, nDCG@k,
 precision, document/turn/session/returned evidence recall and completeness,
@@ -53,13 +54,15 @@ BEIR SciFact native 281.7 ms. No rerun or inferred value is claimed.
 - New Phase 77 proposed engineering target/regression gates:
   - `longmemeval-engineering-targets` (R@5 ≥0.97, complete session@5 ≥0.95,
     returned evidence@5 ≥0.90, P95 ≤100 ms, ingestion ≥200 rec/s).
-  - `locomo-engineering-targets` (R@5 ≥0.85, multi-hop R@5 ≥0.75, P95 ≤50 ms).
+  - `locomo-engineering-targets` (R@5 ≥0.85, multi-hop R@5 ≥0.75, P95 ≤50 ms,
+    ingestion ≥250 rec/s). `locomo-full-targets` also enforces ingestion ≥250 rec/s.
   - `locomo-regression-complete-evidence` (complete evidence@5 ≥0.80, complete
     session@5 ≥0.85).
 
-The nightly workflow enforces the LoCoMo engineering gate in addition to the
-existing gates and gate-status reporting; failures are explicit
-`threshold-not-met` artifacts, never swallowed. The packaged clean-commit
+The nightly workflow now enforces every required gate with explicit
+`threshold-not-met` artifacts (never swallowed): LongMemEval full + engineering
+targets, LoCoMo full + engineering targets + complete-evidence regression gate,
+and BEIR SciFact controlled BM25 required + native optional gates. The packaged clean-commit
 artifacts remain retrieval-only adapted protocols; they are not labeled as
 end-to-end answer accuracy.
 

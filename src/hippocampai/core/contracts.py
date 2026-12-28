@@ -385,6 +385,7 @@ class EngineSettings:
             "multi_hop_max_subqueries": retrieval.multi_hop_max_subqueries,
             "multi_hop_entity_hop": retrieval.multi_hop_entity_hop,
             "evidence_diversity_threshold": retrieval.evidence_diversity_threshold,
+            "candidate_prune_limit": retrieval.candidate_prune_limit,
             "adaptive_rerank_escalation": retrieval.adaptive_rerank_escalation,
             "rerank_escalation_candidates": retrieval.rerank_escalation_candidates,
             "rerank_escalation_max_candidates": retrieval.rerank_escalation_max_candidates,

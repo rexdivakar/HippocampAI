@@ -116,6 +116,23 @@ jobs:
             --status-json "$RUNNER_TEMP/reports/longmemeval_gate_status.json" \
             --summary-path "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+      - name: Enforce LongMemEval engineering target gate
+        if: always()
+        run: |
+          set +e
+          python -m bench.eval.check_gates \
+            --input "$RUNNER_TEMP/reports/longmemeval_engine.json" \
+            --config bench/eval/quality_gates.json --gate longmemeval-engineering-targets \
+            --output "$RUNNER_TEMP/reports/longmemeval_engineering_gate"
+          rc=$?
+          python -m bench.eval.gate_status \
+            --gate-name longmemeval-engineering-targets \
+            --exit-code "$rc" \
+            --gate-json "$RUNNER_TEMP/reports/longmemeval_engineering_gate.json" \
+            --gate-md "$RUNNER_TEMP/reports/longmemeval_engineering_gate.md" \
+            --status-json "$RUNNER_TEMP/reports/longmemeval_engineering_gate_status.json" \
+            --summary-path "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
       - name: Render LongMemEval dashboard from available reports
         if: always()
         run: |
@@ -225,7 +242,7 @@ jobs:
             --status-json "$RUNNER_TEMP/reports/locomo_gate_status.json" \
             --summary-path "$GITHUB_STEP_SUMMARY"
           exit "$rc"
-      - name: Enforce explicit LoCoMo engineering/regression gate
+      - name: Enforce LoCoMo engineering target gate
         if: always()
         run: |
           set +e
@@ -240,6 +257,23 @@ jobs:
             --gate-json "$RUNNER_TEMP/reports/locomo_engineering_gate.json" \
             --gate-md "$RUNNER_TEMP/reports/locomo_engineering_gate.md" \
             --status-json "$RUNNER_TEMP/reports/locomo_engineering_gate_status.json" \
+            --summary-path "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Enforce LoCoMo complete-evidence regression gate
+        if: always()
+        run: |
+          set +e
+          python -m bench.eval.check_gates \
+            --input "$RUNNER_TEMP/reports/locomo_engine.json" \
+            --config bench/eval/quality_gates.json --gate locomo-regression-complete-evidence \
+            --output "$RUNNER_TEMP/reports/locomo_regression_gate"
+          rc=$?
+          python -m bench.eval.gate_status \
+            --gate-name locomo-regression-complete-evidence \
+            --exit-code "$rc" \
+            --gate-json "$RUNNER_TEMP/reports/locomo_regression_gate.json" \
+            --gate-md "$RUNNER_TEMP/reports/locomo_regression_gate.md" \
+            --status-json "$RUNNER_TEMP/reports/locomo_regression_gate_status.json" \
             --summary-path "$GITHUB_STEP_SUMMARY"
           exit "$rc"
       - name: Render LoCoMo dashboard from available reports
