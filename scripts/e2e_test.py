@@ -12,8 +12,7 @@ Stack assumed running at:
   Prometheus → http://localhost:9090
   Grafana    → http://localhost:3000
   Flower     → http://localhost:5555
-  Frontend   → http://localhost:81
-  Admin UI   → http://localhost:3001
+  Frontend   → http://localhost:81 (includes operations/admin pages)
 
 Run:
     python scripts/e2e_test.py
@@ -34,7 +33,7 @@ PROMETHEUS  = "http://localhost:9090"
 GRAFANA     = "http://localhost:3000"
 FLOWER      = "http://localhost:5555"
 FRONTEND    = "http://localhost:81"
-ADMIN_UI    = "http://localhost:3001"
+ADMIN_UI    = "http://localhost:81/operations"
 REDIS_PORT  = 6379
 TIMEOUT     = 30
 FLOWER_USER = os.getenv("FLOWER_USER", "admin")

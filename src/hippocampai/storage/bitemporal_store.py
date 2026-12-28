@@ -166,6 +166,12 @@ class BiTemporalStore:
         updated_original_payload = self._fact_to_payload(original)
         updated_original_payload["status"] = FactStatus.SUPERSEDED.value
         updated_original_payload["superseded_by"] = new_fact.id
+        # Record when this belief was superseded in system time so as-of
+        # history queries can reconstruct what was believed before the change.
+        updated_meta = dict(updated_original_payload.get("metadata") or {})
+        updated_meta["superseded_at"] = now.isoformat()
+        updated_original_payload["metadata"] = updated_meta
+        updated_original_payload["superseded_at"] = now.isoformat()
         # Close the old valid-time interval at the new fact's effective time,
         # not at the system-time when the revision was recorded.
         effective_end = max(original.valid_from, new_fact.valid_from)
@@ -209,11 +215,13 @@ class BiTemporalStore:
 
         now = datetime.now(timezone.utc)
         fact.status = FactStatus.RETRACTED
-        fact.valid_to = now
+        # Retraction is a system-time event; preserve the historical valid-time
+        # interval instead of rewriting valid_to.
         fact.metadata["retraction_reason"] = reason
         fact.metadata["retracted_at"] = now.isoformat()
 
         payload = self._fact_to_payload(fact)
+        payload["retracted_at"] = now.isoformat()
 
         # Use update method to change payload without needing vector
         try:
@@ -243,32 +251,34 @@ class BiTemporalStore:
         # Build filters
         filters = self._build_query_filters(query)
 
-        # Execute query
+        # Fetch enough candidates for post-filtering (status/system/valid-time
+        # constraints are applied after Qdrant because they combine status and
+        # timestamp comparisons) before applying offset/limit deterministically.
+        wanted = max(1, int(query.limit) + int(query.offset))
+        fetch_limit = min(10000, max(wanted * 5, 1000))
         if query_vector is not None:
-            # Semantic search with filters
             results = self.qdrant.search(
                 collection_name=self.collection_name,
                 vector=np.array(query_vector),
-                limit=query.limit,
+                limit=fetch_limit,
                 filters=filters,
             )
         else:
-            # Filter-only query (scroll)
             results = self.qdrant.scroll(
                 collection_name=self.collection_name,
                 filters=filters,
-                limit=query.limit,
+                limit=fetch_limit,
             )
 
-        # Convert to facts
         facts = [self._payload_to_fact(r["payload"], r["id"]) for r in results]
-
-        # Apply post-filters for complex temporal logic
         facts = self._apply_temporal_filters(facts, query)
+        total = len(facts)
+        offset = max(0, int(query.offset))
+        facts = facts[offset : offset + max(0, int(query.limit))]
 
         return BiTemporalQueryResult(
             facts=facts,
-            total_count=len(facts),
+            total_count=total,
             query=query,
             as_of_system_time=query.as_of_system_time,
         )
@@ -280,22 +290,31 @@ class BiTemporalStore:
             return None
         return self._payload_to_fact(result["payload"], fact_id)
 
-    def get_fact_history(self, fact_id: str) -> list[BiTemporalFact]:
-        """Get all versions of a logical fact.
+    def get_fact_history(
+        self, fact_id: str, user_id: Optional[str] = None
+    ) -> list[BiTemporalFact]:
+        """Get all versions of a logical fact, optionally scoped to one tenant.
 
-        Args:
-            fact_id: The logical fact ID (not version ID)
-
-        Returns:
-            All versions sorted by system_time
+        ``fact_id`` alone is not a tenant boundary (callers can construct
+        colliding IDs); when ``user_id`` is omitted and multiple owners share
+        the ID, return nothing rather than leaking cross-tenant history.
         """
+        filters: dict[str, Any] = {"fact_id": fact_id}
+        if user_id is not None:
+            filters["user_id"] = user_id
         results = self.qdrant.scroll(
             collection_name=self.collection_name,
-            filters={"fact_id": fact_id},
-            limit=1000,
+            filters=filters,
+            limit=10000,
         )
-
         facts = [self._payload_to_fact(r["payload"], r["id"]) for r in results]
+        if user_id is None and len({fact.user_id for fact in facts}) > 1:
+            logger.warning(
+                "Ambiguous bi-temporal history for fact_id=%s across multiple users; "
+                "provide user_id",
+                fact_id,
+            )
+            return []
         facts.sort(key=lambda f: f.system_time)
         return facts
 
@@ -403,53 +422,113 @@ class BiTemporalStore:
         return len(ids)
 
     def _build_query_filters(self, query: BiTemporalQuery) -> dict[str, Any]:
-        """Build Qdrant filters from query parameters."""
+        """Build Qdrant exact-match filters from query parameters."""
         filters: dict[str, Any] = {"user_id": query.user_id}
-
         if query.entity_id:
             filters["entity_id"] = query.entity_id
         if query.property_name:
             filters["property_name"] = query.property_name
-
-        # Status filters
-        if not query.include_superseded and not query.include_retracted:
+        # Status filtering is applied post-query because as-of system-time and
+        # include_superseded/include_retracted combinations need historical rows.
+        if (
+            query.as_of_system_time is None
+            and not query.include_superseded
+            and not query.include_retracted
+        ):
             filters["status"] = FactStatus.ACTIVE.value
-        elif not query.include_superseded:
-            # Exclude superseded only
-            pass  # Complex filter, handle in post-processing
-        elif not query.include_retracted:
-            # Exclude retracted only
-            pass  # Complex filter, handle in post-processing
-
         return filters
+
+    @staticmethod
+    def _parse_optional_iso(value: Any) -> Optional[datetime]:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return value
+        try:
+            parsed = datetime.fromisoformat(str(value))
+        except (TypeError, ValueError):
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
 
     def _apply_temporal_filters(
         self,
         facts: list[BiTemporalFact],
         query: BiTemporalQuery,
     ) -> list[BiTemporalFact]:
-        """Apply complex temporal filters in post-processing."""
-        filtered = facts
+        """Apply system-time, valid-time and status filters deterministically."""
+        filtered = [fact for fact in facts if fact.user_id == query.user_id]
+        as_of = query.as_of_system_time
+        if as_of is not None and as_of.tzinfo is None:
+            as_of = as_of.replace(tzinfo=timezone.utc)
 
-        # As-of system time filter
-        if query.as_of_system_time:
-            filtered = [f for f in filtered if f.system_time <= query.as_of_system_time]
+        if as_of is not None:
+            # Reconstruct what was believed at as_of: exclude rows created
+            # later, and treat records superseded/retracted after as_of as still
+            # active at that instant.
+            historical: list[BiTemporalFact] = []
+            for fact in filtered:
+                if fact.system_time > as_of:
+                    continue
+                metadata = fact.metadata or {}
+                change_at = self._parse_optional_iso(
+                    metadata.get("superseded_at")
+                    or metadata.get("retracted_at")
+                )
+                if fact.status in (FactStatus.SUPERSEDED, FactStatus.RETRACTED):
+                    if change_at is not None and change_at > as_of:
+                        fact = fact.model_copy(
+                            update={"status": FactStatus.ACTIVE, "superseded_by": None}
+                        )
+                if fact.status == FactStatus.SUPERSEDED and not query.include_superseded:
+                    continue
+                if fact.status == FactStatus.RETRACTED and not query.include_retracted:
+                    continue
+                historical.append(fact)
+            filtered = historical
+        else:
+            if not query.include_superseded:
+                filtered = [
+                    fact for fact in filtered if fact.status != FactStatus.SUPERSEDED
+                ]
+            if not query.include_retracted:
+                filtered = [
+                    fact for fact in filtered if fact.status != FactStatus.RETRACTED
+                ]
 
-        # Valid-at point-in-time filter
-        if query.valid_at:
-            filtered = [f for f in filtered if f.is_valid_at(query.valid_at)]
-
-        # Valid-time range filter
-        if query.valid_from and query.valid_to:
+        if query.valid_at is not None:
+            point_in_time = query.valid_at
+            if point_in_time.tzinfo is None:
+                point_in_time = point_in_time.replace(tzinfo=timezone.utc)
+            filtered = [fact for fact in filtered if fact.is_valid_at(point_in_time)]
+        elif query.valid_from is not None and query.valid_to is not None:
+            start = query.valid_from
+            end = query.valid_to
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=timezone.utc)
+            if end.tzinfo is None:
+                end = end.replace(tzinfo=timezone.utc)
             filtered = [
-                f for f in filtered if f.overlaps_interval(query.valid_from, query.valid_to)
+                fact for fact in filtered if fact.overlaps_interval(start, end)
             ]
-
-        # Status filters (if not handled in Qdrant query)
-        if not query.include_superseded:
-            filtered = [f for f in filtered if f.status != FactStatus.SUPERSEDED]
-        if not query.include_retracted:
-            filtered = [f for f in filtered if f.status != FactStatus.RETRACTED]
+        elif query.valid_from is not None:
+            start = query.valid_from
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=timezone.utc)
+            filtered = [
+                fact
+                for fact in filtered
+                if fact.valid_to is None or fact.valid_to > start
+            ]
+        elif query.valid_to is not None:
+            end = query.valid_to
+            if end.tzinfo is None:
+                end = end.replace(tzinfo=timezone.utc)
+            filtered = [fact for fact in filtered if fact.valid_from < end]
+        elif as_of is None and not query.include_superseded:
+            # Default "current" query excludes facts whose valid-time ended.
+            filtered = [fact for fact in filtered if fact.is_currently_valid()]
 
         return filtered
 

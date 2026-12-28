@@ -68,12 +68,16 @@ class MemoryDeduplicator:
         )
         for candidate in candidates:
             payload = candidate.get("payload")
+            candidate_id = str(candidate.get("id") or "")
+            payload_id = str(payload.get("id") or "") if isinstance(payload, dict) else ""
+            if candidate_id == str(new_memory.id) or payload_id == str(new_memory.id):
+                continue
             if (
                 isinstance(payload, dict)
-                and candidate.get("id")
+                and candidate_id
                 and same_memory_identity(new_memory, payload)
             ):
-                return "skip", [candidate["id"]]
+                return "skip", [candidate_id]
         return "store", []
 
     def check_duplicates_batch(
@@ -113,12 +117,18 @@ class MemoryDeduplicator:
                 matched: tuple[str, list[str]] = ("store", [])
                 for candidate in candidates:
                     payload = candidate.get("payload")
+                    candidate_id = str(candidate.get("id") or "")
+                    payload_id = (
+                        str(payload.get("id") or "") if isinstance(payload, dict) else ""
+                    )
+                    if candidate_id == str(memory.id) or payload_id == str(memory.id):
+                        continue
                     if (
                         isinstance(payload, dict)
-                        and candidate.get("id")
+                        and candidate_id
                         and same_memory_identity(memory, payload)
                     ):
-                        matched = ("skip", [candidate["id"]])
+                        matched = ("skip", [candidate_id])
                         break
                 results[memory.id] = matched
         return results

@@ -38,7 +38,7 @@ from hippocampai.models.agent import (
     PermissionType,
     Run,
 )
-from hippocampai.models.memory import Memory, MemoryType, RetrievalResult
+from hippocampai.models.memory import Memory, MemoryType, RetrievalResult, is_active_payload
 from hippocampai.models.search import SearchMode
 from hippocampai.models.session import Session, SessionSearchResult, SessionStatus
 from hippocampai.multiagent import MultiAgentManager
@@ -345,6 +345,18 @@ class MemoryClient:
             evidence_diversity_threshold=float(
                 getattr(self.config, "evidence_diversity_threshold", 0.98)
             ),
+            candidate_prune_limit=int(
+                getattr(self.config, "retrieval_candidate_prune_limit", 0)
+            ),
+            adaptive_rerank_escalation=bool(
+                getattr(self.config, "adaptive_rerank_escalation", True)
+            ),
+            rerank_escalation_candidates=int(
+                getattr(self.config, "rerank_escalation_candidates", 12)
+            ),
+            rerank_escalation_max_candidates=int(
+                getattr(self.config, "rerank_escalation_max_candidates", 32)
+            ),
             facts_collection_weight=float(
                 getattr(self.config, "retrieval_facts_weight", 1.0)
             ),
@@ -365,6 +377,15 @@ class MemoryClient:
             ),
             span_sync_wait_timeout_ms=int(
                 getattr(self.config, "span_index_sync_wait_timeout_ms", 0)
+            ),
+            span_query_max_parents=int(
+                getattr(self.config, "span_index_query_max_parents", 24)
+            ),
+            span_query_max_spans_per_parent=int(
+                getattr(self.config, "span_index_query_max_spans_per_parent", 4)
+            ),
+            span_query_min_score=float(
+                getattr(self.config, "span_index_query_min_score", 0.0)
             ),
             # graph_retriever and feedback_manager are wired after their initialization below
         )
@@ -418,6 +439,24 @@ class MemoryClient:
             feedback_window_days=self.config.feedback_window_days,
             state_store=getattr(self, "lifecycle_store", None),
         )
+
+        def _feedback_memory_valid(memory_id: str, user_id: str) -> bool:
+            coordinator = getattr(self, "mutation_coordinator", None)
+            if coordinator is not None and coordinator.is_tombstoned(memory_id):
+                return False
+            for collection in (self.config.collection_facts, self.config.collection_prefs):
+                point = self.qdrant.get(collection, memory_id)
+                if not point:
+                    continue
+                payload = point.get("payload") or {}
+                if payload.get("user_id") != user_id:
+                    return False
+                if not is_active_payload(payload):
+                    return False
+                return True
+            return False
+
+        self.feedback_manager.set_memory_validator(_feedback_memory_valid)
         self.retriever.feedback_manager = self.feedback_manager
 
         # Feature 2: Memory Triggers
@@ -1790,6 +1829,30 @@ class MemoryClient:
             or getattr(self.config, "embed_model_version", None),
         )
 
+    def export_metrics_otlp(
+        self,
+        endpoint: Optional[str] = None,
+        headers: Optional[dict[str, str]] = None,
+        *,
+        timeout: float = 10.0,
+    ) -> Any:
+        """Export Prometheus metrics to an OTLP/HTTP metrics collector."""
+        from hippocampai.monitoring.prometheus_metrics import generate_latest
+        from hippocampai.telemetry_export import export_metrics_otlp
+
+        try:
+            metrics_text = generate_latest().decode("utf-8", errors="replace")
+        except Exception:  # noqa: BLE001 - prometheus_client unavailable
+            metrics_text = ""
+        return export_metrics_otlp(
+            metrics_text,
+            endpoint=endpoint,
+            headers=headers,
+            timeout=timeout,
+            service_version=getattr(self.config, "version", None)
+            or getattr(self.config, "embed_model_version", None),
+        )
+
     def export_telemetry_langfuse(
         self,
         host: Optional[str] = None,
@@ -2044,6 +2107,28 @@ class MemoryClient:
             )
             if not memory_data or collection is None:
                 logger.warning(f"Memory {memory_id} not found")
+                self.telemetry.end_trace(trace_id, status="error", result={"error": "not_found"})
+                return None
+            raw_payload = memory_data.get("payload") or {}
+            raw_metadata = raw_payload.get("metadata") or {}
+            lifecycle_store = getattr(self, "lifecycle_store", None)
+            visibility = None
+            if lifecycle_store is not None:
+                try:
+                    visibility = lifecycle_store.get("deletion_visibility", memory_id)
+                except Exception:  # noqa: BLE001
+                    visibility = None
+            if (
+                raw_payload.get("is_deleted")
+                or raw_payload.get("is_archived")
+                or (isinstance(raw_metadata, dict) and raw_metadata.get("retracted"))
+                or (
+                    isinstance(visibility, dict)
+                    and visibility.get("mode")
+                    in {DeletionMode.LOGICAL.value, DeletionMode.RETRACTION.value}
+                )
+            ):
+                logger.warning(f"Memory {memory_id} is logically deleted/retracted")
                 self.telemetry.end_trace(trace_id, status="error", result={"error": "not_found"})
                 return None
 
@@ -2394,9 +2479,43 @@ class MemoryClient:
             logger.warning("Bi-temporal cleanup failed for deleted memory %s: %s", memory_id, exc)
 
         try:
-            self.invalidate_derived_memories(
+            lineage_result = self.invalidate_derived_memories(
                 owner, memory_id, delete_when_invalid=delete_when_invalid
             )
+            for child_id in (lineage_result or {}).get("deleted", []):
+                try:
+                    self.kv_store.delete_memory(str(child_id))
+                except Exception:  # noqa: BLE001
+                    pass
+                lifecycle_store = getattr(self, "lifecycle_store", None)
+                if lifecycle_store is not None:
+                    try:
+                        lifecycle_store.purge_memory_state(str(child_id))
+                    except Exception:  # noqa: BLE001
+                        pass
+                if retriever is not None and owner:
+                    for target in (
+                        self.config.collection_facts,
+                        self.config.collection_prefs,
+                    ):
+                        try:
+                            retriever.remove_from_corpus(
+                                [str(child_id)], target, user_id=owner
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                truth_maintenance = getattr(self, "truth_maintenance", None)
+                if truth_maintenance is not None:
+                    try:
+                        truth_maintenance.forget_memory(
+                            str(child_id), reason="derived_lineage_invalid"
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    self.feedback_manager.remove_memory(str(child_id))
+                except Exception:  # noqa: BLE001
+                    pass
             self._scrub_provenance_references(owner, memory_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Provenance cleanup failed for deleted memory %s: %s", memory_id, exc)
@@ -2770,6 +2889,203 @@ class MemoryClient:
             purge_snapshots=purge_snapshots,
         )
 
+    def export_user_data(self, user_id: str) -> dict[str, Any]:
+        """Export a portable snapshot of one user's memories and lifecycle state."""
+        exported_at = datetime.now(timezone.utc).isoformat()
+        exported_memories: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for collection in (self.config.collection_facts, self.config.collection_prefs):
+            try:
+                rows = self.qdrant.scroll(
+                    collection_name=collection,
+                    filters={"user_id": user_id},
+                    limit=10000,
+                    include_deleted=True,
+                    include_archived=True,
+                )
+            except TypeError:
+                rows = self.qdrant.scroll(
+                    collection_name=collection,
+                    filters={"user_id": user_id},
+                    limit=10000,
+                )
+            for row in rows:
+                payload = row.get("payload") or {}
+                memory_id = str(row.get("id") or payload.get("id") or "")
+                if not memory_id or memory_id in seen_ids:
+                    continue
+                if payload.get("user_id") not in (None, user_id):
+                    continue
+                seen_ids.add(memory_id)
+                exported_memories.append(
+                    {"collection": collection, **payload, "id": memory_id}
+                )
+        beliefs: list[dict[str, Any]] = []
+        truth_maintenance = getattr(self, "truth_maintenance", None)
+        if truth_maintenance is not None:
+            try:
+                beliefs = [
+                    belief.model_dump(mode="json")
+                    for belief in truth_maintenance.get_user_beliefs(user_id)
+                ]
+            except Exception:  # noqa: BLE001
+                beliefs = []
+        feedback: list[dict[str, Any]] = []
+        if getattr(self, "feedback_manager", None) is not None:
+            try:
+                feedback = [
+                    event.model_dump(mode="json")
+                    for event in self.feedback_manager.get_user_feedback_events(
+                        user_id, limit=10000
+                    )
+                ]
+            except Exception:  # noqa: BLE001
+                feedback = []
+        graph: dict[str, Any] = {}
+        try:
+            graph = self.graph.export_to_dict(user_id=user_id)
+        except Exception:  # noqa: BLE001
+            graph = {}
+        bitemporal: list[dict[str, Any]] = []
+        try:
+            store = self._get_bitemporal_store()
+            facts = store.qdrant.scroll_all(
+                collection_name=store.collection_name,
+                filters={"user_id": user_id},
+                page_size=1000,
+            )
+            bitemporal = [point.get("payload") or {} for point in facts]
+        except Exception:  # noqa: BLE001
+            bitemporal = []
+        return {
+            "schema": "hippocampai-user-export-v1",
+            "user_id": user_id,
+            "exported_at": exported_at,
+            "memories": exported_memories,
+            "beliefs": beliefs,
+            "feedback": feedback,
+            "graph": graph,
+            "bitemporal_facts": bitemporal,
+        }
+
+    def forget_user_data(
+        self, user_id: str, *, purge_snapshots: bool = False
+    ) -> dict[str, Any]:
+        """Erase all memories and lifecycle artifacts for one user (GDPR-style).
+
+        Enumerates active, soft-deleted, archived and tombstoned IDs, hard-forgets
+        each memory, then clears user-scoped lifecycle state, feedback, graph,
+        bitemporal facts and telemetry. Returns verified counts for auditing.
+        """
+        if not user_id:
+            raise ValueError("user_id is required")
+        memory_ids: set[str] = set()
+        for collection in (self.config.collection_facts, self.config.collection_prefs):
+            try:
+                rows = self.qdrant.scroll(
+                    collection_name=collection,
+                    filters={"user_id": user_id},
+                    limit=10000,
+                    include_deleted=True,
+                    include_archived=True,
+                )
+            except TypeError:
+                rows = self.qdrant.scroll(
+                    collection_name=collection,
+                    filters={"user_id": user_id},
+                    limit=10000,
+                )
+            for row in rows:
+                payload = row.get("payload") or {}
+                if payload.get("user_id") not in (None, user_id):
+                    continue
+                memory_id = str(row.get("id") or payload.get("id") or "")
+                if memory_id:
+                    memory_ids.add(memory_id)
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None:
+            for tombstone in coordinator.list_tombstones(user_id=user_id):
+                memory_ids.add(str(tombstone.memory_id))
+        forgotten = 0
+        failed = 0
+        for memory_id in sorted(memory_ids):
+            try:
+                if self._delete_memory(
+                    memory_id,
+                    user_id=user_id,
+                    raise_on_error=False,
+                    reason="hard_forgotten",
+                    deletion_mode=DeletionMode.HARD_FORGET,
+                    purge_snapshots=purge_snapshots,
+                ):
+                    forgotten += 1
+                else:
+                    # Already-tombstoned IDs still need snapshot scrubbing.
+                    if coordinator is not None and coordinator.is_tombstoned(memory_id):
+                        coordinator.store.scrub_memory(memory_id, user_id)
+                        forgotten += 1
+                    else:
+                        failed += 1
+            except Exception:  # noqa: BLE001
+                failed += 1
+        try:
+            self.retriever.remove_from_corpus(list(memory_ids), self.config.collection_facts, user_id=user_id)
+            self.retriever.remove_from_corpus(list(memory_ids), self.config.collection_prefs, user_id=user_id)
+        except Exception:  # noqa: BLE001
+            pass
+        lifecycle_removed = 0
+        lifecycle_store = getattr(self, "lifecycle_store", None)
+        if lifecycle_store is not None:
+            try:
+                if hasattr(lifecycle_store, "delete_all_user_state"):
+                    lifecycle_removed = lifecycle_store.delete_all_user_state(user_id)
+                else:
+                    for namespace in (
+                        "memory_access",
+                        "feedback",
+                        "feedback_events",
+                        "tms_belief",
+                        "tms_contradiction",
+                        "deletion_visibility",
+                    ):
+                        lifecycle_removed += lifecycle_store.delete_user(namespace, user_id)
+            except Exception:  # noqa: BLE001
+                pass
+        truth_maintenance = getattr(self, "truth_maintenance", None)
+        if truth_maintenance is not None:
+            for memory_id in memory_ids:
+                try:
+                    truth_maintenance.forget_memory(memory_id, reason="user_hard_forgotten")
+                except Exception:  # noqa: BLE001
+                    pass
+        if getattr(self, "feedback_manager", None) is not None:
+            for memory_id in memory_ids:
+                try:
+                    self.feedback_manager.remove_memory(memory_id)
+                except Exception:  # noqa: BLE001
+                    pass
+        bitemporal_removed = 0
+        try:
+            bitemporal_removed = self._get_bitemporal_store().forget_user(user_id)
+        except Exception:  # noqa: BLE001
+            pass
+        if getattr(self, "telemetry", None) is not None:
+            try:
+                self.telemetry.forget_user(user_id)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self.kv_store.delete_user(user_id)
+        except Exception:  # noqa: BLE001
+            pass
+        return {
+            "user_id": user_id,
+            "memories_forgotten": forgotten,
+            "memories_failed": failed,
+            "lifecycle_rows_removed": lifecycle_removed,
+            "bitemporal_facts_removed": bitemporal_removed,
+        }
+
     def get_deletion_status(self, memory_id: str) -> Optional[dict[str, Any]]:
         """Return persistent staged-deletion progress for *memory_id*."""
         return self._get_deletion_workflows().status(memory_id)
@@ -2944,7 +3260,12 @@ class MemoryClient:
                 if lifecycle_store is not None and hasattr(
                     lifecycle_store, "find_content_references"
                 ):
-                    if lifecycle_store.find_content_references(needle, user_id=owner) > 0:
+                    if (
+                        lifecycle_store.find_content_references(
+                            needle, user_id=owner, memory_id=memory_id
+                        )
+                        > 0
+                    ):
                         raise RuntimeError("Lifecycle state still contains forgotten text")
                 telemetry = getattr(self, "telemetry", None)
                 if telemetry is not None and telemetry.enabled:
@@ -3076,7 +3397,11 @@ class MemoryClient:
         payload["is_deleted"] = False
         self.kv_store.set_memory(memory_id, payload)
         self.retriever.add_to_corpus(
-            memory_id, str(payload.get("text", "")), collection, user_id=user_id
+            memory_id,
+            str(payload.get("text", "")),
+            collection,
+            user_id=user_id,
+            payload=payload,
         )
         if lifecycle_store is not None:
             lifecycle_store.delete("deletion_visibility", memory_id)
@@ -4333,30 +4658,38 @@ class MemoryClient:
     # === MEMORY ACCESS TRACKING ===
 
     def track_memory_access(self, memory_id: str, user_id: str) -> None:
-        """Track that a memory was accessed (updates access_count).
+        """Track memory access by updating only access metadata (no stale snapshot).
 
-        Args:
-            memory_id: Memory ID
-            user_id: User who accessed it
+        Concurrent text/trust/deletion updates must never be overwritten by a
+        read-triggered full-payload write, and deleted/retracted memories must
+        not be resurrected or reinforced.
         """
-        # Find and update the memory
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None and coordinator.is_tombstoned(memory_id):
+            return
         for coll in [self.config.collection_facts, self.config.collection_prefs]:
             memory_data = self.qdrant.get(coll, memory_id)
-            if memory_data:
-                payload = memory_data["payload"]
-                payload["access_count"] = payload.get("access_count", 0) + 1
-                payload["last_accessed_at"] = datetime.now(timezone.utc).isoformat()
-
-                self.qdrant.update(coll, memory_id, payload)
-
-                # Add audit entry
-                if self.version_control:
-                    self.version_control.add_audit_entry(
-                        memory_id=memory_id,
-                        change_type=ChangeType.ACCESSED,
-                        user_id=user_id,
-                    )
-                break
+            if not memory_data:
+                continue
+            payload = memory_data.get("payload") or {}
+            if payload.get("user_id") not in (None, user_id):
+                return
+            if not is_active_payload(payload):
+                return
+            access_count = int(payload.get("access_count") or 0) + 1
+            last_accessed_at = datetime.now(timezone.utc).isoformat()
+            self.qdrant.update(
+                coll,
+                memory_id,
+                {"access_count": access_count, "last_accessed_at": last_accessed_at},
+            )
+            if self.version_control:
+                self.version_control.add_audit_entry(
+                    memory_id=memory_id,
+                    change_type=ChangeType.ACCESSED,
+                    user_id=user_id,
+                )
+            return
 
     # === SNAPSHOT MANAGEMENT ===
 
@@ -8649,6 +8982,22 @@ class MemoryClient:
                                 memory_id=str(memory_dict["id"]),
                                 metadata=metadata,
                             )
+                            for archived_collection in (
+                                self.config.collection_facts,
+                                self.config.collection_prefs,
+                            ):
+                                if self.qdrant.get(
+                                    archived_collection, str(memory_dict["id"])
+                                ):
+                                    self.qdrant.update(
+                                        archived_collection,
+                                        str(memory_dict["id"]),
+                                        {
+                                            "is_archived": True,
+                                            "metadata": metadata,
+                                        },
+                                    )
+                                    break
 
             mode = "DRY RUN: " if dry_run else ""
             logger.info(f"{mode}Archived {result.total_archived} memories for user {user_id}")
@@ -9429,11 +9778,14 @@ class MemoryClient:
         store = self._get_bitemporal_store()
         return store.get_fact_by_id(fact_id)
 
-    def get_bitemporal_fact_history(self, fact_id: str) -> list["BiTemporalFact"]:
-        """Get all versions of a logical fact.
+    def get_bitemporal_fact_history(
+        self, fact_id: str, user_id: Optional[str] = None
+    ) -> list["BiTemporalFact"]:
+        """Get all versions of a logical fact (optionally tenant-scoped).
 
         Args:
             fact_id: The logical fact ID
+            user_id: Optional tenant scope; recommended when fact IDs are shared
 
         Returns:
             All versions sorted by system_time
@@ -9448,7 +9800,7 @@ class MemoryClient:
             ```
         """
         store = self._get_bitemporal_store()
-        return store.get_fact_history(fact_id)
+        return store.get_fact_history(fact_id, user_id=user_id)
 
     def get_latest_valid_fact(
         self,

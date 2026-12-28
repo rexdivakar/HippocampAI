@@ -244,14 +244,29 @@ class LifecycleStateStore:
             )
             return int(cursor.rowcount or 0)
 
+    def delete_all_user_state(self, user_id: str) -> int:
+        """Erase every lifecycle-state row owned by *user_id* across namespaces."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM lifecycle_state WHERE user_id = ?", (user_id,)
+            )
+            return int(cursor.rowcount or 0)
+
     def find_content_references(
         self,
         needle: str,
         *,
         namespace: Optional[str] = None,
         user_id: Optional[str] = None,
+        memory_id: Optional[str] = None,
     ) -> int:
-        """Count lifecycle JSON documents whose payload contains *needle*."""
+        """Count lifecycle JSON documents whose payload contains *needle*.
+
+        When ``memory_id`` is supplied, only records belonging to that memory
+        (key match or JSON ``memory_id`` field) are counted so a second live
+        memory with identical text cannot cause false-positive hard-forget
+        verification failures.
+        """
         escaped = str(needle).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         pattern = f"%{escaped}%"
         clauses = ["payload LIKE ? ESCAPE '\\'"]
@@ -262,18 +277,43 @@ class LifecycleStateStore:
         if user_id is not None:
             clauses.append("user_id = ?")
             params.append(user_id)
+        if memory_id is not None:
+            clauses.append("(key = ? OR payload LIKE ? ESCAPE '\\')")
+            params.extend([memory_id, f'%"memory_id"%{escaped}%'])
         with self._connect(write=False) as conn:
-            row = conn.execute(
-                f"SELECT COUNT(*) AS count FROM lifecycle_state WHERE {' AND '.join(clauses)}",
+            rows = conn.execute(
+                f"SELECT key, payload FROM lifecycle_state WHERE {' AND '.join(clauses)}",
                 tuple(params),
-            ).fetchone()
-            return int(row["count"]) if row else 0
+            ).fetchall()
+        if memory_id is None:
+            return len(rows)
+        matched = 0
+        for row in rows:
+            if str(row["key"]) == str(memory_id):
+                matched += 1
+                continue
+            value = row["payload"]
+            try:
+                parsed = json.loads(value) if isinstance(value, str) else value
+            except (TypeError, ValueError):
+                continue
+            if isinstance(parsed, dict) and str(parsed.get("memory_id")) == str(memory_id):
+                matched += 1
+        return matched
 
     def purge_memory_state(self, memory_id: str) -> dict[str, int]:
-        """Delete memory-keyed lifecycle documents (feedback/access) by key."""
+        """Delete memory-keyed lifecycle documents across lifecycle namespaces."""
         removed: dict[str, int] = {}
+        namespaces = (
+            "memory_access",
+            "feedback",
+            "feedback_events",
+            "tms_belief",
+            "tms_contradiction",
+            "deletion_visibility",
+        )
         with self._connect() as conn:
-            for namespace in ("memory_access", "feedback"):
+            for namespace in namespaces:
                 cursor = conn.execute(
                     "DELETE FROM lifecycle_state WHERE namespace = ? AND key = ?",
                     (namespace, memory_id),

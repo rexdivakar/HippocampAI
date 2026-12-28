@@ -4,7 +4,9 @@ import asyncio
 import logging
 import os
 import socket
+import time
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from hippocampai.services.memory_service import MemoryManagementService
@@ -43,6 +45,7 @@ class BackgroundTaskManager:
         lease_seconds: float = 300.0,
         heartbeat_interval_seconds: Optional[float] = None,
         max_concurrent_jobs: int = 1,
+        lease_recovery_interval_seconds: float = 30.0,
         reconciliation_interval_seconds: int = 300,
         retention_policy_interval_seconds: int = 3600,
         job_retention_days: int = 30,
@@ -85,6 +88,9 @@ class BackgroundTaskManager:
             heartbeat_interval_seconds = min(max(0.05, self.lease_seconds / 3.0), 30.0)
         self.heartbeat_interval_seconds = max(0.05, float(heartbeat_interval_seconds))
         self.max_concurrent_jobs = max(1, int(max_concurrent_jobs))
+        self.lease_recovery_interval_seconds = max(1.0, float(lease_recovery_interval_seconds))
+        self._last_lease_recovery_monotonic = time.monotonic()
+        self._last_lease_recovery_at: Optional[str] = None
         self.reconciliation_interval_seconds = max(1, int(reconciliation_interval_seconds))
         self.retention_policy_interval_seconds = max(1, int(retention_policy_interval_seconds))
         self.job_retention_days = max(1, int(job_retention_days))
@@ -109,10 +115,7 @@ class BackgroundTaskManager:
 
         if self.job_queue is not None:
             await self.job_queue.connect()
-            if hasattr(self.job_queue, "recover_expired_leases"):
-                recovered = await self.job_queue.recover_expired_leases()
-            else:
-                recovered = await self.job_queue.recover_stale_running()
+            recovered = await self.recover_expired_leases()
             if recovered:
                 logger.info("Recovered %d interrupted background job(s)", recovered)
             await self._register_recurring_jobs()
@@ -137,6 +140,37 @@ class BackgroundTaskManager:
             self._tasks.append(asyncio.create_task(self._prospective_evaluation_loop()))
 
         logger.info(f"Started {len(self._tasks)} background tasks")
+
+    async def recover_expired_leases(self) -> int:
+        """Requeue only leases that expired, for crash recovery across workers."""
+        if self.job_queue is None:
+            return 0
+        if hasattr(self.job_queue, "recover_expired_leases"):
+            recovered = int(await self.job_queue.recover_expired_leases() or 0)
+        else:
+            recovered = int(await self.job_queue.recover_stale_running() or 0)
+        self._last_lease_recovery_monotonic = time.monotonic()
+        self._last_lease_recovery_at = datetime.now(timezone.utc).isoformat()
+        return recovered
+
+    async def _maybe_recover_expired_leases(self) -> None:
+        """Periodically recover crashed workers' expired leases during normal polling."""
+        elapsed = time.monotonic() - self._last_lease_recovery_monotonic
+        if elapsed < self.lease_recovery_interval_seconds:
+            return
+        try:
+            recovered = await self.recover_expired_leases()
+            if recovered:
+                logger.info(
+                    "Recovered %d expired background job lease(s) (worker=%s)",
+                    recovered,
+                    self.worker_id,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            self._last_lease_recovery_monotonic = time.monotonic()
+            logger.warning("Periodic expired lease recovery failed: %s", exc)
 
     async def _register_recurring_jobs(self) -> None:
         """Register/refresh durable recurring schedules in the SQLite queue."""
@@ -423,6 +457,7 @@ class BackgroundTaskManager:
                             exc = finished.exception()
                             if exc is not None:  # pragma: no cover - defensive logging
                                 logger.error("Durable job task failed: %s", exc)
+                    await self._maybe_recover_expired_leases()
                     if len(active) >= self.max_concurrent_jobs:
                         await asyncio.wait(
                             active,
@@ -674,6 +709,8 @@ class BackgroundTaskManager:
                 "lease_seconds": self.lease_seconds,
                 "heartbeat_interval_seconds": self.heartbeat_interval_seconds,
                 "max_concurrent_jobs": self.max_concurrent_jobs,
+                "lease_recovery_interval_seconds": self.lease_recovery_interval_seconds,
+                "last_lease_recovery_at": self._last_lease_recovery_at,
                 "reconciliation_interval_seconds": self.reconciliation_interval_seconds,
                 "retention_policy_interval_seconds": self.retention_policy_interval_seconds,
                 "job_retention_days": self.job_retention_days,

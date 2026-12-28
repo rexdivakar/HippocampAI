@@ -109,7 +109,7 @@ if [ ${#MISSING_TABLES[@]} -eq 0 ]; then
     echo -e "\n${YELLOW}Quick Start:${NC}"
     echo -e "  1. Apply metadata migrations: hippocampai-metadata --json migrate"
     echo -e "  2. Seed admin: ADMIN_PASSWORD='<strong-password>' python scripts/init_admin.py"
-    echo -e "  3. Access admin UI: http://localhost:3001"
+    echo -e "  3. Access the web UI (operations/admin pages): http://localhost:81/operations"
     exit 0
 else
     echo -e "${RED}✗ Schema verification failed!${NC}"

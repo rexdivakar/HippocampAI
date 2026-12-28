@@ -114,7 +114,7 @@ def error_text(result):
     return result.content[0].text
 
 
-def test_lists_five_tools_without_exposing_user_id(fake):
+def test_lists_core_tools_without_exposing_user_id(fake):
     async def run():
         async with Client(build_server("alice", client_factory=lambda: fake)) as client:
             return (await client.list_tools()).tools
@@ -124,6 +124,7 @@ def test_lists_five_tools_without_exposing_user_id(fake):
         "remember",
         "recall",
         "get_memories",
+        "get_memory",
         "update_memory",
         "delete_memory",
     }
@@ -199,6 +200,19 @@ def test_recall_and_get_memories_only_return_own_memories(fake):
     assert call(fake, "get_memories", type="goal").structured_content["result"] == []
 
 
+def test_get_memory_returns_owned_and_hides_foreign_or_invalid_ids(fake):
+    mine = fake.add("tea in the morning", tags=["drink"])
+    theirs = fake.add("Bob's secret", user_id="bob")
+    found = call(fake, "get_memory", memory_id=mine.id)
+    assert found.structured_content["id"] == mine.id
+    assert found.structured_content["text"] == "tea in the morning"
+    denied = error_text(call(fake, "get_memory", memory_id=theirs.id))
+    for missing_id in (str(uuid4()), "not-a-uuid"):
+        missing = error_text(call(fake, "get_memory", memory_id=missing_id))
+        assert denied.replace(theirs.id, missing_id) == missing
+    assert "No memory found" in denied
+
+
 def test_recall_keeps_triggered_reminders_apart_from_memories(fake):
     memory = fake.add("tea in the morning")
     reminder = Memory(
@@ -255,7 +269,7 @@ def test_memory_deleted_by_someone_else_meanwhile(fake, tool, extra):
     ],
 )
 def test_storage_outage_is_not_reported_as_a_missing_memory(fake, tool, arguments):
-    if tool in ("update_memory", "delete_memory"):
+    if tool in ("update_memory", "delete_memory", "get_memory"):
         arguments = {**arguments, "memory_id": fake.add("Likes tea").id}
     fake.outage = True
     message = error_text(call(fake, tool, **arguments))
@@ -287,6 +301,7 @@ def test_a_busy_store_is_reported_as_unchanged(fake):
         ("remember", {"text": "x", "importance": 11}),
         ("remember", {"text": "x", "type": "nope"}),
         ("recall", {"query": "x", "k": 0}),
+        ("get_memory", {"memory_id": "x"}),
         ("update_memory", {"memory_id": "x"}),
         ("update_memory", {"memory_id": "x", "text": " "}),
     ],

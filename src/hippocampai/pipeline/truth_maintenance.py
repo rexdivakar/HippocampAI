@@ -249,6 +249,101 @@ class TruthMaintenanceSystem:
         for link in list(self._contradictions.values()):
             self._persist_link(link)
 
+    def _remove_beliefs_for_memory(
+        self, memory_id: str, *, scrub_sources: bool = False
+    ) -> list[str]:
+        """Remove every belief record attached to one memory and clean references."""
+        belief_ids = {
+            belief_id
+            for belief_id, belief in self._beliefs.items()
+            if str(belief.memory_id) == str(memory_id)
+        }
+        mapped = self._beliefs_by_memory.get(memory_id)
+        if mapped:
+            belief_ids.add(mapped)
+        if not belief_ids:
+            return []
+        # Propagate lost support before deleting the supporting records.
+        for belief_id in list(belief_ids):
+            if belief_id in self._beliefs:
+                self.propagate_confidence(belief_id)
+        removed_link_ids: list[str] = []
+        for link_id, link in list(self._contradictions.items()):
+            if link.belief_a_id in belief_ids or link.belief_b_id in belief_ids:
+                self._contradictions.pop(link_id, None)
+                removed_link_ids.append(link_id)
+        dirty_others: dict[str, BeliefRecord] = {}
+        for other in self._beliefs.values():
+            if other.belief_id in belief_ids:
+                continue
+            changed = False
+            if any(bid in belief_ids for bid in other.supported_by):
+                other.supported_by = [
+                    bid for bid in other.supported_by if bid not in belief_ids
+                ]
+                changed = True
+            if any(bid in belief_ids for bid in other.contradicts):
+                other.contradicts = [
+                    bid for bid in other.contradicts if bid not in belief_ids
+                ]
+                changed = True
+            if scrub_sources:
+                for justification in other.justifications:
+                    if memory_id in {
+                        str(item) for item in justification.source_memory_ids
+                    }:
+                        justification.source_memory_ids = [
+                            item
+                            for item in justification.source_memory_ids
+                            if str(item) != str(memory_id)
+                        ]
+                        changed = True
+            if changed:
+                dirty_others[other.belief_id] = other
+        removed_beliefs: list[BeliefRecord] = []
+        for belief_id in belief_ids:
+            belief = self._beliefs.pop(belief_id, None)
+            if belief is None:
+                continue
+            removed_beliefs.append(belief)
+            user_list = self._user_beliefs.get(belief.user_id, [])
+            remaining = [bid for bid in user_list if bid != belief_id]
+            if remaining:
+                self._user_beliefs[belief.user_id] = remaining
+            else:
+                self._user_beliefs.pop(belief.user_id, None)
+            if self._beliefs_by_memory.get(memory_id) == belief_id:
+                self._beliefs_by_memory.pop(memory_id, None)
+            if self._state_store is not None:
+                try:
+                    self._state_store.delete("tms_belief", belief_id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Could not delete persisted TMS belief %s: %s",
+                        belief_id,
+                        type(exc).__name__,
+                    )
+            # Drop content-bearing fields from removed objects as well.
+            belief.text = ""
+            belief.justifications = []
+            belief.supported_by = []
+            belief.contradicts = []
+        if self._state_store is not None:
+            for link_id in removed_link_ids:
+                try:
+                    self._state_store.delete("tms_contradiction", link_id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Could not delete persisted TMS contradiction %s: %s",
+                        link_id,
+                        type(exc).__name__,
+                    )
+        for other in dirty_others.values():
+            self._persist_belief(other)
+        if removed_beliefs:
+            self._bump_generation()
+        return [belief.belief_id for belief in removed_beliefs]
+
     def evaluate_belief(
         self,
         memory_id: str,
@@ -265,6 +360,12 @@ class TruthMaintenanceSystem:
         """
         # Parse justification type
         self._sync_from_store()
+        # Re-evaluating the same memory replaces its prior record(s) instead of
+        # orphaning stale belief documents that could outlive a delete.
+        if memory_id in self._beliefs_by_memory or any(
+            str(belief.memory_id) == str(memory_id) for belief in self._beliefs.values()
+        ):
+            self._remove_beliefs_for_memory(memory_id)
         try:
             j_type = JustificationType(justification_type)
         except ValueError:
@@ -285,6 +386,15 @@ class TruthMaintenanceSystem:
             confidence=min(max(confidence, 0.0), 1.0),
             justifications=[justification],
         )
+        if source_memory_ids:
+            belief.supported_by = list(
+                dict.fromkeys(
+                    bid
+                    for src in source_memory_ids
+                    for bid in [self._beliefs_by_memory.get(str(src))]
+                    if bid and bid != belief.belief_id
+                )
+            )
 
         # Store the belief
         self._beliefs[belief.belief_id] = belief
@@ -339,8 +449,12 @@ class TruthMaintenanceSystem:
                     link.resolution_strategy = "temporal_knowledge_update"
                     link.resolution_evidence = memory_id
                     link.resolved_at = datetime.now(timezone.utc)
-                    # The winning (new) belief retains its stated confidence.
+                    # The winning (new) belief retains its stated confidence and
+                    # active state even when the generic contradiction penalty
+                    # would have pushed it below the retraction threshold.
                     belief.confidence = min(max(confidence, 0.0), 1.0)
+                    belief.state = BeliefState.ACTIVE
+                    belief.updated_at = datetime.now(timezone.utc)
                     self._persist_link(link)
                 dirty_others[other_belief.belief_id] = other_belief
 
@@ -711,63 +825,23 @@ class TruthMaintenanceSystem:
         return belief
 
     def forget_memory(self, memory_id: str, reason: str = "memory_deleted") -> bool:
-        """Purge a memory's belief record and all links to it.
+        """Purge all belief records and links attached to one memory.
 
-        Called on deletion so belief text and evidence cannot outlive or
-        resurface a forgotten memory. Dependent beliefs lose the removed
-        support and have confidence reduced exactly as for retraction.
+        Removes duplicate/orphaned records for the same memory, scrubs its ID
+        from dependent justifications, and propagates lost support exactly as
+        for retraction so content/evidence cannot outlive a forgotten memory.
         """
         self._sync_from_store()
-        belief_id = self._beliefs_by_memory.pop(memory_id, None)
-        if belief_id is None:
-            return False
-        belief = self._beliefs.get(belief_id)
-        if belief is None:
-            return False
-
-        user_id = belief.user_id
-        self.propagate_confidence(belief_id)
-
-        removed_link_ids: list[str] = []
-        for link_id, link in list(self._contradictions.items()):
-            if belief_id in (link.belief_a_id, link.belief_b_id):
-                self._contradictions.pop(link_id, None)
-                removed_link_ids.append(link_id)
-        dirty_others: dict[str, BeliefRecord] = {}
-        for other in self._beliefs.values():
-            changed = False
-            if belief_id in other.supported_by:
-                other.supported_by.remove(belief_id)
-                changed = True
-            if belief_id in other.contradicts:
-                other.contradicts.remove(belief_id)
-                changed = True
-            if changed:
-                dirty_others[other.belief_id] = other
-        self._beliefs.pop(belief_id, None)
-        if self._state_store is not None:
-            try:
-                self._state_store.delete("tms_belief", belief_id)
-                for link_id in removed_link_ids:
-                    self._state_store.delete("tms_contradiction", link_id)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Could not delete persisted TMS state: %s", type(exc).__name__)
-        for other in dirty_others.values():
-            self._persist_belief(other)
-        # Drop references from the removed object as well so it cannot retain text.
-        belief.text = ""
-        belief.justifications = []
-        belief.supported_by = []
-        belief.contradicts = []
-
-        user_list = self._user_beliefs.get(user_id, [])
-        self._user_beliefs[user_id] = [bid for bid in user_list if bid != belief_id]
-        if not self._user_beliefs[user_id]:
-            self._user_beliefs.pop(user_id, None)
-        self._bump_generation()
-
-        logger.info("Forgot belief %s for memory %s (reason=%s)", belief_id, memory_id, reason)
-        return True
+        removed = self._remove_beliefs_for_memory(memory_id, scrub_sources=True)
+        if removed:
+            logger.info(
+                "Forgot %d belief record(s) for memory %s (reason=%s)",
+                len(removed),
+                memory_id,
+                reason,
+            )
+            return True
+        return False
 
     def get_contradictions(
         self,

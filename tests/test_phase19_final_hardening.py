@@ -383,7 +383,7 @@ class TestMCPRemoteAndScopes:
             return asyncio.run(run())
 
         read_only = build_server("alice", client_factory=lambda: object(), read_only=True)
-        assert list_tools(read_only) == {"recall", "get_memories"}
+        assert list_tools(read_only) == {"recall", "get_memories", "get_memory"}
         scoped = build_server(
             "alice",
             client_factory=lambda: object(),

@@ -191,7 +191,11 @@ services:
     volumes:
       - ./logs:/app/logs
     healthcheck:
-      disable: true
+      test: ["CMD-SHELL", "celery -A hippocampai.celery_app inspect ping --timeout 5"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     command: celery -A hippocampai.celery_app worker --loglevel=info --concurrency=4
 
   # Celery Beat for Scheduled Tasks
@@ -238,8 +242,12 @@ services:
       - ./logs:/app/logs
       - celery_beat_data:/app/celerybeat-schedule
     healthcheck:
-      disable: true
-    command: celery -A hippocampai.celery_app beat --loglevel=info
+      test: ["CMD-SHELL", "test -f /tmp/celerybeat.pid && kill -0 $$(cat /tmp/celerybeat.pid)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    command: celery -A hippocampai.celery_app beat --loglevel=info --pidfile=/tmp/celerybeat.pid
 
   # Flower - Celery Monitoring UI
   flower:
@@ -361,25 +369,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 10s
-
-  # ==================== Admin UI ====================
-
-  # Admin Dashboard
-  admin:
-    image: nginx:alpine
-    container_name: hippocampai-admin
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:${ADMIN_PORT:-3001}:80"
-    volumes:
-      - ./admin_ui:/usr/share/nginx/html:ro
-    networks:
-      - hippocampai-network
-    healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:80"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
 
   # ==================== Monitoring Services ====================
 

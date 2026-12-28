@@ -113,6 +113,12 @@ def invalidate_derived_memories(
         if isinstance(confidence, (int, float)):
             payload["confidence"] = round(max(0.0, float(confidence) * 0.7), 6)
         invalid = bool(strong_evidence and not remaining)
+        if delete_when_invalid and metadata.get("evidence_texts"):
+            # Verbatim source text cannot be safely rewritten; hard forgetting
+            # one source must delete the derived record rather than retain the
+            # forgotten text alongside surviving sources.
+            invalid = True
+            metadata.pop("evidence_texts", None)
         status = "invalid" if invalid else "stale"
         metadata["lineage_status"] = status
         metadata["lineage_invalid"] = invalid

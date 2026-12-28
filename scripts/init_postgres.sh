@@ -108,7 +108,7 @@ if [ $? -eq 0 ]; then
     echo -e "\nNext steps:"
     echo "  1. Apply versioned metadata migrations: hippocampai-metadata --json migrate"
     echo "  2. Seed admin: ADMIN_PASSWORD='<strong-password>' python scripts/init_admin.py"
-    echo "  3. Access admin UI: http://localhost:3001"
+    echo "  3. Access the web UI (operations/admin pages): http://localhost:81/operations"
     echo "  4. Create users and API keys"
 
 else

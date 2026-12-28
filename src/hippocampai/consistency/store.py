@@ -1746,24 +1746,59 @@ class MutationStore:
                     tuple(params),
                 ).fetchone()[0]
             )
-            result["batches"] = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM memory_batches WHERE "
-                    "results LIKE ? ESCAPE '\\' OR errors LIKE ? ESCAPE '\\'",
-                    (pattern, pattern),
-                ).fetchone()[0]
-            )
+            batch_clauses = ["(results LIKE ? ESCAPE '\\' OR errors LIKE ? ESCAPE '\\')"]
+            batch_params: list[Any] = [pattern, pattern]
+            if user_id is not None:
+                batch_clauses.append("user_id = ?")
+                batch_params.append(user_id)
+            batch_rows = conn.execute(
+                "SELECT batch_id, user_id, results, errors FROM memory_batches WHERE "
+                + " AND ".join(batch_clauses),
+                tuple(batch_params),
+            ).fetchall()
+            batch_hits = 0
+            for row in batch_rows:
+                entries = list(_json(row["results"], []) or []) + list(
+                    _json(row["errors"], []) or []
+                )
+                if user_id is not None and str(row["user_id"]) != str(user_id):
+                    continue
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    if memory_id is not None and str(entry.get("memory_id")) != str(memory_id):
+                        continue
+                    if needle in json.dumps(entry, default=str):
+                        batch_hits += 1
+            result["batches"] = batch_hits
+
+            tomb_clauses = ["metadata LIKE ? ESCAPE '\\'"]
+            tomb_params: list[Any] = [pattern]
+            if memory_id is not None:
+                tomb_clauses.append("memory_id = ?")
+                tomb_params.append(memory_id)
+            if user_id is not None:
+                tomb_clauses.append("user_id = ?")
+                tomb_params.append(user_id)
             result["tombstones"] = int(
                 conn.execute(
-                    "SELECT COUNT(*) FROM memory_tombstones WHERE metadata LIKE ? ESCAPE '\\'",
-                    (pattern,),
+                    f"SELECT COUNT(*) FROM memory_tombstones WHERE {' AND '.join(tomb_clauses)}",
+                    tuple(tomb_params),
                 ).fetchone()[0]
             )
+            committed_clauses = ["committed_result LIKE ? ESCAPE '\\'"]
+            committed_params: list[Any] = [pattern]
+            if memory_id is not None:
+                committed_clauses.append("memory_id = ?")
+                committed_params.append(memory_id)
+            if user_id is not None:
+                committed_clauses.append("user_id = ?")
+                committed_params.append(user_id)
             result["committed_results"] = int(
                 conn.execute(
-                    "SELECT COUNT(*) FROM memory_entity_versions "
-                    "WHERE committed_result LIKE ? ESCAPE '\\'",
-                    (pattern,),
+                    "SELECT COUNT(*) FROM memory_entity_versions WHERE "
+                    + " AND ".join(committed_clauses),
+                    tuple(committed_params),
                 ).fetchone()[0]
             )
         return result

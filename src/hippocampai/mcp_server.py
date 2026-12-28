@@ -1,7 +1,7 @@
 """Model Context Protocol (MCP) server for HippocampAI.
 
-Exposes :class:`~hippocampai.client.MemoryClient` as five MCP tools (``remember``,
-``recall``, ``get_memories``, ``update_memory``, ``delete_memory``) so any MCP host,
+Exposes :class:`~hippocampai.client.MemoryClient` as six MCP tools (``remember``,
+``recall``, ``get_memories``, ``get_memory``, ``update_memory``, ``delete_memory``) so any MCP host,
 such as Claude Code or Cursor, can use HippocampAI as its long-term memory.
 
 The server speaks stdio only: the host starts it as a local subprocess. It serves a
@@ -50,8 +50,10 @@ ENV_READ_ONLY = "MCP_READ_ONLY"
 ENV_TRANSPORT = "MCP_TRANSPORT"
 ENV_HOST = "MCP_HOST"
 ENV_PORT = "MCP_PORT"
-TOOL_NAMES = frozenset({"remember", "recall", "get_memories", "update_memory", "delete_memory"})
-READ_ONLY_TOOLS = frozenset({"recall", "get_memories"})
+TOOL_NAMES = frozenset(
+    {"remember", "recall", "get_memories", "get_memory", "update_memory", "delete_memory"}
+)
+READ_ONLY_TOOLS = frozenset({"recall", "get_memories", "get_memory"})
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -154,7 +156,7 @@ def build_server(
             call, because loading the embedding models can take longer than a host is
             willing to wait for the MCP handshake.
         allowed_tools: Optional explicit allowlist restricting exposed tools.
-        read_only: Expose only read tools (``recall``, ``get_memories``).
+        read_only: Expose only read tools (``recall``, ``get_memories``, ``get_memory``).
     """
     if not user_id.strip():
         raise ValueError("user_id must not be empty")
@@ -203,8 +205,8 @@ def build_server(
                     "that the memory is missing. The server log has the details."
                 ) from exc
 
-    def require_owned(client: Any, memory_id: str) -> None:
-        """Fail unless the memory exists and belongs to this server's user.
+    def require_owned(client: Any, memory_id: str) -> Memory:
+        """Return the memory or fail with one indistinguishable not-found error.
 
         ``MemoryClient.update_memory`` does not check ownership itself. A missing memory
         and another user's memory give the same error, so ids cannot be probed.
@@ -218,6 +220,7 @@ def build_server(
         memory = client.get_memory(memory_id, raise_on_error=True)
         if memory is None or memory.user_id != user_id:
             raise not_found
+        return memory
 
     server: MCPServer[Any] = MCPServer("hippocampai", instructions=INSTRUCTIONS)
 
@@ -308,6 +311,13 @@ def build_server(
                 user_id=user_id, filters=filters, limit=limit, raise_on_error=True
             )
         return [MemoryRecord.from_memory(memory) for memory in memories]
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+    def get_memory(memory_id: MemoryId) -> MemoryRecord:
+        """Fetch one memory by id; only memories owned by this server's user are visible."""
+        with engine() as client:
+            memory = require_owned(client, memory_id)
+        return MemoryRecord.from_memory(memory)
 
     @server.tool(
         annotations=ToolAnnotations(
@@ -448,7 +458,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         "--read-only",
         action="store_true",
         default=os.getenv(ENV_READ_ONLY, "false").lower() == "true",
-        help="Expose only recall and get_memories tools.",
+        help="Expose only recall, get_memories and get_memory tools.",
     )
     parser.add_argument(
         "--allowed-tools",

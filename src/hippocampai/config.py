@@ -73,6 +73,12 @@ class Config(BaseSettings):
     jobs_max_concurrency: int = Field(
         default=1, gt=0, le=100, validation_alias="JOBS_MAX_CONCURRENCY"
     )
+    jobs_lease_recovery_seconds: float = Field(
+        default=30.0, gt=0, validation_alias="JOBS_LEASE_RECOVERY_SECONDS"
+    )
+    jobs_max_pending: int = Field(
+        default=10_000, ge=1, le=1_000_000, validation_alias="JOBS_MAX_PENDING"
+    )
     reconciliation_interval_seconds: int = Field(
         default=300, gt=0, validation_alias="RECONCILIATION_INTERVAL_SECONDS"
     )
@@ -191,6 +197,15 @@ class Config(BaseSettings):
     span_index_embed_batch_chars: int = Field(
         default=8192, ge=256, le=1_000_000, validation_alias="SPAN_INDEX_EMBED_BATCH_CHARS"
     )
+    span_index_query_max_parents: int = Field(
+        default=24, ge=1, le=128, validation_alias="SPAN_INDEX_QUERY_MAX_PARENTS"
+    )
+    span_index_query_max_spans_per_parent: int = Field(
+        default=4, ge=1, le=16, validation_alias="SPAN_INDEX_QUERY_MAX_SPANS_PER_PARENT"
+    )
+    span_index_query_min_score: float = Field(
+        default=0.0, ge=0.0, le=1.0, validation_alias="SPAN_INDEX_QUERY_MIN_SCORE"
+    )
     query_max_chars: int = Field(
         default=4096, ge=64, le=32768, validation_alias="QUERY_MAX_CHARS"
     )
@@ -205,6 +220,18 @@ class Config(BaseSettings):
     )
     evidence_diversity_threshold: float = Field(
         default=0.98, ge=0.5, le=1.0, validation_alias="EVIDENCE_DIVERSITY_THRESHOLD"
+    )
+    retrieval_candidate_prune_limit: int = Field(
+        default=0, ge=0, le=5000, validation_alias="RETRIEVAL_CANDIDATE_PRUNE_LIMIT"
+    )
+    adaptive_rerank_escalation: bool = Field(
+        default=True, validation_alias="ADAPTIVE_RERANK_ESCALATION"
+    )
+    rerank_escalation_candidates: int = Field(
+        default=12, ge=1, le=64, validation_alias="RERANK_ESCALATION_CANDIDATES"
+    )
+    rerank_escalation_max_candidates: int = Field(
+        default=32, ge=1, le=128, validation_alias="RERANK_ESCALATION_MAX_CANDIDATES"
     )
     bm25_max_bytes: int = Field(
         default=64 * 1024 * 1024, ge=1024, validation_alias="BM25_MAX_BYTES"

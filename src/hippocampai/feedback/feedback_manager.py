@@ -106,11 +106,13 @@ class FeedbackManager:
         feedback_window_days: int = 90,
         half_life_days: int = 30,
         state_store: Optional[LifecycleStateStore] = None,
+        memory_validator: Optional[Any] = None,
     ) -> None:
         self.feedback_window_days = feedback_window_days
         self.half_life_days = half_life_days
         self._feedback: dict[str, list[FeedbackEvent]] = {}
         self._state_store = state_store
+        self._memory_validator = memory_validator
         if state_store is not None:
             try:
                 legacy = state_store.list(LEGACY_FEEDBACK_NAMESPACE)
@@ -128,6 +130,10 @@ class FeedbackManager:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Could not load persisted feedback: %s", type(exc).__name__)
 
+    def set_memory_validator(self, validator: Optional[Any]) -> None:
+        """Install a callback that rejects feedback for missing/tombstoned memories."""
+        self._memory_validator = validator
+
     def _read_events(self, memory_id: str) -> list[FeedbackEvent]:
         """Read current events from durable append-only storage (transactional snapshot)."""
         if self._state_store is not None:
@@ -143,6 +149,10 @@ class FeedbackManager:
                     events = _parse_events(rows)
                     self._feedback[memory_id] = events
                     return events
+                # Durable store is authoritative: another process may have
+                # deleted this memory's feedback, so do not serve stale cache.
+                self._feedback.pop(memory_id, None)
+                return []
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Could not read feedback for %s: %s", memory_id, type(exc).__name__)
         return list(self._feedback.get(memory_id, []))
@@ -170,6 +180,16 @@ class FeedbackManager:
         query: str = "",
     ) -> FeedbackEvent:
         """Append one feedback event atomically to the durable event log."""
+        validator = self._memory_validator
+        if callable(validator):
+            try:
+                valid = bool(validator(memory_id, user_id))
+            except Exception:  # noqa: BLE001 - fail closed for tombstoned/missing checks
+                valid = False
+            if not valid:
+                raise ValueError(
+                    f"Memory {memory_id} is missing, deleted, or not owned by {user_id}"
+                )
         score = _FEEDBACK_SCORES.get(feedback_type, 0.5)
         event = FeedbackEvent(
             memory_id=memory_id,
@@ -285,6 +305,18 @@ class FeedbackManager:
             events = [event for event in events if event.user_id == user_id]
         sorted_events = sorted(events, key=lambda e: e.timestamp, reverse=True)
         return sorted_events[:limit]
+
+    def get_user_feedback_events(
+        self, user_id: str, limit: int = 10000
+    ) -> list[FeedbackEvent]:
+        """Return all persisted feedback events owned by *user_id*, newest first."""
+        events = [
+            event
+            for event in self._all_persisted_events()
+            if event.user_id == user_id
+        ]
+        events.sort(key=lambda event: event.timestamp, reverse=True)
+        return events[:limit]
 
     def remove_memory(self, memory_id: str) -> bool:
         """Purge all feedback events for a deleted memory."""
