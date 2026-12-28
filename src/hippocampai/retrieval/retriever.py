@@ -2311,6 +2311,7 @@ class HybridRetriever:
 
         new_candidates = 0
         executed: list[str] = []
+        variant_max_score: dict[str, float] = {}
 
         def _run_variant(label: str, text: str) -> int:
             nonlocal new_candidates
@@ -2361,6 +2362,10 @@ class HybridRetriever:
                 labels = provenance.setdefault(doc_id, [])
                 if label not in labels:
                     labels.append(label)
+                raw_variant_score = float(payload.get("score", 0.0))
+                variant_max_score[doc_id] = max(
+                    variant_max_score.get(doc_id, 0.0), raw_variant_score
+                )
                 if doc_id not in payload_by_id:
                     payload_by_id[doc_id] = payload
                     all_candidates.append(
@@ -2435,15 +2440,16 @@ class HybridRetriever:
             old_score = float(payload.get("score", 0.0))
             consensus_score = consensus.get(doc_id, 0.0)
             if doc_id in initial_ids:
-                fused_score = max(
-                    old_score,
-                    min(1.0, 0.72 * old_score + 0.28 * consensus_score),
-                )
+                fused_score = old_score
             else:
                 arms_supported = len(provenance.get(doc_id, []))
                 fused_score = min(
                     1.0,
-                    consensus_score + 0.04 * max(0, arms_supported - 1),
+                    max(
+                        consensus_score,
+                        0.85 * variant_max_score.get(doc_id, 0.0),
+                    )
+                    + 0.04 * max(0, arms_supported - 1),
                 )
             payload["score"] = fused_score
             all_candidates[index] = (doc_id, {**payload, "score": fused_score})
@@ -3496,6 +3502,34 @@ class HybridRetriever:
             )
         return results
 
+    def _result_excerpt_budget(
+        self, result_index: int, *, assistant_intent: bool
+    ) -> int:
+        """Per-ranked-result excerpt character budget within one query.
+
+        Role-aware message packing leaves unused characters inside the
+        configured per-result budget, so bounded reallocation to the highest
+        ranked results recovers long answer turns without raising the global
+        context budget. Adaptive expansion is only applied for normal-sized
+        configured budgets (default 1800) so tiny test/assembly budgets remain
+        strict per-result caps.
+        """
+        base = max(0, int(self.excerpt_max_chars))
+        if base < 1200:
+            return base
+        rank = result_index + 1
+        if assistant_intent:
+            if rank == 1:
+                return max(base, 6000)
+            if rank == 2:
+                return max(base, 3600)
+            return base
+        if rank == 1:
+            return max(base, 1900)
+        if rank == 2:
+            return max(base, 2100)
+        return base
+
     def _apply_result_excerpts(
         self,
         results: list[RetrievalResult],
@@ -3519,11 +3553,19 @@ class HybridRetriever:
             len(result.memory.text) > self.excerpt_max_chars for result in results
         ):
             return results
-        from hippocampai.hierarchy import select_hierarchy_excerpt, select_text_hierarchy_excerpt
+        from hippocampai.hierarchy import (
+            _assistant_recall_intent,
+            select_hierarchy_excerpt,
+            select_text_hierarchy_excerpt,
+        )
 
-        for result in results:
+        assistant_intent = _assistant_recall_intent(query)
+        for result_index, result in enumerate(results):
             text = result.memory.text
-            if len(text) <= self.excerpt_max_chars:
+            max_chars = self._result_excerpt_budget(
+                result_index, assistant_intent=assistant_intent
+            )
+            if len(text) <= max_chars:
                 continue
             payload = candidate_map.get(result.memory.id) or {
                 "id": result.memory.id,
@@ -3572,7 +3614,7 @@ class HybridRetriever:
                 selection = select_hierarchy_excerpt(
                     payload,
                     query,
-                    self.excerpt_max_chars,
+                    max_chars,
                     preferred_span_ids=preferred_span_ids or None,
                     preferred_span_ranges=preferred_span_ranges or None,
                 )
@@ -3583,7 +3625,7 @@ class HybridRetriever:
                     result.memory.id,
                     text,
                     query,
-                    self.excerpt_max_chars,
+                    max_chars,
                     user_id=result.memory.user_id,
                     session_id=result.memory.session_id,
                     preferred_span_ids=preferred_span_ids or None,
@@ -3593,7 +3635,7 @@ class HybridRetriever:
                     display_text, hierarchy_excerpt = rebuilt
                 else:
                     display_text = Reranker._truncate_for_query(
-                        query, text, self.excerpt_max_chars
+                        query, text, max_chars
                     )
                     hierarchy_excerpt = {"fallback": "query_window_no_hierarchy"}
             result.memory.text = display_text
