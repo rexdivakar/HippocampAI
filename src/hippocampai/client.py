@@ -345,6 +345,27 @@ class MemoryClient:
             evidence_diversity_threshold=float(
                 getattr(self.config, "evidence_diversity_threshold", 0.98)
             ),
+            facts_collection_weight=float(
+                getattr(self.config, "retrieval_facts_weight", 1.0)
+            ),
+            prefs_collection_weight=float(
+                getattr(self.config, "retrieval_prefs_weight", 1.0)
+            ),
+            span_sync_mode=str(
+                getattr(self.config, "span_index_sync_mode", "background")
+            ),
+            span_sync_queue_size=int(
+                getattr(self.config, "span_index_sync_queue_size", 64)
+            ),
+            span_sync_max_batches=int(
+                getattr(self.config, "span_index_sync_max_batches", 2)
+            ),
+            span_sync_step_budget_ms=int(
+                getattr(self.config, "span_index_sync_step_budget_ms", 500)
+            ),
+            span_sync_wait_timeout_ms=int(
+                getattr(self.config, "span_index_sync_wait_timeout_ms", 0)
+            ),
             # graph_retriever and feedback_manager are wired after their initialization below
         )
         coordinator = getattr(self, "mutation_coordinator", None)

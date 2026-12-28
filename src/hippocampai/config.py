@@ -164,6 +164,33 @@ class Config(BaseSettings):
     span_vector_min_span_chars: int = Field(
         default=1, ge=1, validation_alias="SPAN_VECTOR_MIN_SPAN_CHARS"
     )
+    span_index_coordination_backend: Literal["auto", "sqlite", "postgres"] = Field(
+        default="auto", validation_alias="SPAN_INDEX_COORDINATION_BACKEND"
+    )
+    span_index_sync_mode: Literal["background", "sync", "off"] = Field(
+        default="background", validation_alias="SPAN_INDEX_SYNC_MODE"
+    )
+    span_index_sync_queue_size: int = Field(
+        default=64, ge=1, le=1024, validation_alias="SPAN_INDEX_SYNC_QUEUE_SIZE"
+    )
+    span_index_sync_max_batches: int = Field(
+        default=2, ge=1, le=64, validation_alias="SPAN_INDEX_SYNC_MAX_BATCHES"
+    )
+    span_index_sync_step_budget_ms: int = Field(
+        default=500, ge=10, le=60000, validation_alias="SPAN_INDEX_SYNC_STEP_BUDGET_MS"
+    )
+    span_index_sync_wait_timeout_ms: int = Field(
+        default=0, ge=0, le=60000, validation_alias="SPAN_INDEX_SYNC_WAIT_TIMEOUT_MS"
+    )
+    span_index_rebuild_page_size: int = Field(
+        default=64, ge=1, le=2048, validation_alias="SPAN_INDEX_REBUILD_PAGE_SIZE"
+    )
+    span_index_embed_batch_spans: int = Field(
+        default=64, ge=1, le=2048, validation_alias="SPAN_INDEX_EMBED_BATCH_SPANS"
+    )
+    span_index_embed_batch_chars: int = Field(
+        default=8192, ge=256, le=1_000_000, validation_alias="SPAN_INDEX_EMBED_BATCH_CHARS"
+    )
     query_max_chars: int = Field(
         default=4096, ge=64, le=32768, validation_alias="QUERY_MAX_CHARS"
     )
@@ -254,6 +281,12 @@ class Config(BaseSettings):
     retrieval_max_per_type: int = Field(default=0, ge=0, validation_alias="RETRIEVAL_MAX_PER_TYPE")
     retrieval_excerpt_max_chars: int = Field(
         default=1800, ge=0, validation_alias="RETRIEVAL_EXCERPT_MAX_CHARS"
+    )
+    retrieval_facts_weight: float = Field(
+        default=1.0, ge=0.1, le=4.0, validation_alias="RETRIEVAL_FACTS_WEIGHT"
+    )
+    retrieval_prefs_weight: float = Field(
+        default=1.0, ge=0.1, le=4.0, validation_alias="RETRIEVAL_PREFS_WEIGHT"
     )
     rerank_max_candidates: int = Field(default=100, ge=0, validation_alias="RERANK_MAX_CANDIDATES")
     rerank_balanced_max_candidates: int = Field(

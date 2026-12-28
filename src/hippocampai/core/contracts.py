@@ -45,6 +45,16 @@ class RetrievalSettings:
     multi_hop_max_subqueries: int = 3
     multi_hop_entity_hop: bool = True
     evidence_diversity_threshold: float = 0.98
+    facts_collection_weight: float = 1.0
+    prefs_collection_weight: float = 1.0
+    span_sync_mode: str = "background"
+    span_sync_queue_size: int = 64
+    span_sync_max_batches: int = 2
+    span_sync_step_budget_ms: int = 500
+    span_sync_wait_timeout_ms: int = 0
+    span_rebuild_page_size: int = 64
+    span_embed_batch_spans: int = 64
+    span_embed_batch_chars: int = 8192
     weights: dict[str, float] | None = None
     half_lives: dict[str, int] | None = None
 
@@ -75,6 +85,13 @@ class RetrievalSettings:
             "multi_hop_max_subqueries": self.multi_hop_max_subqueries,
             "multi_hop_entity_hop": self.multi_hop_entity_hop,
             "evidence_diversity_threshold": self.evidence_diversity_threshold,
+            "facts_collection_weight": self.facts_collection_weight,
+            "prefs_collection_weight": self.prefs_collection_weight,
+            "span_sync_mode": self.span_sync_mode,
+            "span_sync_queue_size": self.span_sync_queue_size,
+            "span_sync_max_batches": self.span_sync_max_batches,
+            "span_sync_step_budget_ms": self.span_sync_step_budget_ms,
+            "span_sync_wait_timeout_ms": self.span_sync_wait_timeout_ms,
             "weights": self.weights,
             "half_lives": self.half_lives,
         }
@@ -115,6 +132,25 @@ class RetrievalSettings:
             evidence_diversity_threshold=float(
                 getattr(config, "evidence_diversity_threshold", 0.98)
             ),
+            facts_collection_weight=float(
+                getattr(config, "retrieval_facts_weight", 1.0)
+            ),
+            prefs_collection_weight=float(
+                getattr(config, "retrieval_prefs_weight", 1.0)
+            ),
+            span_sync_mode=str(getattr(config, "span_index_sync_mode", "background")),
+            span_sync_queue_size=int(
+                getattr(config, "span_index_sync_queue_size", 64)
+            ),
+            span_sync_max_batches=int(
+                getattr(config, "span_index_sync_max_batches", 2)
+            ),
+            span_sync_step_budget_ms=int(
+                getattr(config, "span_index_sync_step_budget_ms", 500)
+            ),
+            span_sync_wait_timeout_ms=int(
+                getattr(config, "span_index_sync_wait_timeout_ms", 0)
+            ),
             weights=weights,
             half_lives=half_lives,
         )
@@ -131,6 +167,15 @@ class SpanIndexSettings:
     collection: str | None = None
     model_id: str | None = None
     min_span_chars: int = 1
+    sync_mode: str = "background"
+    sync_queue_size: int = 64
+    sync_max_batches: int = 2
+    sync_step_budget_ms: int = 500
+    sync_wait_timeout_ms: int = 0
+    rebuild_page_size: int = 64
+    embed_batch_spans: int = 64
+    embed_batch_chars: int = 8192
+    coordination_backend: str = "auto"
 
     @classmethod
     def from_config(cls, config: Any) -> "SpanIndexSettings":
@@ -142,6 +187,21 @@ class SpanIndexSettings:
             collection=getattr(config, "span_vector_collection", None),
             model_id=getattr(config, "span_vector_model_id", None),
             min_span_chars=int(getattr(config, "span_vector_min_span_chars", 1) or 1),
+            sync_mode=str(getattr(config, "span_index_sync_mode", "background")),
+            sync_queue_size=int(getattr(config, "span_index_sync_queue_size", 64)),
+            sync_max_batches=int(getattr(config, "span_index_sync_max_batches", 2)),
+            sync_step_budget_ms=int(
+                getattr(config, "span_index_sync_step_budget_ms", 500)
+            ),
+            sync_wait_timeout_ms=int(
+                getattr(config, "span_index_sync_wait_timeout_ms", 0)
+            ),
+            rebuild_page_size=int(getattr(config, "span_index_rebuild_page_size", 64)),
+            embed_batch_spans=int(getattr(config, "span_index_embed_batch_spans", 64)),
+            embed_batch_chars=int(getattr(config, "span_index_embed_batch_chars", 8192)),
+            coordination_backend=str(
+                getattr(config, "span_index_coordination_backend", "auto")
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -153,6 +213,15 @@ class SpanIndexSettings:
             "collection": self.collection,
             "model_id": self.model_id,
             "min_span_chars": self.min_span_chars,
+            "sync_mode": self.sync_mode,
+            "sync_queue_size": self.sync_queue_size,
+            "sync_max_batches": self.sync_max_batches,
+            "sync_step_budget_ms": self.sync_step_budget_ms,
+            "sync_wait_timeout_ms": self.sync_wait_timeout_ms,
+            "rebuild_page_size": self.rebuild_page_size,
+            "embed_batch_spans": self.embed_batch_spans,
+            "embed_batch_chars": self.embed_batch_chars,
+            "coordination_backend": self.coordination_backend,
         }
 
 
@@ -258,10 +327,17 @@ class EngineSettings:
             "rerank_max_pair_tokens": retrieval.rerank_max_pair_tokens,
             "rerank_pre_confidence_threshold": retrieval.rerank_pre_confidence_threshold,
             "query_max_chars": retrieval.query_max_chars,
+            "span_sync_mode": retrieval.span_sync_mode,
+            "span_sync_queue_size": retrieval.span_sync_queue_size,
+            "span_sync_max_batches": retrieval.span_sync_max_batches,
+            "span_sync_step_budget_ms": retrieval.span_sync_step_budget_ms,
+            "span_sync_wait_timeout_ms": retrieval.span_sync_wait_timeout_ms,
             "query_max_tokens": retrieval.query_max_tokens,
             "multi_hop_max_subqueries": retrieval.multi_hop_max_subqueries,
             "multi_hop_entity_hop": retrieval.multi_hop_entity_hop,
             "evidence_diversity_threshold": retrieval.evidence_diversity_threshold,
+            "facts_collection_weight": retrieval.facts_collection_weight,
+            "prefs_collection_weight": retrieval.prefs_collection_weight,
             "profile": retrieval.profile,
             "enable_reranking": self.enable_reranking,
             "max_concurrent_ingestions": self.max_concurrent_ingestions,

@@ -230,6 +230,13 @@ class MemoryManagementService:
         multi_hop_max_subqueries: int = 3,
         multi_hop_entity_hop: bool = True,
         evidence_diversity_threshold: float = 0.98,
+        facts_collection_weight: float = 1.0,
+        prefs_collection_weight: float = 1.0,
+        span_sync_mode: str = "background",
+        span_sync_queue_size: int = 64,
+        span_sync_max_batches: int = 2,
+        span_sync_step_budget_ms: int = 500,
+        span_sync_wait_timeout_ms: int = 0,
         max_memory_text_chars: int = 1_000_000,
     ):
         """
@@ -316,6 +323,13 @@ class MemoryManagementService:
             multi_hop_max_subqueries=multi_hop_max_subqueries,
             multi_hop_entity_hop=multi_hop_entity_hop,
             evidence_diversity_threshold=evidence_diversity_threshold,
+            facts_collection_weight=facts_collection_weight,
+            prefs_collection_weight=prefs_collection_weight,
+            span_sync_mode=span_sync_mode,
+            span_sync_queue_size=span_sync_queue_size,
+            span_sync_max_batches=span_sync_max_batches,
+            span_sync_step_budget_ms=span_sync_step_budget_ms,
+            span_sync_wait_timeout_ms=span_sync_wait_timeout_ms,
         )
         self.span_index = span_index
         self.max_memory_text_chars = max(1, int(max_memory_text_chars))

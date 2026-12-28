@@ -170,6 +170,7 @@ class SemanticCategorizer:
         max_tags: int = 5,
         *,
         text_lower: Optional[str] = None,
+        token_words: Optional[list[str]] = None,
     ) -> list[str]:
         """Suggest tags for a memory based on content analysis.
 
@@ -185,8 +186,13 @@ class SemanticCategorizer:
             text_lower = memory.text.lower()
         suggested = set()
 
-        # Extract keywords (nouns, important words)
-        words = _WORD_RE.findall(text_lower)
+        # Extract keywords (nouns, important words). Callers that already
+        # tokenized the text for category hints can pass token_words to avoid a
+        # second full-document regex scan.
+        if token_words is not None:
+            words = [word for word in token_words if len(word) >= 4]
+        else:
+            words = _WORD_RE.findall(text_lower)
         word_counts = Counter(words)
 
         # Add most common meaningful words
@@ -232,7 +238,11 @@ Tags:"""
             return []
 
     def assign_category(
-        self, memory: Memory, *, text_lower: Optional[str] = None
+        self,
+        memory: Memory,
+        *,
+        text_lower: Optional[str] = None,
+        token_words: Optional[list[str]] = None,
     ) -> MemoryType:
         """Auto-assign or refine memory category.
 
@@ -249,7 +259,11 @@ Tags:"""
         # Score each precompiled category pattern (same order and regex
         # semantics as the inline patterns, avoiding repeated re compilation).
         scores: dict[MemoryType, int] = defaultdict(int)
-        word_hints_present = set(_WORD_TOKEN_RE.findall(text_lower))
+        word_hints_present = (
+            set(token_words)
+            if token_words is not None
+            else set(_WORD_TOKEN_RE.findall(text_lower))
+        )
         for category, patterns in _CATEGORY_PATTERNS:
             hints = _CATEGORY_PATTERN_WORD_HINTS.get(category, ())
             for index, pattern in enumerate(patterns):
@@ -521,9 +535,12 @@ Category (respond with only the category name):"""
         enriched = memory.model_copy(deep=False)
         enriched.tags = list(memory.tags)
         enriched.metadata = dict(memory.metadata)
+        token_words = _WORD_TOKEN_RE.findall(text_lower)
 
         # Always verify/correct category using pattern-based detection
-        suggested_type = self.assign_category(memory, text_lower=text_lower)
+        suggested_type = self.assign_category(
+            memory, text_lower=text_lower, token_words=token_words
+        )
 
         # Apply the suggested type if it's different from current type
         # Pattern-based detection is more accurate than user-provided type
@@ -537,10 +554,14 @@ Category (respond with only the category name):"""
         # Use enriched memory so tags reflect the corrected type; reuse the
         # single lowercase pass computed above.
         if not enriched.tags:
-            enriched.tags = self.suggest_tags(enriched, text_lower=text_lower)
+            enriched.tags = self.suggest_tags(
+                enriched, text_lower=text_lower, token_words=token_words
+            )
         else:
             # Add additional suggested tags
-            suggested = self.suggest_tags(enriched, text_lower=text_lower)
+            suggested = self.suggest_tags(
+                enriched, text_lower=text_lower, token_words=token_words
+            )
             existing_tags = set(enriched.tags)
             new_tags = [tag for tag in suggested if tag not in existing_tags]
             enriched.tags.extend(new_tags[:3])  # Add up to 3 new tags

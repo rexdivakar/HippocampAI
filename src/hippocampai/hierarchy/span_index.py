@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 SPAN_VECTOR_BACKEND_QDRANT = "qdrant"
 SPAN_VECTOR_BACKEND_SQLITE = "sqlite"
-SPAN_INDEX_SCHEMA_VERSION = 1
+SPAN_INDEX_SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,7 @@ class SpanVectorHit:
     char_start: int
     char_end: int
     text_sha256: str
+    index_generation: int
     score: float
 
     def to_dict(self, *, root_node_id: Optional[str] = None) -> dict[str, Any]:
@@ -76,6 +77,7 @@ class SpanVectorHit:
             "char_start": self.char_start,
             "char_end": self.char_end,
             "text_sha256": self.text_sha256,
+            "index_generation": self.index_generation,
             "score": round(self.score, 6),
             "root_node_id": root_node_id or f"memory:{self.memory_id}",
             "offset_unit": "character",
@@ -456,6 +458,7 @@ class SpanVectorIndex:
                     char_start=int(row["char_start"]),
                     char_end=int(row["char_end"]),
                     text_sha256=str(row["text_sha256"]),
+                    index_generation=0,
                     score=score,
                 )
             )
@@ -506,6 +509,171 @@ class SpanVectorIndex:
 # ---------------------------------------------------------------------------
 
 
+class _SpanSyncScheduler:
+    """Bounded coalescing background worker for child-span index sync.
+
+    Recall never blocks on embedding/rebuild work when background mode is
+    selected: callers enqueue a coalesced per-scope task and immediately use
+    parent retrieval as the deterministic fallback until the scope is ready.
+    """
+
+    def __init__(
+        self,
+        max_queue: int = 64,
+        max_batches: int = 2,
+        step_budget_seconds: float = 0.5,
+    ) -> None:
+        import heapq
+
+        self._heapq = heapq
+        self.max_queue = max(1, int(max_queue))
+        self.max_batches = max(1, int(max_batches))
+        self.step_budget_seconds = max(0.01, float(step_budget_seconds))
+        self._lock = threading.RLock()
+        self._condition = threading.Condition(self._lock)
+        self._heap: list[tuple[int, int, str, Callable[[], dict[str, Any]]]] = []
+        self._queued_keys: set[str] = set()
+        self._active_key: Optional[str] = None
+        self._seq = 0
+        self._stop = False
+        self._thread: Optional[threading.Thread] = None
+        self.stats: dict[str, Any] = {
+            "queued": 0,
+            "running": 0,
+            "completed": 0,
+            "failed": 0,
+            "dropped": 0,
+            "coalesced": 0,
+            "requeued": 0,
+            "last_error": None,
+            "last_sync_at": None,
+        }
+
+    def _ensure_started_locked(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop = False
+        self._thread = threading.Thread(
+            target=self._run,
+            name="hippocampai-span-sync",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def submit(
+        self,
+        key: str,
+        priority: int,
+        task_fn: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        with self._condition:
+            self._ensure_started_locked()
+            if key == self._active_key or key in self._queued_keys:
+                self.stats["coalesced"] += 1
+                return {"scheduled": False, "coalesced": True}
+            if len(self._heap) >= self.max_queue:
+                # Keep higher-priority/newer scopes; drop the lowest-priority
+                # queued task (or the new task when it is lower priority).
+                victim_index = min(
+                    range(len(self._heap)),
+                    key=lambda idx: (-self._heap[idx][0], -self._heap[idx][1]),
+                )
+                victim = self._heap[victim_index]
+                victim_priority = -victim[0]
+                if victim_priority >= int(priority):
+                    self.stats["dropped"] += 1
+                    return {"scheduled": False, "dropped_scope": True}
+                self._heap.pop(victim_index)
+                self._heapq.heapify(self._heap)
+                self._queued_keys.discard(victim[2])
+                self.stats["dropped"] += 1
+            self._queued_keys.add(key)
+            self._seq += 1
+            self._heapq.heappush(
+                self._heap, (-int(priority), self._seq, key, task_fn)
+            )
+            self.stats["queued"] = len(self._heap)
+            self._condition.notify()
+            return {"scheduled": True, "coalesced": False}
+
+    def _run(self) -> None:
+        while True:
+            with self._condition:
+                while not self._heap and not self._stop:
+                    self._condition.wait(timeout=0.5)
+                if self._stop and not self._heap:
+                    self._active_key = None
+                    self.stats["running"] = 0
+                    self._condition.notify_all()
+                    return
+                _neg_priority, _seq, key, task_fn = self._heapq.heappop(self._heap)
+                self._queued_keys.discard(key)
+                self._active_key = key
+                self.stats["running"] = 1
+                self.stats["queued"] = len(self._heap)
+            result: Optional[dict[str, Any]] = None
+            error: Optional[str] = None
+            try:
+                result = task_fn() or {}
+            except Exception as exc:  # noqa: BLE001 - background task failure is isolated
+                error = f"{type(exc).__name__}: {exc}"
+            with self._condition:
+                self._active_key = None
+                self.stats["running"] = 0
+                if error is not None:
+                    self.stats["failed"] += 1
+                    self.stats["last_error"] = error[:500]
+                    logger.warning("Background span index sync failed: %s", error)
+                else:
+                    self.stats["completed"] += 1
+                    self.stats["last_sync_at"] = time.strftime(
+                        "%Y-%m-%dT%H:%M:%SZ", time.gmtime()
+                    )
+                    self.stats["last_error"] = None
+                    current_result = result if isinstance(result, dict) else {}
+                    if current_result.get("more_work") and not self._stop:
+                        priority = int(current_result.get("priority") or 1)
+                        self.stats["requeued"] += 1
+                        if len(self._heap) < self.max_queue:
+                            self._queued_keys.add(key)
+                            self._seq += 1
+                            self._heapq.heappush(
+                                self._heap,
+                                (-priority, self._seq, key, task_fn),
+                            )
+                            self.stats["queued"] = len(self._heap)
+                self._condition.notify_all()
+            # Cooperative fairness yield between background sync batches.
+            time.sleep(0.001)
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                **self.stats,
+                "queued": len(self._heap),
+                "running": 1 if self._active_key else 0,
+                "max_queue": self.max_queue,
+            }
+
+    def wait_until_idle(self, timeout: float = 5.0) -> bool:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._condition:
+            while self._heap or self._active_key:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._condition.wait(timeout=min(remaining, 0.1))
+            return True
+
+    def shutdown(self, timeout: float = 2.0) -> None:
+        with self._condition:
+            self._stop = True
+            self._condition.notify_all()
+            thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=max(0.1, float(timeout)))
+
+
 class QdrantSpanVectorIndex:
     """Tenant-filtered Qdrant ANN index for independently searchable child spans."""
 
@@ -526,6 +694,12 @@ class QdrantSpanVectorIndex:
         ef_construction: Optional[int] = None,
         ef_search: Optional[int] = None,
         indexing_threshold: Optional[int] = None,
+        rebuild_page_size: int = 64,
+        embed_batch_spans: int = 64,
+        embed_batch_chars: int = 8192,
+        sync_queue_size: int = 64,
+        sync_max_batches: int = 2,
+        sync_step_budget_seconds: float = 0.5,
     ) -> None:
         self.qdrant = qdrant_store
         client = getattr(qdrant_store, "client", None)
@@ -562,6 +736,14 @@ class QdrantSpanVectorIndex:
             else getattr(qdrant_store, "indexing_threshold", 1000)
         )
         self.indexing_threshold = int(threshold or 0)
+        self.rebuild_page_size = max(1, int(rebuild_page_size))
+        self.embed_batch_spans = max(1, int(embed_batch_spans))
+        self.embed_batch_chars = max(256, int(embed_batch_chars))
+        self.sync_queue_size = max(1, int(sync_queue_size))
+        self.sync_max_batches = max(1, int(sync_max_batches))
+        self.sync_step_budget_seconds = max(0.01, float(sync_step_budget_seconds))
+        self._scheduler: Optional[_SpanSyncScheduler] = None
+        self._scheduler_lock = threading.Lock()
         if state_store is not None:
             self.state = state_store
             self._owns_state = False
@@ -637,6 +819,7 @@ class QdrantSpanVectorIndex:
             ("model_id", PayloadSchemaType.KEYWORD),
             ("dimension", PayloadSchemaType.INTEGER),
             ("schema_version", PayloadSchemaType.INTEGER),
+            ("index_generation", PayloadSchemaType.INTEGER),
         ):
             try:
                 self.client.create_payload_index(
@@ -703,6 +886,7 @@ class QdrantSpanVectorIndex:
         span_ids: Optional[Sequence[str]] = None,
         include_signature: bool = False,
         exclude_span_ids: Optional[Sequence[str]] = None,
+        index_generation: Optional[int] = None,
     ) -> Any:
         from qdrant_client.models import FieldCondition, Filter, MatchAny
 
@@ -719,6 +903,8 @@ class QdrantSpanVectorIndex:
             must.append(
                 self._condition("schema_version", SPAN_INDEX_SCHEMA_VERSION)
             )
+        if index_generation is not None:
+            must.append(self._condition("index_generation", int(index_generation)))
         must_not: Optional[list[Any]] = None
         if exclude_span_ids:
             must_not = [
@@ -767,7 +953,14 @@ class QdrantSpanVectorIndex:
             span_collection=self.span_collection,
             model_id=self.model_id,
             dimension=self.dimension,
+            schema_version=SPAN_INDEX_SCHEMA_VERSION,
         )
+
+    def _published_generation(self, user_id: str, collection: str) -> int:
+        state = self.state.get_scope_state(
+            user_id, collection, backend=SPAN_VECTOR_BACKEND_QDRANT
+        )
+        return int(state["published_generation"]) if state is not None else 0
 
     def _purge_scope_points(self, user_id: str, collection: Optional[str] = None) -> int:
         query_filter = self._span_filter(user_id, collection=collection)
@@ -802,6 +995,7 @@ class QdrantSpanVectorIndex:
         collection: str,
         memory_id: str,
         span_id: str,
+        generation: int = 0,
     ) -> str:
         return str(
             uuid.uuid5(
@@ -816,6 +1010,7 @@ class QdrantSpanVectorIndex:
                         span_id,
                         self.model_id,
                         str(self.dimension),
+                        str(int(generation)),
                     )
                 ),
             )
@@ -832,6 +1027,7 @@ class QdrantSpanVectorIndex:
         vectors: Sequence[Any],
         *,
         now: str,
+        generation: int = 0,
     ) -> list[Any]:
         from qdrant_client.models import PointStruct
 
@@ -878,6 +1074,7 @@ class QdrantSpanVectorIndex:
                 "dimension": self.dimension,
                 "model_id": self.model_id,
                 "schema_version": SPAN_INDEX_SCHEMA_VERSION,
+                "index_generation": int(generation),
                 "root_node_id": provenance_base["root_node_id"],
                 "session_node_id": provenance_base.get("session_node_id"),
                 "node_type": item.get("node_type"),
@@ -888,12 +1085,15 @@ class QdrantSpanVectorIndex:
                     "span_index": span_index,
                     "node_type": item.get("node_type"),
                     "speaker": item.get("speaker"),
+                    "index_generation": int(generation),
                     "indexed_at": now,
                 },
             }
             points.append(
                 PointStruct(
-                    id=self._point_id(user_id, collection, memory_id, span_id),
+                    id=self._point_id(
+                        user_id, collection, memory_id, span_id, generation
+                    ),
                     vector=vector.tolist(),
                     payload=payload,
                 )
@@ -915,18 +1115,32 @@ class QdrantSpanVectorIndex:
         collection: str,
         memory_id: str,
         points: list[Any],
+        *,
+        generation: Optional[int] = None,
+        lease_guard: Optional[Callable[[], Any]] = None,
     ) -> None:
-        # Delete old spans for this memory/signature before writing replacements
-        # so a partial crash leaves a missing derived index (repaired by outbox/
-        # reconciliation) rather than stale or duplicated spans.
+        # Generation-scoped delete + upsert. Rebuild workers write to a fresh
+        # unpublished generation so a kill between delete and upsert never
+        # destroys the currently published generation. Lease/fencing is checked
+        # immediately before each external Qdrant mutation.
+        target_generation = (
+            int(generation)
+            if generation is not None
+            else self._published_generation(user_id, collection)
+        )
+        if lease_guard is not None:
+            lease_guard()
         self._delete_by_filter(
             self._span_filter(
                 user_id,
                 collection=collection,
                 memory_id=memory_id,
                 include_signature=True,
+                index_generation=target_generation,
             )
         )
+        if lease_guard is not None:
+            lease_guard()
         self._upsert_points(points)
 
     # -- lifecycle API used by retriever --------------------------------------------
@@ -956,18 +1170,30 @@ class QdrantSpanVectorIndex:
         )
         self.last_sync["outbox_enqueued"] += 1
         try:
+            generation = self._published_generation(user_id, collection)
             now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             vectors = [embed_fn(piece) for _node, piece, _digest in entries]
             points = self._build_points(
-                user_id, collection, memory_id, text, hierarchy, entries, vectors, now=now
+                user_id,
+                collection,
+                memory_id,
+                text,
+                hierarchy,
+                entries,
+                vectors,
+                now=now,
+                generation=generation,
             )
-            self._replace_points(user_id, collection, memory_id, points)
+            self._replace_points(
+                user_id, collection, memory_id, points, generation=generation
+            )
             after = self._count_points(
                 self._span_filter(
                     user_id,
                     collection=collection,
                     memory_id=memory_id,
                     include_signature=True,
+                    index_generation=generation,
                 )
             )
             if after != len(points):
@@ -994,6 +1220,7 @@ class QdrantSpanVectorIndex:
         embed_many_fn: Callable[[list[str]], Any],
         *,
         min_chars: Optional[int] = None,
+        lease_guard: Optional[Callable[[], Any]] = None,
     ) -> dict[tuple[str, str, str], int]:
         if not items:
             return {}
@@ -1030,7 +1257,11 @@ class QdrantSpanVectorIndex:
             )
             self.last_sync["outbox_enqueued"] += 1
         try:
+            if lease_guard is not None:
+                lease_guard()
             vectors = embed_many_fn(all_pieces)
+            if lease_guard is not None:
+                lease_guard()
             if len(vectors) != len(all_pieces):
                 raise ValueError(
                     "span batch embedder returned unexpected vector count: "
@@ -1056,6 +1287,7 @@ class QdrantSpanVectorIndex:
                 operation_id = operation_ids[index]
                 item_vectors = list(vectors[cursor : cursor + len(entries)])
                 cursor += len(entries)
+                generation = self._published_generation(user_id, collection)
                 points = self._build_points(
                     user_id,
                     collection,
@@ -1065,15 +1297,24 @@ class QdrantSpanVectorIndex:
                     entries,
                     item_vectors,
                     now=now,
+                    generation=generation,
                 )
                 try:
-                    self._replace_points(user_id, collection, memory_id, points)
+                    self._replace_points(
+                        user_id,
+                        collection,
+                        memory_id,
+                        points,
+                        generation=generation,
+                        lease_guard=lease_guard,
+                    )
                     after = self._count_points(
                         self._span_filter(
                             user_id,
                             collection=collection,
                             memory_id=memory_id,
                             include_signature=True,
+                            index_generation=generation,
                         )
                     )
                     if after != len(points):
@@ -1210,6 +1451,7 @@ class QdrantSpanVectorIndex:
         collection: Optional[str] = None,
         *,
         enqueue_outbox: bool = True,
+        lease_guard: Optional[Callable[[], Any]] = None,
     ) -> int:
         targets = [collection] if collection is not None else list(self.parent_collections)
         operation_ids: list[tuple[str, str]] = []
@@ -1225,9 +1467,13 @@ class QdrantSpanVectorIndex:
                 )
                 self.last_sync["outbox_enqueued"] += 1
         try:
+            if lease_guard is not None:
+                lease_guard()
             removed, verified = self._delete_memory_internal(
                 user_id, memory_id, collection, record_verification=True
             )
+            if lease_guard is not None:
+                lease_guard()
             if not verified:
                 raise RuntimeError(
                     f"Span deletion verification failed for {user_id}/{memory_id}"
@@ -1269,16 +1515,22 @@ class QdrantSpanVectorIndex:
             )
         # Invalidate scope checkpoints for every user in this logical collection.
         with self.state._lock:
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             self.state._conn.execute(
                 "UPDATE span_sync_state SET applied_version = 0, initialized = 0, "
-                "lease_owner = NULL, lease_expires_at = NULL, "
+                "published_generation = 0, lease_owner = NULL, lease_expires_at = NULL, "
                 "fencing_token = fencing_token + 1, updated_at = ? "
                 "WHERE collection = ? AND backend = ?",
                 (
-                    time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    now_iso,
                     collection,
                     SPAN_VECTOR_BACKEND_QDRANT,
                 ),
+            )
+            self.state._conn.execute(
+                "UPDATE span_rebuild_jobs SET status = 'superseded', updated_at = ? "
+                "WHERE collection = ? AND backend = ?",
+                (now_iso, collection, SPAN_VECTOR_BACKEND_QDRANT),
             )
             self.state._conn.commit()
         return removed
@@ -1314,6 +1566,10 @@ class QdrantSpanVectorIndex:
             self._ensure_collection()
 
     def close(self) -> None:
+        scheduler = self._scheduler
+        if scheduler is not None:
+            scheduler.shutdown()
+            self._scheduler = None
         if self._owns_state:
             self.state.close()
 
@@ -1328,6 +1584,7 @@ class QdrantSpanVectorIndex:
                 span_collection=self.span_collection,
                 model_id=self.model_id,
                 dimension=self.dimension,
+                schema_version=SPAN_INDEX_SCHEMA_VERSION,
             )
             return True
         except SpanIndexModelMismatch:
@@ -1357,7 +1614,20 @@ class QdrantSpanVectorIndex:
         if not np.isfinite(norm) or norm <= 0:
             return []
         query = query / norm
-        if not self._signature_valid(user_id, collection):
+        # Validate and derive published generation atomically from durable state;
+        # if state is absent or signature/schema is stale, fall back to parent
+        # retrieval (search must never error on stale derived state).
+        try:
+            state = self.state.validate_scope_signature(
+                user_id,
+                collection,
+                backend=SPAN_VECTOR_BACKEND_QDRANT,
+                span_collection=self.span_collection,
+                model_id=self.model_id,
+                dimension=self.dimension,
+                schema_version=SPAN_INDEX_SCHEMA_VERSION,
+            )
+        except SpanIndexModelMismatch:
             existing_state = self.state.get_scope_state(
                 user_id, collection, backend=SPAN_VECTOR_BACKEND_QDRANT
             )
@@ -1373,13 +1643,17 @@ class QdrantSpanVectorIndex:
                     self.dimension,
                 )
             return []
+        published_generation = int(state.get("published_generation") or 0)
         if not self._collection_exists():
             return []
         from qdrant_client.http.exceptions import UnexpectedResponse
         from qdrant_client.models import SearchParams
 
         query_filter = self._span_filter(
-            user_id, collection=collection, include_signature=True
+            user_id,
+            collection=collection,
+            include_signature=True,
+            index_generation=published_generation,
         )
         try:
             response = self.client.query_points(
@@ -1406,6 +1680,7 @@ class QdrantSpanVectorIndex:
                 payload.get("model_id") != self.model_id
                 or int(payload.get("dimension", -1)) != self.dimension
                 or int(payload.get("schema_version", -1)) != SPAN_INDEX_SCHEMA_VERSION
+                or int(payload.get("index_generation", 0)) != published_generation
             ):
                 continue
             score = float(point.score)
@@ -1421,6 +1696,7 @@ class QdrantSpanVectorIndex:
                     char_start=int(payload.get("char_start", 0)),
                     char_end=int(payload.get("char_end", 0)),
                     text_sha256=str(payload.get("text_sha256") or ""),
+                    index_generation=published_generation,
                     score=score,
                 )
             )
@@ -1484,6 +1760,7 @@ class QdrantSpanVectorIndex:
             and state["span_collection"] == self.span_collection
             and state["model_id"] == self.model_id
             and state["dimension"] == self.dimension
+            and int(state.get("index_schema_version") or 1) == SPAN_INDEX_SCHEMA_VERSION
         )
         pending = self.state.list_outbox(
             status="pending", user_id=user_id, collection=collection, limit=10000
@@ -1504,6 +1781,22 @@ class QdrantSpanVectorIndex:
                 )
             except Exception:  # noqa: BLE001
                 lag = None
+        rebuild_job = self.state.get_rebuild_job(
+            user_id, collection, backend=SPAN_VECTOR_BACKEND_QDRANT
+        )
+        rebuild_active = bool(
+            rebuild_job
+            and rebuild_job.get("status") in {"running", "paused", "failed"}
+            and (
+                state is None
+                or int(rebuild_job.get("generation") or 0)
+                != int(state.get("published_generation") or 0)
+                or not bool(state.get("initialized"))
+            )
+        )
+        scheduler_status = self.sync_status()
+        sync_pending = int(scheduler_status.get("queued", 0) or 0)
+        sync_running = int(scheduler_status.get("running", 0) or 0)
         ready = bool(
             signature_ok
             and state is not None
@@ -1511,6 +1804,9 @@ class QdrantSpanVectorIndex:
             and not pending
             and not failed
             and not in_progress
+            and not rebuild_active
+            and sync_pending == 0
+            and sync_running == 0
             and (lag is None or lag == 0)
         )
         return {
@@ -1526,6 +1822,29 @@ class QdrantSpanVectorIndex:
             "span_collection": self.span_collection,
             "model_id": self.model_id,
             "dimension": self.dimension,
+            "schema_version": SPAN_INDEX_SCHEMA_VERSION,
+            "published_generation": int(state["published_generation"]) if state else 0,
+            "generation_counter": int(state["generation_counter"]) if state else 0,
+            "rebuild_active": rebuild_active,
+            "rebuild": (
+                {
+                    "status": rebuild_job["status"],
+                    "generation": rebuild_job["generation"],
+                    "cursor": rebuild_job["cursor"],
+                    "processed_docs": rebuild_job["processed_docs"],
+                    "processed_spans": rebuild_job["processed_spans"],
+                    "total_docs": rebuild_job["total_docs"],
+                    "last_error": rebuild_job["last_error"],
+                    "updated_at": rebuild_job["updated_at"],
+                }
+                if rebuild_job
+                else None
+            ),
+            "sync": scheduler_status,
+            "sync_pending": sync_pending,
+            "sync_running": sync_running,
+            "last_error": state["last_error"] if state else None,
+            "last_sync_at": state["last_sync_at"] if state else None,
             "collection_exists": self._collection_exists(),
             "fencing_token": int(state["fencing_token"]) if state else 0,
             "lease_owner": state["lease_owner"] if state else None,
@@ -1543,6 +1862,246 @@ class QdrantSpanVectorIndex:
         self._write_scope_signature(user_id, collection)
         return {"purged_points": purged, "scope": f"{user_id}/{collection}"}
 
+    # -- bounded streaming rebuild ---------------------------------------------------
+
+    @staticmethod
+    def _cursor_from_point(offset: Any) -> Optional[str]:
+        if offset is None:
+            return None
+        return json.dumps({"kind": "point", "offset": offset}, default=str)
+
+    @staticmethod
+    def _index_cursor(index: int) -> Optional[str]:
+        return json.dumps({"kind": "index", "index": int(index)})
+
+    @staticmethod
+    def _decode_cursor(cursor: Optional[str]) -> tuple[str, Any]:
+        if not cursor:
+            return "point", None
+        try:
+            parsed = json.loads(cursor)
+            if isinstance(parsed, dict):
+                if parsed.get("kind") == "index":
+                    return "index", int(parsed.get("index", 0))
+                return "point", parsed.get("offset")
+            return "point", parsed
+        except (ValueError, TypeError):
+            return "point", cursor
+
+    @staticmethod
+    def _point_to_doc(
+        point: Any, user_id: str
+    ) -> Optional[tuple[str, str, dict[str, Any]]]:
+        if isinstance(point, dict):
+            payload = point.get("payload")
+            point_id = point.get("id")
+        else:
+            payload = getattr(point, "payload", None)
+            point_id = getattr(point, "id", None)
+        if not isinstance(payload, dict) or payload.get("user_id") != user_id:
+            return None
+        if payload.get("is_deleted") or payload.get("is_archived"):
+            return None
+        if payload.get("retracted") or payload.get("quarantined"):
+            return None
+        metadata = payload.get("metadata")
+        if isinstance(metadata, dict):
+            if metadata.get("retracted") or metadata.get("quarantined"):
+                return None
+            trust = metadata.get("trust")
+            if isinstance(trust, dict) and trust.get("quarantined"):
+                return None
+            if metadata.get("lineage_invalid") or metadata.get("lineage_status") == "invalid":
+                return None
+        text = payload.get("text")
+        if not isinstance(text, str):
+            return None
+        hierarchy = payload.get("hierarchy")
+        if not isinstance(hierarchy, dict) and isinstance(metadata, dict):
+            hierarchy = metadata.get("hierarchy")
+        if not isinstance(hierarchy, dict):
+            return None
+        nodes = hierarchy.get("nodes")
+        if not isinstance(nodes, list) or len(nodes) < 2:
+            return None
+        memory_id = str(point_id or payload.get("id") or "")
+        if not memory_id:
+            return None
+        return memory_id, text, hierarchy
+
+    def _iter_scope_doc_pages(
+        self,
+        user_id: str,
+        collection: str,
+        *,
+        scroll_fn: Optional[Callable[[str, str], list[dict[str, Any]]]],
+        page_size: int,
+        start_cursor: Optional[str],
+    ) -> Any:
+        """Yield ``(docs, next_cursor, total_docs_hint)`` with bounded memory.
+
+        The default path uses Qdrant server-side offset pagination; custom
+        legacy scroll callbacks are sliced into the same bounded pages so
+        callers/tests retain the deterministic scroll hook without forcing
+        full-scope embeddings or writes into memory.
+        """
+        kind, offset = self._decode_cursor(start_cursor)
+        if scroll_fn is not None:
+            points = scroll_fn(collection, user_id) or []
+            start_index = int(offset) if kind == "index" and isinstance(offset, int) else 0
+            total = len(points)
+            for start in range(max(0, start_index), total, page_size):
+                chunk = points[start : start + page_size]
+                docs: list[tuple[str, str, dict[str, Any]]] = []
+                for point in chunk:
+                    doc = self._point_to_doc(point, user_id)
+                    if doc is not None:
+                        docs.append(doc)
+                next_index = start + len(chunk)
+                next_cursor = self._index_cursor(next_index) if next_index < total else None
+                yield docs, next_cursor, total
+            return
+        from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+        if not self._collection_exists_any(collection):
+            yield [], None, 0
+            return
+        query_filter = Filter(
+            must=[FieldCondition(key="user_id", match=MatchValue(value=user_id))]
+        )
+        qdrant_offset: Any = offset if kind == "point" else None
+        while True:
+            records, next_offset = self.client.scroll(
+                collection_name=collection,
+                scroll_filter=query_filter,
+                limit=page_size,
+                offset=qdrant_offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            docs = []
+            for point in records or []:
+                doc = self._point_to_doc(point, user_id)
+                if doc is not None:
+                    docs.append(doc)
+            cursor = self._cursor_from_point(next_offset)
+            yield docs, cursor, None
+            if next_offset is None or not records:
+                break
+            qdrant_offset = next_offset
+
+    def _collection_exists_any(self, collection: str) -> bool:
+        try:
+            return bool(self.client.collection_exists(collection))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _rebuild_active_parents(
+        self,
+        user_id: str,
+        collection: str,
+        docs: list[tuple[str, str, dict[str, Any]]],
+        tombstones: Optional[Any],
+    ) -> list[tuple[str, str, dict[str, Any]]]:
+        if not docs:
+            return docs
+        active: list[tuple[str, str, dict[str, Any]]] = []
+        for memory_id, text, hierarchy in docs:
+            if tombstones is not None and callable(
+                getattr(tombstones, "is_tombstoned", None)
+            ):
+                try:
+                    if tombstones.is_tombstoned(memory_id):
+                        continue
+                except Exception:  # noqa: BLE001
+                    pass
+            active.append((memory_id, text, hierarchy))
+        get_many = getattr(self.qdrant, "get_many", None)
+        if callable(get_many) and active:
+            try:
+                points = get_many(collection, [item[0] for item in active])
+                by_id = {
+                    str(point.get("id")): point.get("payload")
+                    for point in points or []
+                    if isinstance(point, dict) and isinstance(point.get("payload"), dict)
+                }
+                def _active_in_store(memory_id: str) -> bool:
+                    payload = by_id.get(memory_id)
+                    return isinstance(payload, dict) and self._payload_active(
+                        payload, user_id
+                    )
+
+                active = [item for item in active if _active_in_store(item[0])]
+            except Exception:  # noqa: BLE001
+                # Parent verification errors must not make rebuild publish
+                # unverifiable spans; fall back to per-document checks below.
+                verified: list[tuple[str, str, dict[str, Any]]] = []
+                for item in active:
+                    payload = self._fetch_parent(collection, item[0])
+                    if payload is not None and self._payload_active(payload, user_id):
+                        verified.append(item)
+                active = verified
+        return active
+
+    def _write_rebuild_batch(
+        self,
+        user_id: str,
+        collection: str,
+        generation: int,
+        batch: list[
+            tuple[str, str, dict[str, Any], list[tuple[dict[str, Any], str, str]]]
+        ],
+        embed_many_fn: Callable[[list[str]], Any],
+        lease_guard: Callable[[], Any],
+        tombstones: Optional[Any] = None,
+    ) -> int:
+        if not batch:
+            return 0
+        batch_docs = [(mid, text, hierarchy) for mid, text, hierarchy, _e in batch]
+        pieces = [piece for _mid, _text, _h, entries in batch for _n, piece, _d in entries]
+        lease_guard()
+        vectors = embed_many_fn(pieces)
+        if len(vectors) != len(pieces):
+            raise ValueError("span rebuild embedder returned wrong vector count")
+        lease_guard()
+        # Re-verify parent liveness after potentially slow embedding so a
+        # concurrent hard delete/correction cannot have child spans published.
+        still_active_ids = {
+            mid
+            for mid, _text, _h in self._rebuild_active_parents(
+                user_id, collection, batch_docs, tombstones
+            )
+        }
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        cursor = 0
+        indexed = 0
+        for memory_id, text, hierarchy, entries in batch:
+            item_vectors = list(vectors[cursor : cursor + len(entries)])
+            cursor += len(entries)
+            if memory_id not in still_active_ids:
+                continue
+            points = self._build_points(
+                user_id,
+                collection,
+                memory_id,
+                text,
+                hierarchy,
+                entries,
+                item_vectors,
+                now=now,
+                generation=generation,
+            )
+            self._replace_points(
+                user_id,
+                collection,
+                memory_id,
+                points,
+                generation=generation,
+                lease_guard=lease_guard,
+            )
+            indexed += len(points)
+        return indexed
+
     def rebuild_scope(
         self,
         user_id: str,
@@ -1553,12 +2112,22 @@ class QdrantSpanVectorIndex:
         scroll_fn: Optional[Callable[[str, str], list[dict[str, Any]]]] = None,
         lease_owner: Optional[str] = None,
         lease_seconds: float = 120.0,
+        page_size: Optional[int] = None,
+        max_pages: Optional[int] = None,
+        embed_batch_spans: Optional[int] = None,
+        embed_batch_chars: Optional[int] = None,
+        tombstones: Optional[Any] = None,
     ) -> dict[str, Any]:
-        """Rebuild one scope from parent Qdrant payloads with lease/fencing."""
+        """Stream a bounded, generation-aware rebuild and CAS-publish it.
+
+        The currently published generation remains visible while a new
+        generation is built. Pause/cancel/failure leave it intact; a failed or
+        paused job retains its cursor for idempotent resume. Stale workers lose
+        their lease/fencing token and can neither mutate visible points nor
+        publish.
+        """
         self._write_scope_signature(user_id, collection)
         owner = lease_owner or f"span-rebuild-{uuid.uuid4().hex[:12]}"
-        # Acquire the fenced scope lease before resetting state so concurrent
-        # rebuilds cannot interleave purge/write/checkpoint operations.
         token = self.state.acquire_scope_lease(
             user_id,
             collection,
@@ -1566,75 +2135,309 @@ class QdrantSpanVectorIndex:
             backend=SPAN_VECTOR_BACKEND_QDRANT,
             lease_seconds=lease_seconds,
         )
-        try:
-            self.state.invalidate_scope(
+
+        def lease_guard() -> None:
+            self.state.validate_scope_lease(
                 user_id,
                 collection,
-                backend=SPAN_VECTOR_BACKEND_QDRANT,
                 owner=owner,
                 fencing_token=token,
+                backend=SPAN_VECTOR_BACKEND_QDRANT,
             )
-            purged = self._purge_scope_points(user_id, collection)
-            docs = self._collect_scope_docs(
-                user_id, collection, scroll_fn=scroll_fn
+
+        page_limit = max(1, int(page_size or self.rebuild_page_size))
+        batch_span_limit = max(1, int(embed_batch_spans or self.embed_batch_spans))
+        batch_char_limit = max(256, int(embed_batch_chars or self.embed_batch_chars))
+        generation = 0
+        try:
+            job = self.state.claim_rebuild_job(
+                user_id,
+                collection,
+                owner=owner,
+                fencing_token=token,
+                backend=SPAN_VECTOR_BACKEND_QDRANT,
             )
-            entries_per_item: list[
-                tuple[str, str, dict[str, Any], list[tuple[dict[str, Any], str, str]]]
-            ] = []
-            all_pieces: list[str] = []
-            for memory_id, text, hierarchy in docs:
-                entries = SpanVectorIndex._prepare_entries(
-                    memory_id,
-                    text,
-                    hierarchy,
-                    min_chars=self.min_span_chars,
+            if job is None:
+                generation = self.state.begin_rebuild_generation(
+                    user_id,
+                    collection,
+                    owner=owner,
+                    fencing_token=token,
+                    backend=SPAN_VECTOR_BACKEND_QDRANT,
                 )
-                if not entries:
-                    continue
-                entries_per_item.append((memory_id, text, hierarchy, entries))
-                all_pieces.extend(piece for _node, piece, _digest in entries)
-            indexed = 0
-            if all_pieces:
-                # Rebuild writes directly without outbox rows; failures leave the
-                # scope uninitialized so readiness stays false and retry is safe.
-                vectors = embed_many_fn(all_pieces)
-                if len(vectors) != len(all_pieces):
-                    raise ValueError("span rebuild embedder returned wrong vector count")
-                cursor = 0
-                now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                for memory_id, text, hierarchy, entries in entries_per_item:
-                    item_vectors = list(vectors[cursor : cursor + len(entries)])
-                    cursor += len(entries)
-                    points = self._build_points(
-                        user_id,
-                        collection,
+                cursor: Optional[str] = None
+                processed_docs = 0
+                processed_spans = 0
+                resumed = False
+            else:
+                generation = int(job["generation"])
+                cursor = job.get("cursor")
+                processed_docs = int(job.get("processed_docs") or 0)
+                processed_spans = int(job.get("processed_spans") or 0)
+                resumed = True
+            pages = 0
+            indexed_spans = 0
+            indexed_memories = 0
+            total_docs: Optional[int] = None
+            for docs_page, next_cursor, total_hint in self._iter_scope_doc_pages(
+                user_id,
+                collection,
+                scroll_fn=scroll_fn,
+                page_size=page_limit,
+                start_cursor=cursor,
+            ):
+                current_job = self.state.get_rebuild_job(
+                    user_id, collection, backend=SPAN_VECTOR_BACKEND_QDRANT
+                )
+                if (
+                    current_job is None
+                    or int(current_job.get("generation") or -1) != generation
+                ):
+                    raise SpanIndexStateConflict(
+                        f"Span rebuild generation {generation} superseded for "
+                        f"{user_id}/{collection}"
+                    )
+                status = str(current_job.get("status") or "")
+                if status == "paused":
+                    return {
+                        "scope": f"{user_id}/{collection}",
+                        "paused": True,
+                        "generation": generation,
+                        "cursor": cursor,
+                        "processed_docs": processed_docs,
+                        "processed_spans": processed_spans,
+                        "total_docs": total_docs,
+                        "initialized": False,
+                    }
+                if status in {"cancelled", "superseded"}:
+                    if status == "cancelled":
+                        self._delete_by_filter(
+                            self._span_filter(
+                                user_id,
+                                collection=collection,
+                                index_generation=generation,
+                            )
+                        )
+                    return {
+                        "scope": f"{user_id}/{collection}",
+                        "cancelled": True,
+                        "generation": generation,
+                        "cursor": cursor,
+                        "processed_docs": processed_docs,
+                        "processed_spans": processed_spans,
+                        "initialized": False,
+                    }
+                lease_guard()
+                if total_hint is not None:
+                    total_docs = total_hint
+                active_docs = self._rebuild_active_parents(
+                    user_id, collection, docs_page, tombstones
+                )
+                page_batch: list[
+                    tuple[str, str, dict[str, Any], list[tuple[dict[str, Any], str, str]]]
+                ] = []
+                page_batch_chars = 0
+                page_indexed = 0
+                for memory_id, text, hierarchy in active_docs:
+                    entries = SpanVectorIndex._prepare_entries(
                         memory_id,
                         text,
                         hierarchy,
-                        entries,
-                        item_vectors,
-                        now=now,
+                        min_chars=self.min_span_chars,
                     )
-                    self._replace_points(user_id, collection, memory_id, points)
-                    indexed += len(points)
-            self.state.apply_checkpoint(
+                    processed_docs += 1
+                    if not entries:
+                        continue
+                    item_chars = sum(len(piece) for _n, piece, _d in entries)
+                    if page_batch and (
+                        len(page_batch) >= batch_span_limit
+                        or page_batch_chars + item_chars > batch_char_limit
+                    ):
+                        page_indexed += self._write_rebuild_batch(
+                            user_id,
+                            collection,
+                            generation,
+                            page_batch,
+                            embed_many_fn,
+                            lease_guard,
+                            tombstones,
+                        )
+                        page_batch = []
+                        page_batch_chars = 0
+                    page_batch.append((memory_id, text, hierarchy, entries))
+                    page_batch_chars += item_chars
+                    if len(page_batch) >= batch_span_limit or page_batch_chars >= batch_char_limit:
+                        page_indexed += self._write_rebuild_batch(
+                            user_id,
+                            collection,
+                            generation,
+                            page_batch,
+                            embed_many_fn,
+                            lease_guard,
+                            tombstones,
+                        )
+                        page_batch = []
+                        page_batch_chars = 0
+                if page_batch:
+                    page_indexed += self._write_rebuild_batch(
+                        user_id,
+                        collection,
+                        generation,
+                        page_batch,
+                        embed_many_fn,
+                        lease_guard,
+                        tombstones,
+                    )
+                indexed_spans += page_indexed
+                indexed_memories += len(active_docs)
+                processed_spans += page_indexed
+                latest = self.state.get_rebuild_job(
+                    user_id, collection, backend=SPAN_VECTOR_BACKEND_QDRANT
+                )
+                latest_status = str(latest.get("status") or "") if latest else ""
+                if latest_status == "cancelled":
+                    self._delete_by_filter(
+                        self._span_filter(
+                            user_id,
+                            collection=collection,
+                            index_generation=generation,
+                        )
+                    )
+                    return {
+                        "scope": f"{user_id}/{collection}",
+                        "cancelled": True,
+                        "generation": generation,
+                        "cursor": cursor,
+                        "processed_docs": processed_docs,
+                        "processed_spans": processed_spans,
+                        "initialized": False,
+                    }
+                self.state.update_rebuild_progress(
+                    user_id,
+                    collection,
+                    owner=owner,
+                    fencing_token=token,
+                    generation=generation,
+                    cursor=next_cursor,
+                    processed_docs=processed_docs,
+                    processed_spans=processed_spans,
+                    total_docs=total_docs,
+                    lease_seconds=lease_seconds,
+                    backend=SPAN_VECTOR_BACKEND_QDRANT,
+                )
+                cursor = next_cursor
+                if latest_status == "paused":
+                    return {
+                        "scope": f"{user_id}/{collection}",
+                        "paused": True,
+                        "generation": generation,
+                        "cursor": next_cursor,
+                        "processed_docs": processed_docs,
+                        "processed_spans": processed_spans,
+                        "total_docs": total_docs,
+                        "initialized": False,
+                    }
+                pages += 1
+                if max_pages is not None and pages >= max(int(max_pages), 1):
+                    if next_cursor is not None:
+                        return {
+                            "scope": f"{user_id}/{collection}",
+                            "incomplete": "page_budget",
+                            "generation": generation,
+                            "cursor": next_cursor,
+                            "processed_docs": processed_docs,
+                            "processed_spans": processed_spans,
+                            "total_docs": total_docs,
+                            "initialized": False,
+                        }
+                if next_cursor is None:
+                    break
+            lease_guard()
+            latest = self.state.get_rebuild_job(
+                user_id, collection, backend=SPAN_VECTOR_BACKEND_QDRANT
+            )
+            latest_status = str(latest.get("status") or "") if latest else ""
+            if latest_status == "paused":
+                return {
+                    "scope": f"{user_id}/{collection}",
+                    "paused": True,
+                    "generation": generation,
+                    "cursor": cursor,
+                    "processed_docs": processed_docs,
+                    "processed_spans": processed_spans,
+                    "total_docs": total_docs,
+                    "initialized": False,
+                }
+            if latest_status == "cancelled":
+                self._delete_by_filter(
+                    self._span_filter(
+                        user_id,
+                        collection=collection,
+                        index_generation=generation,
+                    )
+                )
+                return {
+                    "scope": f"{user_id}/{collection}",
+                    "cancelled": True,
+                    "generation": generation,
+                    "cursor": cursor,
+                    "processed_docs": processed_docs,
+                    "processed_spans": processed_spans,
+                    "initialized": False,
+                }
+            published = self.state.publish_rebuild_generation(
                 user_id,
                 collection,
-                expected_previous_version=0,
-                new_version=max(0, int(applied_version)),
-                initialized=True,
                 owner=owner,
                 fencing_token=token,
+                generation=generation,
+                applied_version=max(0, int(applied_version)),
                 backend=SPAN_VECTOR_BACKEND_QDRANT,
             )
+            previous_generation = int(published.get("previous_generation") or 0)
+            if previous_generation != generation:
+                try:
+                    self._delete_by_filter(
+                        self._span_filter(
+                            user_id,
+                            collection=collection,
+                            index_generation=previous_generation,
+                        )
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug(
+                        "Could not clean previous span generation %s for %s/%s: %s",
+                        previous_generation,
+                        user_id,
+                        collection,
+                        exc,
+                    )
             return {
                 "scope": f"{user_id}/{collection}",
-                "purged_points": purged,
-                "indexed_spans": indexed,
-                "indexed_memories": len(entries_per_item),
+                "generation": generation,
+                "previous_generation": previous_generation,
+                "resumed": resumed,
+                "indexed_spans": indexed_spans,
+                "indexed_memories": indexed_memories,
+                "processed_docs": processed_docs,
                 "applied_version": max(0, int(applied_version)),
                 "initialized": True,
+                "cursor": None,
             }
+        except Exception as exc:
+            try:
+                self.state.mark_rebuild_failed(
+                    user_id,
+                    collection,
+                    owner=owner,
+                    fencing_token=token,
+                    generation=generation,
+                    error=str(exc),
+                    backend=SPAN_VECTOR_BACKEND_QDRANT,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            raise
         finally:
             try:
                 self.state.release_scope_lease(
@@ -1655,42 +2458,30 @@ class QdrantSpanVectorIndex:
         scroll_fn: Optional[Callable[[str, str], list[dict[str, Any]]]] = None,
     ) -> list[tuple[str, str, dict[str, Any]]]:
         docs: list[tuple[str, str, dict[str, Any]]] = []
-        if scroll_fn is not None:
-            points = scroll_fn(collection, user_id)
-        else:
-            scroll_all = getattr(self.qdrant, "scroll_all", None)
-            if not callable(scroll_all):
-                return docs
-            points = scroll_all(
-                collection_name=collection,
-                filters={"user_id": user_id},
-                page_size=256,
-            )
-        for point in points or []:
-            payload = point.get("payload") if isinstance(point, dict) else None
-            if not isinstance(payload, dict):
-                continue
-            if payload.get("user_id") != user_id:
-                continue
-            if payload.get("is_deleted") or payload.get("is_archived"):
-                continue
-            text = payload.get("text")
-            if not isinstance(text, str):
-                continue
-            hierarchy = payload.get("hierarchy")
-            if not isinstance(hierarchy, dict):
-                metadata = payload.get("metadata")
-                hierarchy = metadata.get("hierarchy") if isinstance(metadata, dict) else None
-            if not isinstance(hierarchy, dict):
-                continue
-            nodes = hierarchy.get("nodes")
-            if not isinstance(nodes, list) or len(nodes) < 2:
-                continue
-            memory_id = str(point.get("id") or payload.get("id") or "")
-            if not memory_id:
-                continue
-            docs.append((memory_id, text, hierarchy))
+        for page, _cursor, _total in self._iter_scope_doc_pages(
+            user_id,
+            collection,
+            scroll_fn=scroll_fn,
+            page_size=max(1, self.rebuild_page_size),
+            start_cursor=None,
+        ):
+            docs.extend(page)
         return docs
+
+    def pause_rebuild(self, user_id: str, collection: str) -> bool:
+        return self.state.set_rebuild_control(
+            user_id, collection, "pause", backend=SPAN_VECTOR_BACKEND_QDRANT
+        )
+
+    def cancel_rebuild(self, user_id: str, collection: str) -> bool:
+        return self.state.set_rebuild_control(
+            user_id, collection, "cancel", backend=SPAN_VECTOR_BACKEND_QDRANT
+        )
+
+    def rebuild_job_status(self, user_id: str, collection: str) -> Optional[dict[str, Any]]:
+        return self.state.get_rebuild_job(
+            user_id, collection, backend=SPAN_VECTOR_BACKEND_QDRANT
+        )
 
     # -- durable incremental sync + outbox reconciliation ----------------------------
 
@@ -1708,6 +2499,7 @@ class QdrantSpanVectorIndex:
         owner: Optional[str] = None,
         lease_seconds: float = 30.0,
         max_batches: int = 16,
+        rebuild_max_pages: Optional[int] = None,
     ) -> dict[str, Any]:
         """Bring one scope checkpoint up to the durable tenant write version."""
         if durable is None or not hasattr(durable, "get_change_events_since"):
@@ -1728,6 +2520,8 @@ class QdrantSpanVectorIndex:
                 scroll_fn=scroll_fn,
                 lease_owner=owner,
                 lease_seconds=lease_seconds,
+                max_pages=rebuild_max_pages,
+                tombstones=durable,
             )
             self.last_sync["rebuilt"] += 1
             return {"scope": f"{user_id}/{collection}", "rebuilt": True, **rebuilt}
@@ -1771,6 +2565,8 @@ class QdrantSpanVectorIndex:
                 scroll_fn=scroll_fn,
                 lease_owner=lease_owner,
                 lease_seconds=lease_seconds,
+                max_pages=rebuild_max_pages,
+                tombstones=durable,
             )
             self.last_sync["rebuilt"] += 1
             return {
@@ -1780,8 +2576,25 @@ class QdrantSpanVectorIndex:
                 **rebuilt,
             }
 
+        def lease_guard() -> None:
+            self.state.validate_scope_lease(
+                user_id,
+                collection,
+                owner=lease_owner,
+                fencing_token=token,
+                backend=SPAN_VECTOR_BACKEND_QDRANT,
+            )
+
         try:
             while applied_now < current and batches < max_batches:
+                self.state.renew_scope_lease(
+                    user_id,
+                    collection,
+                    owner=lease_owner,
+                    fencing_token=token,
+                    lease_seconds=lease_seconds,
+                    backend=SPAN_VECTOR_BACKEND_QDRANT,
+                )
                 events = durable.get_change_events_since(
                     user_id, applied_now, limit=500
                 )
@@ -1857,7 +2670,10 @@ class QdrantSpanVectorIndex:
                     try:
                         for target_user, target_collection, memory_id in deletes:
                             self.delete_memory(
-                                target_user, memory_id, target_collection
+                                target_user,
+                                memory_id,
+                                target_collection,
+                                lease_guard=lease_guard,
                             )
                         if upserts:
                             items: list[
@@ -1872,7 +2688,10 @@ class QdrantSpanVectorIndex:
                                     # Single-span memories need no child spans;
                                     # ensure any stale child spans are removed.
                                     self.delete_memory(
-                                        target_user, memory_id, target_collection
+                                        target_user,
+                                        memory_id,
+                                        target_collection,
+                                        lease_guard=lease_guard,
                                     )
                                     continue
                                 items.append(
@@ -1885,7 +2704,9 @@ class QdrantSpanVectorIndex:
                                     )
                                 )
                             if items:
-                                self.upsert_memory_spans_batch(items, embed_many_fn)
+                                self.upsert_memory_spans_batch(
+                                    items, embed_many_fn, lease_guard=lease_guard
+                                )
                         changed_ids = len(unique_upsert_ids) + len(unique_delete_ids)
                         changed += changed_ids
                         self.last_sync["changed_ids"] += changed_ids
@@ -1899,6 +2720,7 @@ class QdrantSpanVectorIndex:
                             "incomplete": "apply_failed",
                         }
                 try:
+                    lease_guard()
                     self.state.apply_checkpoint(
                         user_id,
                         collection,
@@ -2003,6 +2825,37 @@ class QdrantSpanVectorIndex:
         except Exception:  # noqa: BLE001
             return {}, False
 
+    def _get_scheduler(self) -> _SpanSyncScheduler:
+        with self._scheduler_lock:
+            if self._scheduler is None:
+                self._scheduler = _SpanSyncScheduler(
+                    max_queue=self.sync_queue_size,
+                    max_batches=self.sync_max_batches,
+                    step_budget_seconds=self.sync_step_budget_seconds,
+                )
+            return self._scheduler
+
+    def sync_status(self) -> dict[str, Any]:
+        scheduler = getattr(self, "_scheduler", None)
+        if scheduler is None:
+            return {
+                "queued": 0,
+                "running": 0,
+                "completed": 0,
+                "failed": 0,
+                "dropped": 0,
+                "coalesced": 0,
+                "requeued": 0,
+                "last_error": None,
+                "last_sync_at": None,
+                "max_queue": self.sync_queue_size,
+            }
+        return scheduler.status()
+
+    def wait_for_sync(self, timeout: float = 5.0) -> bool:
+        scheduler = getattr(self, "_scheduler", None)
+        return True if scheduler is None else scheduler.wait_until_idle(timeout)
+
     def sync_tenant(
         self,
         user_id: str,
@@ -2017,6 +2870,90 @@ class QdrantSpanVectorIndex:
                 user_id, collection, durable, embed_many_fn, **kwargs
             )
         return results
+
+    def request_sync(
+        self,
+        user_id: str,
+        collections: Sequence[str],
+        durable: Any,
+        embed_many_fn: Callable[[list[str]], Any],
+        *,
+        fetch_points: Optional[Callable[..., Any]] = None,
+        scroll_fn: Optional[Callable[[str, str], list[dict[str, Any]]]] = None,
+        lease_seconds: float = 30.0,
+        max_batches: Optional[int] = None,
+        wait_timeout: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """Schedule non-blocking durable sync for a tenant's span scopes.
+
+        Per-scope tasks coalesce inside a bounded single-worker queue; newly
+        written/updated tenants receive higher priority from the durable write
+        version. ``wait_timeout`` is an explicit testing/read-after-write hook,
+        not used by default recall.
+        """
+        scheduler = self._get_scheduler()
+        try:
+            priority = int(durable.get_user_write_version(user_id)) + 1
+        except Exception:  # noqa: BLE001
+            priority = 1
+        collections_tuple = tuple(str(item) for item in collections if item)
+        key = f"{user_id}:{','.join(sorted(collections_tuple))}"
+
+        def _task() -> dict[str, Any]:
+            started = time.monotonic()
+            results = self.sync_tenant(
+                user_id,
+                collections_tuple,
+                durable,
+                embed_many_fn,
+                fetch_points=fetch_points,
+                scroll_fn=scroll_fn,
+                lease_seconds=lease_seconds,
+                max_batches=max(1, int(max_batches or self.sync_max_batches)),
+                rebuild_max_pages=max(1, int(max_batches or self.sync_max_batches)),
+                owner=f"span-bg-{uuid.uuid4().hex[:10]}",
+            )
+            more_work = False
+            terminal_problem = False
+            latest_priority = priority
+            for collection, result in results.items():
+                if not isinstance(result, dict):
+                    continue
+                incomplete = result.get("incomplete")
+                if incomplete in {"fetch_failed", "apply_failed", "checkpoint_conflict"}:
+                    terminal_problem = True
+                current_version = result.get("current_version")
+                applied_version = result.get("applied_version")
+                if current_version is not None and applied_version is not None:
+                    try:
+                        if int(current_version) > int(applied_version):
+                            more_work = True
+                            latest_priority = max(latest_priority, int(current_version) + 1)
+                    except (TypeError, ValueError):
+                        pass
+                if result.get("incomplete") == "page_budget":
+                    more_work = True
+                if result.get("rebuilt") is False and result.get("initialized") is False:
+                    more_work = True
+                if time.monotonic() - started >= self.sync_step_budget_seconds:
+                    more_work = True
+                    break
+            if terminal_problem:
+                more_work = False
+            return {
+                "results": results,
+                "more_work": more_work and not terminal_problem,
+                "priority": latest_priority,
+            }
+
+        submit = scheduler.submit(key, priority, _task)
+        if wait_timeout is not None and float(wait_timeout) > 0:
+            scheduler.wait_until_idle(float(wait_timeout))
+        return {
+            **submit,
+            "mode": "background",
+            "wait_timeout": wait_timeout,
+        }
 
     def reconcile_outbox(
         self,
@@ -2152,6 +3089,7 @@ class QdrantSpanVectorIndex:
                 if len(vectors) != len(entries):
                     raise ValueError("span reconcile embedder returned wrong vector count")
                 self._write_scope_signature(user_id, collection)
+                generation = self._published_generation(user_id, collection)
                 now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
                 points = self._build_points(
                     user_id,
@@ -2162,14 +3100,18 @@ class QdrantSpanVectorIndex:
                     entries,
                     list(vectors),
                     now=now,
+                    generation=generation,
                 )
-                self._replace_points(user_id, collection, memory_id, points)
+                self._replace_points(
+                    user_id, collection, memory_id, points, generation=generation
+                )
                 after = self._count_points(
                     self._span_filter(
                         user_id,
                         collection=collection,
                         memory_id=memory_id,
                         include_signature=True,
+                        index_generation=generation,
                     )
                 )
                 if after != len(points):
@@ -2301,11 +3243,44 @@ def build_span_vector_index(
     span_collection = getattr(config, "span_vector_collection", None) or (
         f"{getattr(qdrant_store, 'collection_facts', 'hippocampai_facts')}__span_vectors"
     )
+    coordination_backend = str(
+        getattr(config, "span_index_coordination_backend", "auto") or "auto"
+    ).strip().lower()
+    if coordination_backend == "auto":
+        coordination_backend = (
+            "postgres" if str(getattr(config, "db_type", "sqlite")).lower() == "postgres" else "sqlite"
+        )
+    state_store: Optional[Any] = None
+    state_path: Optional[str] = resolved_state
+    if coordination_backend == "postgres":
+        from hippocampai.hierarchy.span_index_postgres import (
+            CoordinatedSpanIndexStateStore,
+            PostgresSpanCoordination,
+        )
+
+        state_store = CoordinatedSpanIndexStateStore(
+            resolved_state, PostgresSpanCoordination(config)
+        )
+        state_path = None
+    elif coordination_backend != "sqlite":
+        raise ValueError(
+            f"Unsupported SPAN_INDEX_COORDINATION_BACKEND: {coordination_backend!r}"
+        )
     return QdrantSpanVectorIndex(
         qdrant_store,
         dimension=dimension,
         model_id=str(model_id),
         span_collection=str(span_collection),
-        state_db_path=resolved_state,
+        state_db_path=state_path,
+        state_store=state_store,
         min_span_chars=int(getattr(config, "span_vector_min_span_chars", 1) or 1),
+        rebuild_page_size=int(getattr(config, "span_index_rebuild_page_size", 64)),
+        embed_batch_spans=int(getattr(config, "span_index_embed_batch_spans", 64)),
+        embed_batch_chars=int(getattr(config, "span_index_embed_batch_chars", 8192)),
+        sync_queue_size=int(getattr(config, "span_index_sync_queue_size", 64)),
+        sync_max_batches=int(getattr(config, "span_index_sync_max_batches", 2)),
+        sync_step_budget_seconds=float(
+            getattr(config, "span_index_sync_step_budget_ms", 500)
+        )
+        / 1000.0,
     )

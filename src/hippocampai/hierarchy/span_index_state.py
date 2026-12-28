@@ -35,11 +35,34 @@ CREATE TABLE IF NOT EXISTS span_sync_state (
     lease_owner TEXT,
     lease_expires_at TEXT,
     fencing_token INTEGER NOT NULL DEFAULT 0,
+    index_schema_version INTEGER NOT NULL DEFAULT 1,
+    published_generation INTEGER NOT NULL DEFAULT 0,
+    generation_counter INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    last_sync_at TEXT,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (user_id, collection, backend)
 );
 CREATE INDEX IF NOT EXISTS idx_span_sync_state_backend
     ON span_sync_state(backend, span_collection);
+
+CREATE TABLE IF NOT EXISTS span_rebuild_jobs (
+    user_id TEXT NOT NULL,
+    collection TEXT NOT NULL,
+    backend TEXT NOT NULL DEFAULT 'qdrant',
+    generation INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    owner TEXT,
+    fencing_token INTEGER NOT NULL DEFAULT 0,
+    cursor TEXT,
+    processed_docs INTEGER NOT NULL DEFAULT 0,
+    processed_spans INTEGER NOT NULL DEFAULT 0,
+    total_docs INTEGER,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, collection, backend)
+);
 
 CREATE TABLE IF NOT EXISTS span_index_outbox (
     operation_id TEXT PRIMARY KEY,
@@ -129,11 +152,34 @@ class SpanIndexStateStore:
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(_SCHEMA)
+        # Additive migration for durable span-index databases created before
+        # generation-aware rebuild/staleness tracking was introduced.
+        self._ensure_columns(
+            "span_sync_state",
+            {
+                "index_schema_version": "INTEGER NOT NULL DEFAULT 1",
+                "published_generation": "INTEGER NOT NULL DEFAULT 0",
+                "generation_counter": "INTEGER NOT NULL DEFAULT 0",
+                "last_error": "TEXT",
+                "last_sync_at": "TEXT",
+            },
+        )
         self._conn.commit()
         try:
             os.chmod(self.db_path, 0o600)
         except OSError:
             pass
+
+    def _ensure_columns(self, table: str, columns: dict[str, str]) -> None:
+        existing = {
+            str(row["name"])
+            for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        for name, definition in columns.items():
+            if name not in existing:
+                self._conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {name} {definition}"
+                )
 
     def close(self) -> None:
         with self._lock:
@@ -160,6 +206,11 @@ class SpanIndexStateStore:
             "lease_owner": row["lease_owner"],
             "lease_expires_at": row["lease_expires_at"],
             "fencing_token": int(row["fencing_token"] or 0),
+            "index_schema_version": int(row["index_schema_version"] or 1),
+            "published_generation": int(row["published_generation"] or 0),
+            "generation_counter": int(row["generation_counter"] or 0),
+            "last_error": row["last_error"],
+            "last_sync_at": row["last_sync_at"],
             "updated_at": row["updated_at"],
         }
 
@@ -186,6 +237,7 @@ class SpanIndexStateStore:
         span_collection: str,
         model_id: str,
         dimension: int,
+        schema_version: int = 1,
     ) -> dict[str, Any]:
         """Register/validate an index model signature, resetting stale scopes.
 
@@ -208,8 +260,10 @@ class SpanIndexStateStore:
                         """
                         INSERT INTO span_sync_state (
                             user_id, collection, backend, span_collection, model_id,
-                            dimension, applied_version, initialized, fencing_token, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?)
+                            dimension, applied_version, initialized, fencing_token,
+                            index_schema_version, published_generation, generation_counter,
+                            updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 0, 0, ?)
                         """,
                         (
                             user_id,
@@ -218,6 +272,7 @@ class SpanIndexStateStore:
                             span_collection,
                             model_id,
                             int(dimension),
+                            int(schema_version),
                             now,
                         ),
                     )
@@ -227,6 +282,8 @@ class SpanIndexStateStore:
                         existing["span_collection"] == span_collection
                         and existing["model_id"] == model_id
                         and existing["dimension"] == int(dimension)
+                        and int(existing.get("index_schema_version") or 1)
+                        == int(schema_version)
                     )
                     if not same:
                         changed = True
@@ -235,7 +292,9 @@ class SpanIndexStateStore:
                             """
                             UPDATE span_sync_state
                             SET span_collection = ?, model_id = ?, dimension = ?,
-                                applied_version = 0, initialized = 0, lease_owner = NULL,
+                                index_schema_version = ?, applied_version = 0,
+                                initialized = 0, published_generation = 0,
+                                generation_counter = 0, lease_owner = NULL,
                                 lease_expires_at = NULL, fencing_token = fencing_token + 1,
                                 updated_at = ?
                             WHERE user_id = ? AND collection = ? AND backend = ?
@@ -244,6 +303,7 @@ class SpanIndexStateStore:
                                 span_collection,
                                 model_id,
                                 int(dimension),
+                                int(schema_version),
                                 now,
                                 user_id,
                                 collection,
@@ -267,22 +327,29 @@ class SpanIndexStateStore:
         span_collection: str,
         model_id: str,
         dimension: int,
+        schema_version: Optional[int] = None,
     ) -> dict[str, Any]:
         state = self.get_scope_state(user_id, collection, backend=backend)
         if state is None:
             raise SpanIndexModelMismatch(
                 f"No span index state registered for {user_id}/{collection}"
             )
+        schema_ok = schema_version is None or (
+            int(state.get("index_schema_version") or 1) == int(schema_version)
+        )
         if (
             state["span_collection"] != span_collection
             or state["model_id"] != model_id
             or state["dimension"] != int(dimension)
+            or not schema_ok
         ):
             raise SpanIndexModelMismatch(
                 "Span index signature mismatch for "
                 f"{user_id}/{collection}: stored="
-                f"{state['model_id']}/{state['dimension']}/{state['span_collection']} "
+                f"{state['model_id']}/{state['dimension']}/{state['span_collection']}"
+                f"/v{state.get('index_schema_version')} "
                 f"requested={model_id}/{int(dimension)}/{span_collection}"
+                f"/v{schema_version if schema_version is not None else state.get('index_schema_version')}"
             )
         return state
 
@@ -406,6 +473,519 @@ class SpanIndexStateStore:
                 self._conn.rollback()
                 raise
 
+    # ------------------------------------------------------------------
+    # Rebuild generations / progress / publication
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _rebuild_row(row: Any) -> dict[str, Any]:
+        return {
+            "user_id": str(row["user_id"]),
+            "collection": str(row["collection"]),
+            "backend": str(row["backend"]),
+            "generation": int(row["generation"]),
+            "status": str(row["status"]),
+            "owner": row["owner"],
+            "fencing_token": int(row["fencing_token"] or 0),
+            "cursor": row["cursor"],
+            "processed_docs": int(row["processed_docs"] or 0),
+            "processed_spans": int(row["processed_spans"] or 0),
+            "total_docs": int(row["total_docs"]) if row["total_docs"] is not None else None,
+            "last_error": row["last_error"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def get_rebuild_job(
+        self,
+        user_id: str,
+        collection: str,
+        *,
+        backend: str = "qdrant",
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM span_rebuild_jobs WHERE user_id = ? AND collection = ? AND backend = ?",
+                (user_id, collection, backend),
+            ).fetchone()
+            return self._rebuild_row(row) if row is not None else None
+
+    def _validate_lease_tx(
+        self,
+        row: Any,
+        *,
+        owner: Optional[str],
+        fencing_token: Optional[int],
+        now: datetime,
+    ) -> None:
+        if owner is not None or fencing_token is not None:
+            if (
+                row["lease_owner"] != owner
+                or int(row["fencing_token"] or 0) != int(fencing_token or 0)
+            ):
+                raise SpanIndexStateConflict("Stale span index lease/fencing token")
+            if _due(row["lease_expires_at"], now):
+                raise SpanIndexStateConflict("Span index lease expired")
+
+    def begin_rebuild_generation(
+        self,
+        user_id: str,
+        collection: str,
+        *,
+        owner: str,
+        fencing_token: int,
+        backend: str = "qdrant",
+        generation: Optional[int] = None,
+    ) -> int:
+        """Allocate a fresh unpublished generation while the old one stays visible."""
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT * FROM span_sync_state WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (user_id, collection, backend),
+                ).fetchone()
+                if row is None:
+                    raise SpanIndexStateConflict(
+                        f"Span index scope {user_id}/{collection} is not registered"
+                    )
+                self._validate_lease_tx(
+                    row, owner=owner, fencing_token=fencing_token, now=now
+                )
+                current_generation = int(row["generation_counter"] or 0)
+                requested_generation = (
+                    int(generation) if generation is not None else current_generation + 1
+                )
+                if generation is not None:
+                    if requested_generation < current_generation:
+                        raise SpanIndexStateConflict(
+                            f"Span rebuild generation {requested_generation} is behind "
+                            f"{current_generation} for {user_id}/{collection}"
+                        )
+                elif requested_generation <= current_generation:
+                    raise SpanIndexStateConflict(
+                        f"Span rebuild generation {requested_generation} must advance past "
+                        f"{current_generation} for {user_id}/{collection}"
+                    )
+                generation = requested_generation
+                self._conn.execute(
+                    "UPDATE span_sync_state SET generation_counter = ?, updated_at = ? "
+                    "WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (generation, now_iso, user_id, collection, backend),
+                )
+                self._conn.execute(
+                    "UPDATE span_rebuild_jobs SET status = 'superseded', updated_at = ? "
+                    "WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (now_iso, user_id, collection, backend),
+                )
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO span_rebuild_jobs (
+                        user_id, collection, backend, generation, status, owner,
+                        fencing_token, cursor, processed_docs, processed_spans,
+                        total_docs, last_error, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 'running', ?, ?, NULL, 0, 0, NULL, NULL, ?, ?)
+                    """,
+                    (
+                        user_id,
+                        collection,
+                        backend,
+                        generation,
+                        owner,
+                        int(fencing_token),
+                        now_iso,
+                        now_iso,
+                    ),
+                )
+                self._conn.commit()
+                return generation
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def claim_rebuild_job(
+        self,
+        user_id: str,
+        collection: str,
+        *,
+        owner: str,
+        fencing_token: int,
+        backend: str = "qdrant",
+    ) -> Optional[dict[str, Any]]:
+        """Resume an unpublished rebuild job with the caller's active lease."""
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                state_row = self._conn.execute(
+                    "SELECT * FROM span_sync_state WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (user_id, collection, backend),
+                ).fetchone()
+                if state_row is None:
+                    raise SpanIndexStateConflict(
+                        f"Span index scope {user_id}/{collection} is not registered"
+                    )
+                self._validate_lease_tx(
+                    state_row, owner=owner, fencing_token=fencing_token, now=now
+                )
+                job_row = self._conn.execute(
+                    "SELECT * FROM span_rebuild_jobs WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (user_id, collection, backend),
+                ).fetchone()
+                if job_row is None:
+                    self._conn.commit()
+                    return None
+                job = self._rebuild_row(job_row)
+                if (
+                    job["status"] in {"completed", "cancelled", "superseded"}
+                    or job["generation"] == int(state_row["published_generation"] or 0)
+                    and bool(state_row["initialized"])
+                ):
+                    self._conn.commit()
+                    return None
+                self._conn.execute(
+                    """
+                    UPDATE span_rebuild_jobs
+                    SET status = 'running', owner = ?, fencing_token = ?, updated_at = ?
+                    WHERE user_id = ? AND collection = ? AND backend = ?
+                    """,
+                    (owner, int(fencing_token), now_iso, user_id, collection, backend),
+                )
+                self._conn.execute(
+                    """
+                    UPDATE span_sync_state
+                    SET lease_expires_at = lease_expires_at, last_error = NULL, updated_at = ?
+                    WHERE user_id = ? AND collection = ? AND backend = ?
+                    """,
+                    (now_iso, user_id, collection, backend),
+                )
+                self._conn.commit()
+                updated = self._conn.execute(
+                    "SELECT * FROM span_rebuild_jobs WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (user_id, collection, backend),
+                ).fetchone()
+                return self._rebuild_row(updated)
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def renew_scope_lease(
+        self,
+        user_id: str,
+        collection: str,
+        *,
+        owner: str,
+        fencing_token: int,
+        lease_seconds: float = 30.0,
+        backend: str = "qdrant",
+    ) -> bool:
+        now = datetime.now(timezone.utc)
+        expiry = now + timedelta(seconds=max(0.001, float(lease_seconds)))
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT * FROM span_sync_state WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (user_id, collection, backend),
+                ).fetchone()
+                if row is None:
+                    raise SpanIndexStateConflict(
+                        f"Span index scope {user_id}/{collection} is not registered"
+                    )
+                self._validate_lease_tx(
+                    row, owner=owner, fencing_token=fencing_token, now=now
+                )
+                self._conn.execute(
+                    """
+                    UPDATE span_sync_state
+                    SET lease_expires_at = ?, updated_at = ?
+                    WHERE user_id = ? AND collection = ? AND backend = ?
+                    """,
+                    (expiry.isoformat(), now.isoformat(), user_id, collection, backend),
+                )
+                self._conn.commit()
+                return True
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def update_rebuild_progress(
+        self,
+        user_id: str,
+        collection: str,
+        *,
+        owner: str,
+        fencing_token: int,
+        generation: int,
+        cursor: Optional[str],
+        processed_docs: int,
+        processed_spans: int,
+        total_docs: Optional[int] = None,
+        lease_seconds: float = 30.0,
+        backend: str = "qdrant",
+    ) -> dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        expiry = now + timedelta(seconds=max(0.001, float(lease_seconds)))
+        now_iso = now.isoformat()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                state_row = self._conn.execute(
+                    "SELECT * FROM span_sync_state WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (user_id, collection, backend),
+                ).fetchone()
+                if state_row is None:
+                    raise SpanIndexStateConflict(
+                        f"Span index scope {user_id}/{collection} is not registered"
+                    )
+                self._validate_lease_tx(
+                    state_row, owner=owner, fencing_token=fencing_token, now=now
+                )
+                job_row = self._conn.execute(
+                    "SELECT * FROM span_rebuild_jobs WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (user_id, collection, backend),
+                ).fetchone()
+                if job_row is None or int(job_row["generation"]) != int(generation):
+                    raise SpanIndexStateConflict(
+                        f"Span rebuild generation {generation} is no longer active for "
+                        f"{user_id}/{collection}"
+                    )
+                if job_row["owner"] != owner or int(job_row["fencing_token"] or 0) != int(
+                    fencing_token
+                ):
+                    raise SpanIndexStateConflict(
+                        f"Stale span rebuild owner/fencing token for {user_id}/{collection}"
+                    )
+                if str(job_row["status"]) not in {"running", "paused"}:
+                    raise SpanIndexStateConflict(
+                        f"Span rebuild for {user_id}/{collection} is {job_row['status']}"
+                    )
+                self._conn.execute(
+                    """
+                    UPDATE span_rebuild_jobs
+                    SET cursor = ?, processed_docs = ?, processed_spans = ?,
+                        total_docs = COALESCE(?, total_docs), updated_at = ?
+                    WHERE user_id = ? AND collection = ? AND backend = ?
+                    """,
+                    (
+                        cursor,
+                        max(0, int(processed_docs)),
+                        max(0, int(processed_spans)),
+                        int(total_docs) if total_docs is not None else None,
+                        now_iso,
+                        user_id,
+                        collection,
+                        backend,
+                    ),
+                )
+                self._conn.execute(
+                    """
+                    UPDATE span_sync_state
+                    SET lease_expires_at = ?, last_sync_at = ?, last_error = NULL, updated_at = ?
+                    WHERE user_id = ? AND collection = ? AND backend = ?
+                    """,
+                    (expiry.isoformat(), now_iso, now_iso, user_id, collection, backend),
+                )
+                self._conn.commit()
+                updated = self._conn.execute(
+                    "SELECT * FROM span_rebuild_jobs WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (user_id, collection, backend),
+                ).fetchone()
+                return self._rebuild_row(updated)
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def set_rebuild_control(
+        self,
+        user_id: str,
+        collection: str,
+        action: str,
+        *,
+        backend: str = "qdrant",
+    ) -> bool:
+        """Operator pause/cancel control checked cooperatively by rebuild workers."""
+        if action not in {"pause", "cancel"}:
+            raise ValueError("action must be 'pause' or 'cancel'")
+        status = "paused" if action == "pause" else "cancelled"
+        now = _now_iso()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = self._conn.execute(
+                    """
+                    UPDATE span_rebuild_jobs SET status = ?, updated_at = ?
+                    WHERE user_id = ? AND collection = ? AND backend = ?
+                      AND status IN ('running', 'paused', 'failed')
+                    """,
+                    (status, now, user_id, collection, backend),
+                )
+                self._conn.commit()
+                return cursor.rowcount > 0
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def mark_rebuild_failed(
+        self,
+        user_id: str,
+        collection: str,
+        *,
+        owner: Optional[str],
+        fencing_token: int,
+        generation: int,
+        error: str,
+        backend: str = "qdrant",
+    ) -> bool:
+        now = _now_iso()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                state_row = self._conn.execute(
+                    "SELECT * FROM span_sync_state WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (user_id, collection, backend),
+                ).fetchone()
+                if state_row is None:
+                    self._conn.rollback()
+                    return False
+                # A stale worker must not clobber a newer failed/active job.
+                if owner is not None and (
+                    state_row["lease_owner"] != owner
+                    or int(state_row["fencing_token"] or 0) != int(fencing_token)
+                ):
+                    self._conn.rollback()
+                    return False
+                cursor = self._conn.execute(
+                    """
+                    UPDATE span_rebuild_jobs
+                    SET status = 'failed', last_error = ?, updated_at = ?
+                    WHERE user_id = ? AND collection = ? AND backend = ?
+                      AND generation = ? AND status IN ('running', 'paused')
+                    """,
+                    (str(error)[:2000], now, user_id, collection, backend, int(generation)),
+                )
+                self._conn.execute(
+                    "UPDATE span_sync_state SET last_error = ?, updated_at = ? "
+                    "WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (str(error)[:2000], now, user_id, collection, backend),
+                )
+                self._conn.commit()
+                return cursor.rowcount > 0
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def publish_rebuild_generation(
+        self,
+        user_id: str,
+        collection: str,
+        *,
+        owner: str,
+        fencing_token: int,
+        generation: int,
+        applied_version: int,
+        backend: str = "qdrant",
+    ) -> dict[str, Any]:
+        """CAS-publish a completed rebuild generation and advance the checkpoint."""
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        target_version = max(0, int(applied_version))
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                state_row = self._conn.execute(
+                    "SELECT * FROM span_sync_state WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (user_id, collection, backend),
+                ).fetchone()
+                if state_row is None:
+                    raise SpanIndexStateConflict(
+                        f"Span index scope {user_id}/{collection} is not registered"
+                    )
+                self._validate_lease_tx(
+                    state_row, owner=owner, fencing_token=fencing_token, now=now
+                )
+                job_row = self._conn.execute(
+                    "SELECT * FROM span_rebuild_jobs WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (user_id, collection, backend),
+                ).fetchone()
+                if job_row is None or int(job_row["generation"]) != int(generation):
+                    raise SpanIndexStateConflict(
+                        f"Span rebuild generation {generation} is not active for "
+                        f"{user_id}/{collection}"
+                    )
+                if str(job_row["status"]) != "running":
+                    raise SpanIndexStateConflict(
+                        f"Span rebuild for {user_id}/{collection} is {job_row['status']}"
+                    )
+                if job_row["owner"] != owner or int(job_row["fencing_token"] or 0) != int(
+                    fencing_token
+                ):
+                    raise SpanIndexStateConflict(
+                        f"Stale span rebuild owner/fencing token for {user_id}/{collection}"
+                    )
+                previous_generation = int(state_row["published_generation"] or 0)
+                if int(generation) <= previous_generation and bool(state_row["initialized"]):
+                    raise SpanIndexStateConflict(
+                        f"Span rebuild generation {generation} <= published "
+                        f"{previous_generation} for {user_id}/{collection}"
+                    )
+                self._conn.execute(
+                    """
+                    UPDATE span_sync_state
+                    SET published_generation = ?, applied_version = ?, initialized = 1,
+                        lease_owner = NULL, lease_expires_at = NULL, last_error = NULL,
+                        last_sync_at = ?, updated_at = ?
+                    WHERE user_id = ? AND collection = ? AND backend = ?
+                    """,
+                    (
+                        int(generation),
+                        target_version,
+                        now_iso,
+                        now_iso,
+                        user_id,
+                        collection,
+                        backend,
+                    ),
+                )
+                self._conn.execute(
+                    """
+                    UPDATE span_rebuild_jobs
+                    SET status = 'completed', cursor = NULL, updated_at = ?
+                    WHERE user_id = ? AND collection = ? AND backend = ?
+                    """,
+                    (now_iso, user_id, collection, backend),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        updated = self.get_scope_state(user_id, collection, backend=backend)
+        assert updated is not None
+        return {
+            **updated,
+            "previous_generation": previous_generation,
+            "published_generation": int(generation),
+        }
+
+    def mark_scope_error(
+        self,
+        user_id: str,
+        collection: str,
+        error: str,
+        *,
+        backend: str = "qdrant",
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE span_sync_state SET last_error = ?, updated_at = ? "
+                "WHERE user_id = ? AND collection = ? AND backend = ?",
+                (str(error)[:2000], _now_iso(), user_id, collection, backend),
+            )
+            self._conn.commit()
+
     def apply_checkpoint(
         self,
         user_id: str,
@@ -524,7 +1104,8 @@ class SpanIndexStateStore:
                     self._conn.execute(
                         """
                         UPDATE span_sync_state
-                        SET applied_version = 0, initialized = 0, updated_at = ?
+                        SET applied_version = 0, initialized = 0,
+                            published_generation = 0, updated_at = ?
                         WHERE user_id = ? AND collection = ? AND backend = ?
                         """,
                         (now.isoformat(), user_id, collection, backend),
@@ -533,13 +1114,18 @@ class SpanIndexStateStore:
                     self._conn.execute(
                         """
                         UPDATE span_sync_state
-                        SET applied_version = 0, initialized = 0, lease_owner = NULL,
+                        SET applied_version = 0, initialized = 0,
+                            published_generation = 0, lease_owner = NULL,
                             lease_expires_at = NULL, fencing_token = fencing_token + 1,
                             updated_at = ?
                         WHERE user_id = ? AND collection = ? AND backend = ?
                         """,
                         (_now_iso(), user_id, collection, backend),
                     )
+                self._conn.execute(
+                    "DELETE FROM span_rebuild_jobs WHERE user_id = ? AND collection = ? AND backend = ?",
+                    (user_id, collection, backend),
+                )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -551,12 +1137,17 @@ class SpanIndexStateStore:
             cursor = self._conn.execute(
                 """
                 UPDATE span_sync_state
-                SET applied_version = 0, initialized = 0, lease_owner = NULL,
-                    lease_expires_at = NULL, fencing_token = fencing_token + 1,
-                    updated_at = ?
+                SET applied_version = 0, initialized = 0, published_generation = 0,
+                    lease_owner = NULL, lease_expires_at = NULL,
+                    fencing_token = fencing_token + 1, updated_at = ?
                 WHERE backend = ? AND span_collection = ?
                 """,
                 (_now_iso(), backend, span_collection),
+            )
+            self._conn.execute(
+                "UPDATE span_rebuild_jobs SET status = 'superseded', updated_at = ? "
+                "WHERE backend = ?",
+                (_now_iso(), backend),
             )
             self._conn.commit()
             return int(cursor.rowcount or 0)
@@ -1116,6 +1707,9 @@ class SpanIndexStateStore:
                 self._conn.execute(
                     "DELETE FROM span_deletion_verifications WHERE user_id = ?", (user_id,)
                 )
+                self._conn.execute(
+                    "DELETE FROM span_rebuild_jobs WHERE user_id = ?", (user_id,)
+                )
             else:
                 cursor = self._conn.execute(
                     "DELETE FROM span_sync_state WHERE user_id = ? AND collection = ?",
@@ -1127,6 +1721,10 @@ class SpanIndexStateStore:
                 )
                 self._conn.execute(
                     "DELETE FROM span_deletion_verifications WHERE user_id = ? AND collection = ?",
+                    (user_id, collection),
+                )
+                self._conn.execute(
+                    "DELETE FROM span_rebuild_jobs WHERE user_id = ? AND collection = ?",
                     (user_id, collection),
                 )
             self._conn.commit()
