@@ -14,3 +14,19 @@ ac0a1c51d16021301787975f4555266a5a413de0:sonar-project.properties:generic-api-ke
 
 # Same verified fake sk-live fixture from Phase 31 carried through PR #95 merge commit f07764c.
 f07764c9c873cc0c82bfc4a494bd71dddd7c1446:tests/test_phase31_security_providers.py:generic-api-key:134
+
+# Verified non-secret benchmark/token-counting/test-fixture false positives
+# (generic-api-key rule triggered by 'tokenizer'/'context_token'/'raw_secret' labels).
+35193799ee63052805a4390bef90d17be4df46f0:bench/eval/check_gates.py:generic-api-key:430
+35193799ee63052805a4390bef90d17be4df46f0:docs/benchmarks/phase60-certification/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2582
+35193799ee63052805a4390bef90d17be4df46f0:docs/benchmarks/phase60-certification/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:2989
+515eaf8827171482edef64a627136d6639668cf3:docs/benchmarks/phase60-certification/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2582
+515eaf8827171482edef64a627136d6639668cf3:docs/benchmarks/phase60-certification/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:2989
+645d1f2764aff3696e551e86bb80ff0ba4206144:bench/eval/check_gates.py:generic-api-key:430
+66fa60456ae36066dfdb31a2b9ad2e1df91ea6ad:bench/eval/check_gates.py:generic-api-key:430
+93242ad8c62b7c0f57d598c5ed7a9c45d02be389:tests/test_phase47_observability_metrics.py:generic-api-key:222
+93242ad8c62b7c0f57d598c5ed7a9c45d02be389:tests/test_phase47_observability_metrics.py:generic-api-key:223
+96c3ec56314940ce787c2e9402948bcc34c898a0:tests/test_phase47_observability_metrics.py:generic-api-key:222
+96c3ec56314940ce787c2e9402948bcc34c898a0:tests/test_phase47_observability_metrics.py:generic-api-key:223
+9a584590f4bac12f994d19d31c2aec0f1e27c953:docs/benchmarks/phase60-certification/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2582
+9a584590f4bac12f994d19d31c2aec0f1e27c953:docs/benchmarks/phase60-certification/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:2989
