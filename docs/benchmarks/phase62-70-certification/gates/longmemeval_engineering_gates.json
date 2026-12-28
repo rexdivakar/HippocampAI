@@ -1,0 +1,65 @@
+{
+  "passed": false,
+  "report_count": 1,
+  "results": [
+    {
+      "answer_model": null,
+      "config_sha256": "179008802e8692d012c9d9c5d38944bb64cdcdc8539c6bfb0b78b659d48c570e",
+      "dataset": "longmemeval",
+      "dataset_revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+      "dataset_version": null,
+      "description": "Phase 77 proposed LongMemEval engineering targets (R@5 97%, complete session@5 95%, returned evidence@5 90%, P95 <=100ms, ingestion >=200 rec/s).",
+      "engine": "hippocampai",
+      "evaluation_class": "full_certification",
+      "failures": [
+        "recall_at_5=0.95117 < min 0.97",
+        "complete_session_coverage_at_5=0.891489 < min 0.95",
+        "complete_returned_evidence_coverage_at_5=0.619149 < min 0.9",
+        "latency_p95_ms=139.082 > max 100.0",
+        "ingestion.records_per_sec=77.5048 < min 200.0"
+      ],
+      "fairness_track": "B_native_memory_engine",
+      "gate": "longmemeval-engineering-targets",
+      "ingest_mode": "session",
+      "metrics": {
+        "complete_returned_evidence_coverage_at_5": {
+          "actual": 0.6191489361702127,
+          "max": null,
+          "min": 0.9,
+          "passed": false
+        },
+        "complete_session_coverage_at_5": {
+          "actual": 0.8914893617021277,
+          "max": null,
+          "min": 0.95,
+          "passed": false
+        },
+        "ingestion.records_per_sec": {
+          "actual": 77.504846985336,
+          "max": null,
+          "min": 200.0,
+          "passed": false
+        },
+        "latency_p95_ms": {
+          "actual": 139.0820187079953,
+          "max": 100.0,
+          "min": null,
+          "passed": false
+        },
+        "recall_at_5": {
+          "actual": 0.9511702127659575,
+          "max": null,
+          "min": 0.97,
+          "passed": false
+        }
+      },
+      "passed": false,
+      "ranking_protocol": "shared_depth",
+      "report": ".p80-gate-tmp/longmemeval_full_engine.json",
+      "result_label": "adapted",
+      "status": "FAIL"
+    }
+  ],
+  "schema_version": 1,
+  "status": "FAIL"
+}

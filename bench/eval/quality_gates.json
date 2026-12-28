@@ -7,6 +7,9 @@
       "result_labels": [
         "synthetic"
       ],
+      "allowed_evaluation_classes": [
+        "synthetic_smoke_test"
+      ],
       "required": true,
       "require_provenance": [
         "commit",
@@ -16,6 +19,11 @@
         "timestamp"
       ],
       "require_valid_commit": true,
+      "require_config_sha256": true,
+      "require_dependency_versions": true,
+      "require_model_identity": true,
+      "require_model_revision": true,
+      "require_hardware_identity": true,
       "require_complete_artifact": true,
       "require_finite_metrics": true,
       "require_failure_accounting": true,
@@ -41,6 +49,7 @@
         "adapted"
       ],
       "fairness_track": "B_native_memory_engine",
+      "evaluation_class": "full_certification",
       "scope": "full",
       "required": false,
       "require_provenance": [
@@ -51,6 +60,12 @@
         "timestamp"
       ],
       "require_valid_commit": true,
+      "require_config_sha256": true,
+      "require_dataset_version": true,
+      "require_dependency_versions": true,
+      "require_model_identity": true,
+      "require_model_revision": true,
+      "require_hardware_identity": true,
       "require_complete_artifact": true,
       "require_finite_metrics": true,
       "require_failure_accounting": true,
@@ -98,6 +113,55 @@
       "exact_questions": 500
     },
     {
+      "name": "locomo-full-targets",
+      "description": "Optional full LoCoMo target gate for certified official/adapted artifacts; overall Recall@5 must meet 0.75 and multi-hop Recall@5 must meet 0.50 via by_category nested metrics.",
+      "dataset": "locomo",
+      "result_labels": [
+        "official",
+        "adapted"
+      ],
+      "fairness_track": "B_native_memory_engine",
+      "evaluation_class": "full_certification",
+      "scope": "full",
+      "required": false,
+      "require_provenance": [
+        "commit",
+        "dataset",
+        "hardware",
+        "config",
+        "timestamp"
+      ],
+      "require_valid_commit": true,
+      "require_config_sha256": true,
+      "require_dataset_version": true,
+      "require_dependency_versions": true,
+      "require_model_identity": true,
+      "require_model_revision": true,
+      "require_hardware_identity": true,
+      "require_complete_artifact": true,
+      "require_finite_metrics": true,
+      "require_failure_accounting": true,
+      "require_answer_model": true,
+      "require_metrics": true,
+      "max_failed_samples": 0,
+      "max_failed_queries": 0,
+      "metrics": {
+        "recall_at_5": {
+          "min": 0.75
+        },
+        "by_category.multi_hop.recall_at_5": {
+          "min": 0.5
+        }
+      },
+      "engine": "hippocampai",
+      "ingest_mode": "turn",
+      "dataset_sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+      "min_samples": 10,
+      "exact_samples": 10,
+      "min_questions": 1986,
+      "exact_questions": 1986
+    },
+    {
       "name": "beir-scifact-bm25",
       "description": "Required actual industry BEIR SciFact gate using the controlled sparse baseline; shared-depth ranking protocol is recorded in provenance and nDCG is evaluated at the configured k=10 cutoff.",
       "dataset": "beir",
@@ -105,6 +169,8 @@
         "adapted"
       ],
       "fairness_track": "A_controlled_retrieval",
+      "evaluation_class": "full_certification",
+      "scope": "full",
       "required": true,
       "require_provenance": [
         "commit",
@@ -114,6 +180,12 @@
         "timestamp"
       ],
       "require_valid_commit": true,
+      "require_config_sha256": true,
+      "require_dataset_version": true,
+      "require_dependency_versions": true,
+      "require_model_identity": true,
+      "require_model_revision": true,
+      "require_hardware_identity": true,
       "require_complete_artifact": true,
       "require_finite_metrics": true,
       "require_failure_accounting": true,
@@ -138,16 +210,73 @@
       "exact_questions": 300
     },
     {
+      "name": "beir-scifact-hippocampai-full",
+      "description": "Optional full actual-dataset BEIR SciFact gate evaluated through the native HippocampAI engine; shared-depth ranking protocol is recorded in provenance and nDCG is evaluated at the configured k=10 cutoff.",
+      "dataset": "beir",
+      "result_labels": [
+        "adapted"
+      ],
+      "fairness_track": "B_native_memory_engine",
+      "evaluation_class": "full_certification",
+      "scope": "full",
+      "required": false,
+      "require_provenance": [
+        "commit",
+        "dataset",
+        "hardware",
+        "config",
+        "timestamp"
+      ],
+      "require_valid_commit": true,
+      "require_config_sha256": true,
+      "require_dataset_version": true,
+      "require_dependency_versions": true,
+      "require_model_identity": true,
+      "require_model_revision": true,
+      "require_hardware_identity": true,
+      "require_complete_artifact": true,
+      "require_finite_metrics": true,
+      "require_failure_accounting": true,
+      "require_answer_model": true,
+      "require_metrics": true,
+      "max_failed_samples": 0,
+      "max_failed_queries": 0,
+      "metrics": {
+        "recall_at_5": {
+          "min": 0.5
+        },
+        "ndcg_at_k": {
+          "min": 0.5
+        }
+      },
+      "engine": "hippocampai",
+      "ingest_mode": "document",
+      "dataset_sha256": "dec31c8182f3d744c7d2c09423756fd1d17cbef75808db13ba01cc0aab4d1ac6",
+      "min_samples": 5183,
+      "exact_samples": 5183,
+      "min_questions": 300,
+      "exact_questions": 300
+    },
+    {
       "name": "beir-scifact-slice-hippocampai",
       "description": "Required small actual-dataset BEIR SciFact slice gate evaluated through the native HippocampAI engine; shared-depth ranking protocol is recorded in provenance.",
       "dataset": "beir",
       "result_labels": [
         "preliminary"
       ],
+      "allowed_evaluation_classes": [
+        "smoke_test"
+      ],
       "fairness_track": "B_native_memory_engine",
       "engine": "hippocampai",
       "ingest_mode": "document",
       "dataset_sha256": "9662aee3d516c050ed1a89d0136158c106e1532ce6d2c6179b0eeb5fd75fc44a",
+      "require_config_sha256": true,
+      "require_dataset_version": true,
+      "require_dependency_versions": true,
+      "require_model_identity": true,
+      "require_model_revision": true,
+      "require_hardware_identity": true,
       "min_samples": 16,
       "exact_samples": 16,
       "min_questions": 4,
@@ -176,6 +305,186 @@
           "min": 0.5
         }
       }
+    },
+    {
+      "name": "longmemeval-engineering-targets",
+      "description": "Phase 77 proposed LongMemEval engineering targets (R@5 97%, complete session@5 95%, returned evidence@5 90%, P95 <=100ms, ingestion >=200 rec/s).",
+      "dataset": "longmemeval",
+      "result_labels": [
+        "official",
+        "adapted"
+      ],
+      "fairness_track": "B_native_memory_engine",
+      "evaluation_class": "full_certification",
+      "scope": "full",
+      "required": false,
+      "require_provenance": [
+        "commit",
+        "dataset",
+        "hardware",
+        "config",
+        "timestamp"
+      ],
+      "require_valid_commit": true,
+      "require_config_sha256": true,
+      "require_dataset_version": true,
+      "require_dependency_versions": true,
+      "require_model_identity": true,
+      "require_model_revision": true,
+      "require_hardware_identity": true,
+      "require_complete_artifact": true,
+      "require_finite_metrics": true,
+      "require_failure_accounting": true,
+      "require_answer_model": true,
+      "require_metrics": true,
+      "max_failed_samples": 0,
+      "max_failed_queries": 0,
+      "metrics": {
+        "recall_at_5": {
+          "min": 0.97
+        },
+        "complete_session_coverage_at_5": {
+          "min": 0.95
+        },
+        "complete_returned_evidence_coverage_at_5": {
+          "min": 0.9
+        },
+        "latency_p95_ms": {
+          "max": 100.0
+        },
+        "ingestion.records_per_sec": {
+          "min": 200.0
+        }
+      },
+      "engine": "hippocampai",
+      "ingest_mode": "session",
+      "dataset_sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "min_samples": 500,
+      "exact_samples": 500,
+      "min_questions": 500,
+      "exact_questions": 500
+    },
+    {
+      "name": "locomo-engineering-targets",
+      "description": "Phase 77 proposed LoCoMo engineering targets and explicit regression gate (R@5 85%, multi-hop R@5 75%, P95 <=50ms).",
+      "dataset": "locomo",
+      "result_labels": [
+        "official",
+        "adapted"
+      ],
+      "fairness_track": "B_native_memory_engine",
+      "evaluation_class": "full_certification",
+      "scope": "full",
+      "required": false,
+      "require_provenance": [
+        "commit",
+        "dataset",
+        "hardware",
+        "config",
+        "timestamp"
+      ],
+      "require_valid_commit": true,
+      "require_config_sha256": true,
+      "require_dataset_version": true,
+      "require_dependency_versions": true,
+      "require_model_identity": true,
+      "require_model_revision": true,
+      "require_hardware_identity": true,
+      "require_complete_artifact": true,
+      "require_finite_metrics": true,
+      "require_failure_accounting": true,
+      "require_answer_model": true,
+      "require_metrics": true,
+      "max_failed_samples": 0,
+      "max_failed_queries": 0,
+      "metrics": {
+        "recall_at_5": {
+          "min": 0.85
+        },
+        "by_category.multi_hop.recall_at_5": {
+          "min": 0.75
+        },
+        "latency_p95_ms": {
+          "max": 50.0
+        }
+      },
+      "engine": "hippocampai",
+      "ingest_mode": "turn",
+      "dataset_sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+      "min_samples": 10,
+      "exact_samples": 10,
+      "min_questions": 1986,
+      "exact_questions": 1986
+    },
+    {
+      "name": "locomo-regression-complete-evidence",
+      "description": "Explicit LoCoMo evidence completeness regression guard (evidence@5 >=80%, session@5 >=85%).",
+      "dataset": "locomo",
+      "result_labels": [
+        "official",
+        "adapted"
+      ],
+      "fairness_track": "B_native_memory_engine",
+      "evaluation_class": "full_certification",
+      "scope": "full",
+      "required": false,
+      "require_provenance": [
+        "commit",
+        "dataset",
+        "hardware",
+        "config",
+        "timestamp"
+      ],
+      "require_valid_commit": true,
+      "require_config_sha256": true,
+      "require_dataset_version": true,
+      "require_dependency_versions": true,
+      "require_model_identity": true,
+      "require_model_revision": true,
+      "require_hardware_identity": true,
+      "require_complete_artifact": true,
+      "require_finite_metrics": true,
+      "require_failure_accounting": true,
+      "require_answer_model": true,
+      "require_metrics": true,
+      "max_failed_samples": 0,
+      "max_failed_queries": 0,
+      "metrics": {
+        "complete_evidence_coverage_at_5": {
+          "min": 0.8
+        },
+        "complete_session_coverage_at_5": {
+          "min": 0.85
+        }
+      },
+      "engine": "hippocampai",
+      "ingest_mode": "turn",
+      "dataset_sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+      "min_samples": 10,
+      "exact_samples": 10,
+      "min_questions": 1986,
+      "exact_questions": 1986
     }
-  ]
+  ],
+  "performance_targets": {
+    "longmemeval": {
+      "mean_context_tokens": {
+        "max": 4096
+      },
+      "latency_p95_ms": {
+        "max": 100.0
+      },
+      "records_per_sec": {
+        "min": 100.0
+      }
+    },
+    "locomo": {
+      "latency_p95_ms": {
+        "max": 50.0
+      },
+      "records_per_sec": {
+        "min": 250.0
+      }
+    }
+  }
 }

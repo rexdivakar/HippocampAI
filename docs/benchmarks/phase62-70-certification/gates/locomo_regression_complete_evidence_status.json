@@ -1,0 +1,16 @@
+{
+  "exit_code": 1,
+  "failed_quality": false,
+  "failures": [
+    "complete_evidence_coverage_at_5=0.56817 < min 0.8",
+    "complete_session_coverage_at_5=0.799797 < min 0.85"
+  ],
+  "gate": "locomo-regression-complete-evidence",
+  "gate_output": "docs/benchmarks/phase62-70-certification/gates/locomo_regression_complete_evidence.json",
+  "gate_passed": false,
+  "passed": false,
+  "report_count": 1,
+  "schema_version": 1,
+  "status": "threshold-not-met",
+  "threshold_not_met": true
+}

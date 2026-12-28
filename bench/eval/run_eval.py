@@ -31,6 +31,7 @@ from bench.eval.datasets import load_dataset
 from bench.eval.engines import ENGINES
 from bench.eval.harness import EvalConfig, EvalHarness
 from bench.eval.judge import build_default_judge
+from bench.eval.provenance import collect_provenance
 
 
 def _build_client() -> Any:
@@ -136,6 +137,23 @@ def _write_csvs(report: Any, prefix: Path) -> None:
                         "n": ci.get("n"),
                     }
                 )
+        for scope, metrics in (
+            ("resource", report.resources or {}),
+            ("cost", report.costs or {}),
+        ):
+            for metric, value in metrics.items():
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    writer.writerow(
+                        {
+                            "scope": scope,
+                            "category": "",
+                            "metric": metric,
+                            "value": value,
+                            "ci_low": "",
+                            "ci_high": "",
+                            "n": "",
+                        }
+                    )
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -231,8 +249,27 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--result-label",
         default=None,
-        choices=["official", "adapted", "synthetic", "preliminary", "unspecified"],
+        choices=[
+            "official",
+            "adapted",
+            "synthetic",
+            "preliminary",
+            "diagnostic",
+            "ablation",
+            "unspecified",
+        ],
         help="Honesty label for this result (default: synthetic for bundled fixture, else preliminary)",
+    )
+    parser.add_argument(
+        "--evaluation-class",
+        default=None,
+        choices=[
+            "synthetic_smoke_test",
+            "smoke_test",
+            "diagnostic_ablation",
+            "full_certification",
+        ],
+        help="Explicit evaluation class (auto-derived from dataset/label/constraints if omitted)",
     )
     parser.add_argument(
         "--fairness-track",
@@ -297,10 +334,44 @@ def main(argv: Optional[list[str]] = None) -> int:
         answer_tokenizer_model=args.answer_tokenizer_model,
         answer_model=args.answer_model,
         token_budgets=args.token_budgets,
+        evaluation_class=args.evaluation_class,
     )
 
     harness = EvalHarness(client, judge=judge, engine_name=args.engine)
-    report = harness.run(dataset, config)
+    try:
+        report = harness.run(dataset, config)
+    except Exception as exc:  # noqa: BLE001 - publish failure artifacts instead of losing evidence
+        error = f"{type(exc).__name__}: {exc}"
+        failures = [
+            {
+                "stage": "run",
+                "sample_id": None,
+                "question_id": None,
+                "error": error,
+            }
+        ]
+        provenance = collect_provenance(
+            dataset=dataset,
+            config=config,
+            engine=client,
+            seed=config.seed,
+            engine_name=args.engine,
+            sample_size=0,
+            failed_query_count=0,
+            failed_sample_count=0,
+        )
+        provenance["status"] = "FAILED"
+        report = EvalHarness._build_report(
+            dataset.name,
+            config,
+            0,
+            [],
+            0.0,
+            provenance=provenance,
+            failures=failures,
+            num_questions_planned=0,
+        )
+        print(f"[error] evaluation run failed: {error}", file=sys.stderr)
 
     print(report.to_markdown())
 
@@ -317,7 +388,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             f"{prefix.with_suffix('.md')}, {prefix.with_suffix('.csv')} and summary CSV"
         )
 
-    return 0
+    return 1 if report.provenance.get("status") == "FAILED" else 0
 
 
 if __name__ == "__main__":

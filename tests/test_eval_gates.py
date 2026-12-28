@@ -278,6 +278,8 @@ def test_gate_enforces_answer_model_when_qa_evaluated_and_actual_token_budgets(t
     gate["answer_model"] = "judge-model"
     qa_report = _clone(report)
     qa_report["qa_evaluated"] = 1
+    qa_report["results"][0]["qa_correct"] = True
+    qa_report["results"][0]["qa_score"] = 1.0
     qa_report["overall"]["qa_accuracy"] = 1.0
     result = evaluate_gate(qa_report, gate)
     assert result["status"] == "FAIL"

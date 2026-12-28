@@ -1,0 +1,16 @@
+{
+  "exit_code": 1,
+  "failed_quality": false,
+  "failures": [
+    "recall_at_5=0.611686 < min 0.75",
+    "by_category.multi_hop.recall_at_5=0.370589 < min 0.5"
+  ],
+  "gate": "locomo-full-targets",
+  "gate_output": "docs/benchmarks/phase62-70-certification/gates/locomo_full_gate.json",
+  "gate_passed": false,
+  "passed": false,
+  "report_count": 1,
+  "schema_version": 1,
+  "status": "threshold-not-met",
+  "threshold_not_met": true
+}

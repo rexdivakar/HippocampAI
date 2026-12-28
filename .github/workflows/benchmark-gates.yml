@@ -98,6 +98,7 @@ jobs:
             --path "$RUNNER_TEMP/beir-data/scifact" --engine bm25_sparse \
             --split test --cutoffs 1,5,10 --k 10 --stats-samples 50 \
             --result-label adapted --fairness-track A_controlled_retrieval \
+            --evaluation-class full_certification \
             --output "$RUNNER_TEMP/benchmark-gate/beir_scifact_bm25"
       - name: Run actual BEIR SciFact slice through native HippocampAI
         run: |
@@ -111,8 +112,10 @@ jobs:
             --path bench/eval/fixtures/beir_scifact_slice --engine hippocampai \
             --split test --cutoffs 1,5 --k 5 --stats-samples 20 \
             --result-label preliminary --fairness-track B_native_memory_engine \
+            --evaluation-class smoke_test \
             --output "$RUNNER_TEMP/benchmark-gate/beir_scifact_slice_hippocampai"
       - name: Enforce separate BM25 sanity gate
+        if: always()
         run: |
           set +e
           python -m bench.eval.check_gates \
@@ -129,6 +132,7 @@ jobs:
             --summary-path "$GITHUB_STEP_SUMMARY"
           exit "$rc"
       - name: Enforce native HippocampAI regression gate
+        if: always()
         run: |
           set +e
           python -m bench.eval.check_gates \
@@ -144,15 +148,26 @@ jobs:
             --status-json "$RUNNER_TEMP/benchmark-gate/hippocampai_gate_status.json" \
             --summary-path "$GITHUB_STEP_SUMMARY"
           exit "$rc"
-      - name: Render dashboard
+      - name: Render dashboard from available reports
+        if: always()
         run: |
-          python -m bench.eval.dashboard \
-            --input "$RUNNER_TEMP/benchmark-gate/beir_scifact_bm25.json" \
-            "$RUNNER_TEMP/benchmark-gate/beir_scifact_slice_hippocampai.json" \
-            --output "$RUNNER_TEMP/benchmark-gate/dashboard"
-          test -s "$RUNNER_TEMP/benchmark-gate/dashboard/dashboard.json"
-          test -s "$RUNNER_TEMP/benchmark-gate/dashboard/dashboard.csv"
-          test -s "$RUNNER_TEMP/benchmark-gate/dashboard/dashboard.md"
+          inputs=()
+          for report in \
+            "$RUNNER_TEMP/benchmark-gate/beir_scifact_bm25.json" \
+            "$RUNNER_TEMP/benchmark-gate/beir_scifact_slice_hippocampai.json"; do
+            if [ -s "$report" ]; then
+              inputs+=(--input "$report")
+            fi
+          done
+          if [ ${#inputs[@]} -gt 0 ]; then
+            python -m bench.eval.dashboard "${inputs[@]}" \
+              --output "$RUNNER_TEMP/benchmark-gate/dashboard"
+            test -s "$RUNNER_TEMP/benchmark-gate/dashboard/dashboard.json"
+            test -s "$RUNNER_TEMP/benchmark-gate/dashboard/dashboard.csv"
+            test -s "$RUNNER_TEMP/benchmark-gate/dashboard/dashboard.md"
+          else
+            echo "No EvalReport artifacts available; skipping dashboard render"
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:

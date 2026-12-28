@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import atexit
 import os
+import resource
+import sys
 import threading
 import time
 import uuid
@@ -39,6 +41,90 @@ from bench.eval.provenance import apply_ranking_protocol, collect_provenance
 from bench.eval.stats import bootstrap_ci, latency_summary, percentile
 
 
+def resource_usage_snapshot(
+    start_usage: Any, duration_sec: float
+) -> dict[str, Any]:
+    """Return deterministic process resource metrics for one evaluation run."""
+    end_usage = resource.getrusage(resource.RUSAGE_SELF)
+    rss_raw = float(getattr(end_usage, "ru_maxrss", 0.0) or 0.0)
+    # ru_maxrss is bytes on macOS and kilobytes on Linux/BSD.
+    divisor = 1024.0 * 1024.0 if sys.platform == "darwin" else 1024.0
+    cpu_user = float(end_usage.ru_utime - start_usage.ru_utime)
+    cpu_system = float(end_usage.ru_stime - start_usage.ru_stime)
+    return {
+        "peak_rss_mb": round(max(0.0, rss_raw / divisor), 3),
+        "cpu_user_sec": round(max(0.0, cpu_user), 3),
+        "cpu_system_sec": round(max(0.0, cpu_system), 3),
+        "cpu_total_sec": round(max(0.0, cpu_user + cpu_system), 3),
+        "wall_sec": round(max(0.0, float(duration_sec)), 3),
+        "platform": sys.platform,
+        "scope": "process (engine, embeddings, reranker and harness share process)",
+    }
+
+
+def _optional_env_float(name: str) -> Optional[float]:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    if value < 0 or value != value or value in (float("inf"), float("-inf")):
+        return None
+    return value
+
+
+def build_cost_summary(
+    *,
+    ingestion_content_tokens: int,
+    retrieval_context_tokens_total: int,
+    qa_answer_tokens_total: int,
+    tokenizer_method: str,
+) -> dict[str, Any]:
+    """Build honest token/cost accounting without inventing provider charges.
+
+    Token totals are measured content/context/answer proxies. A USD cost estimate
+    is computed only when the operator explicitly supplies per-million-token
+    rates; otherwise the estimate remains ``null`` with an explanatory status.
+    """
+    input_rate = _optional_env_float("BENCH_COST_INPUT_PER_MILLION_USD")
+    output_rate = _optional_env_float("BENCH_COST_OUTPUT_PER_MILLION_USD")
+    estimated = None
+    pricing_status = "provider_pricing_not_configured"
+    pricing_source = None
+    if input_rate is not None or output_rate is not None:
+        prompt_proxy = int(ingestion_content_tokens + retrieval_context_tokens_total)
+        estimated = round(
+            (
+                prompt_proxy * (input_rate or 0.0)
+                + int(qa_answer_tokens_total) * (output_rate or 0.0)
+            )
+            / 1_000_000.0,
+            6,
+        )
+        pricing_status = "configured_proxy_rates"
+        pricing_source = (
+            "env:BENCH_COST_INPUT_PER_MILLION_USD,"
+            "BENCH_COST_OUTPUT_PER_MILLION_USD"
+        )
+    return {
+        "currency": "USD",
+        "pricing_status": pricing_status,
+        "pricing_source": pricing_source,
+        "token_counter_method": tokenizer_method,
+        "ingestion_content_tokens_total": int(ingestion_content_tokens),
+        "retrieval_context_tokens_total": int(retrieval_context_tokens_total),
+        "qa_answer_tokens_total": int(qa_answer_tokens_total),
+        "estimated_total_cost_usd": estimated,
+        "note": (
+            "Token totals are measured content/context/answer proxies. Cost is "
+            "reported only when explicit per-million-token rates are configured; "
+            "local hardware/amortized compute is not converted into a dollar claim."
+        ),
+    }
+
+
 @dataclass
 class EvalConfig:
     """Knobs for an evaluation run."""
@@ -47,6 +133,7 @@ class EvalConfig:
     do_qa: bool = True
     max_samples: Optional[int] = None
     max_questions_per_sample: Optional[int] = None
+    max_queries: Optional[int] = None
     ingest_type: str = "fact"
     cutoffs: tuple[int, ...] = (1, 5, 10, 20)
     stats_samples: int = 1000
@@ -60,6 +147,7 @@ class EvalConfig:
     answer_tokenizer_model: Optional[str] = None
     answer_model: Optional[str] = None
     token_budgets: tuple[int, ...] = (512, 1024, 2048, 4096, 8192)
+    evaluation_class: Optional[str] = None
 
 
 @dataclass
@@ -118,6 +206,9 @@ class EvalReport:
     num_questions_planned: int = 0
     ranking_protocol: str = "shared_depth"
     ranking_requested_k: Optional[int] = None
+    evaluation_class: str = ""
+    resources: dict[str, Any] = field(default_factory=dict)
+    costs: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -130,6 +221,21 @@ class EvalReport:
         )
         commit = (git_info.get("commit") or "unknown")[:12]
         sha = (dataset_meta.get("sha256") or "-")[:16]
+        evaluation_class = (
+            self.provenance.get("evaluation_class") or "unspecified"
+            if isinstance(self.provenance, dict)
+            else "unspecified"
+        )
+        config_sha256 = (
+            self.provenance.get("config_sha256", "-")
+            if isinstance(self.provenance, dict)
+            else "-"
+        )
+        dataset_revision = dataset_meta.get("revision")
+        dataset_version = dataset_meta.get("version")
+        model_info = self.provenance.get("models", {}) if isinstance(self.provenance, dict) else {}
+        if not isinstance(model_info, dict):
+            model_info = {}
         ranking_details = (
             self.provenance.get("ranking_protocol_details", {})
             if isinstance(self.provenance, dict)
@@ -171,9 +277,13 @@ class EvalReport:
             f"# HippocampAI Quality Eval - {self.dataset}",
             "",
             f"- **Result label:** {config.get('result_label', 'unspecified')}",
+            f"- **Evaluation class:** {evaluation_class}",
             f"- **Fairness track:** {config.get('fairness_track', 'unspecified')}",
             f"- **Commit:** {commit} (dirty={git_info.get('dirty')})",
+            f"- **Config SHA-256:** {config_sha256}",
             f"- **Dataset SHA-256:** {sha}",
+            f"- **Dataset version / revision:** {dataset_version or '-'} / {dataset_revision or '-'}",
+            f"- **Embedding model / revision:** {model_info.get('embedding', '-')} / {model_info.get('embedding_revision', '-')}",
             f"- **License:** {dataset_meta.get('license', 'unspecified')}",
             f"- **Samples:** {self.num_samples}",
             f"- **Questions:** {self.num_questions} (planned {self.num_questions_planned or self.num_questions})",
@@ -268,7 +378,7 @@ class EvalReport:
             "",
             "| Category | Recall@1 | Recall@5 | Recall@10 | Recall@20 | MRR | nDCG@k | "
             "Complete evidence@k | Complete session@k | QA acc | QA score | "
-            "Context tokens | P50/P95 ms | n |",
+            "Context tokens | P50/P95/P99 ms | n |",
             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
         for cat, vals in sorted(self.by_category.items()):
@@ -286,10 +396,43 @@ class EvalReport:
                 f"{_format_metric(vals.get('qa_mean_score'))} | "
                 f"{_format_metric(vals.get('mean_context_tokens'), 1)} | "
                 f"{_format_metric(vals.get('latency_p50_ms'), 1)}/"
-                f"{_format_metric(vals.get('latency_p95_ms'), 1)} | "
+                f"{_format_metric(vals.get('latency_p95_ms'), 1)}/"
+                f"{_format_metric(vals.get('latency_p99_ms'), 1)} | "
                 f"{int(vals.get('count') or 0)} |"
             )
 
+        if self.resources:
+            res = self.resources
+            lines += [
+                "",
+                "## Resources",
+                "",
+                "| Metric | Value |",
+                "| --- | --- |",
+                f"| Peak RSS (MB) | {_format_metric(res.get('peak_rss_mb'), 2)} |",
+                f"| CPU user/system (s) | {_format_metric(res.get('cpu_user_sec'), 2)} / "
+                f"{_format_metric(res.get('cpu_system_sec'), 2)} |",
+                f"| CPU total (s) | {_format_metric(res.get('cpu_total_sec'), 2)} |",
+                f"| Wall duration (s) | {_format_metric(res.get('wall_sec'), 2)} |",
+                "",
+            ]
+        if self.costs:
+            cost = self.costs
+            lines += [
+                "## Cost and token accounting",
+                "",
+                "| Field | Value |",
+                "| --- | --- |",
+                f"| Token counter | {cost.get('token_counter_method', '-')} |",
+                f"| Ingestion content tokens | {cost.get('ingestion_content_tokens_total', 0)} |",
+                f"| Retrieval context tokens | {cost.get('retrieval_context_tokens_total', 0)} |",
+                f"| QA answer tokens | {cost.get('qa_answer_tokens_total', 0)} |",
+                f"| Pricing status | {cost.get('pricing_status', '-')} |",
+                f"| Estimated total cost (USD) | {_format_metric(cost.get('estimated_total_cost_usd'), 6)} |",
+                "",
+                f"_{cost.get('note', '')}_",
+                "",
+            ]
         if self.failures:
             lines += ["", "## Failures", "", "| Stage | Sample | Question | Error |", "| --- | --- | --- | --- |"]
             for item in self.failures[:50]:
@@ -695,6 +838,7 @@ class EvalHarness:
         self._tokenizer: Any = None
         self._context_counter_method = "chars_div_4_estimate"
         self._tokenizer_model: Optional[str] = None
+        self._last_ingest_text_tokens = 0
 
     @staticmethod
     def _format_message_text(msg: Any) -> str:
@@ -840,6 +984,10 @@ class EvalHarness:
                 raise ValueError(
                     f"Unknown ingest_mode '{ingest_mode}'. Choose: turn, session."
                 )
+
+        self._last_ingest_text_tokens = sum(
+            self._count_context_tokens(text) for _msg_ids, _session_id, text in units
+        )
 
         def assign(memories: list[Any], chunk: list[tuple[list[str], str, str]]) -> None:
             for (msg_ids, _session_id, _text), memory in zip(chunk, memories, strict=True):
@@ -1247,6 +1395,10 @@ class EvalHarness:
 
     def run(self, dataset: EvalDataset, config: EvalConfig) -> EvalReport:
         start = time.perf_counter()
+        resource_start = resource.getrusage(resource.RUSAGE_SELF)
+        ingestion_content_tokens = 0
+        retrieval_context_tokens_total = 0
+        qa_answer_tokens_total = 0
         self._answer_tokenizer_model = getattr(config, "answer_tokenizer_model", None)
         self._tokenizer_resolved = False
         self._tokenizer = None
@@ -1297,6 +1449,9 @@ class EvalHarness:
                 )
                 continue
             ingest_duration += time.perf_counter() - ingest_start
+            ingestion_content_tokens += int(
+                getattr(self, "_last_ingest_text_tokens", 0) or 0
+            )
             source_messages = sum(len(session.messages) for session in sample.sessions)
             source_messages_total += source_messages
             records_ingested += (
@@ -1402,6 +1557,7 @@ class EvalHarness:
                 context_texts = retrieved_texts[: config.k]
                 context = "\n".join(f"- {text}" for text in context_texts)
                 qr.context_tokens = self._count_context_tokens(context) if context else 0
+                retrieval_context_tokens_total += int(qr.context_tokens or 0)
 
                 if config.do_qa and self.judge is not None:
                     predicted, correct, score, error = self._grade_question(
@@ -1410,6 +1566,8 @@ class EvalHarness:
                     qr.predicted = predicted
                     qr.qa_correct = correct
                     qr.qa_score = score
+                    if isinstance(predicted, str) and predicted:
+                        qa_answer_tokens_total += self._count_context_tokens(predicted)
                     if error is not None:
                         qr.error = error
                         failures.append(
@@ -1561,6 +1719,13 @@ class EvalHarness:
             ingestion=ingestion,
             by_token_budget=by_token_budget,
             num_questions_planned=num_questions_planned,
+            resources=resource_usage_snapshot(resource_start, duration),
+            costs=build_cost_summary(
+                ingestion_content_tokens=ingestion_content_tokens,
+                retrieval_context_tokens_total=retrieval_context_tokens_total,
+                qa_answer_tokens_total=qa_answer_tokens_total,
+                tokenizer_method=self._context_counter_method,
+            ),
         )
 
     @staticmethod
@@ -1576,6 +1741,8 @@ class EvalHarness:
         ingestion: Optional[dict[str, Any]] = None,
         by_token_budget: Optional[dict[str, dict[str, Any]]] = None,
         num_questions_planned: Optional[int] = None,
+        resources: Optional[dict[str, Any]] = None,
+        costs: Optional[dict[str, Any]] = None,
     ) -> EvalReport:
         cuts = sorted(set(getattr(config, "cutoffs", (1, 5, 10, 20))) | {config.k})
         ranking_protocol = "shared_depth"
@@ -1742,6 +1909,7 @@ class EvalHarness:
                 ),
                 "latency_p50_ms": latency_sum.get("p50"),
                 "latency_p95_ms": latency_sum.get("p95"),
+                "latency_p99_ms": latency_sum.get("p99"),
                 "latency_mean_ms": latency_sum.get("mean"),
                 "latency_count": float(latency_sum.get("count") or 0),
                 "mean_rerank_pairs": _metric(
@@ -1924,7 +2092,11 @@ class EvalHarness:
                 if r.latency_ms is not None and not r.retrieval_failed
             ]
             if latencies_all:
-                for label, frac in (("latency_p50_ms", 0.50), ("latency_p95_ms", 0.95)):
+                for label, frac in (
+                    ("latency_p50_ms", 0.50),
+                    ("latency_p95_ms", 0.95),
+                    ("latency_p99_ms", 0.99),
+                ):
                     def _percentile_stat(values: Sequence[float], fraction: float = frac) -> float:
                         return percentile(values, fraction)
 
@@ -1948,6 +2120,15 @@ class EvalHarness:
             },
         }
 
+        resolved_evaluation_class = ""
+        if isinstance(provenance, dict):
+            raw_class = provenance.get("evaluation_class")
+            if isinstance(raw_class, str):
+                resolved_evaluation_class = raw_class
+        if not resolved_evaluation_class:
+            raw_config_class = getattr(config, "evaluation_class", None)
+            if isinstance(raw_config_class, str):
+                resolved_evaluation_class = raw_config_class
         return EvalReport(
             dataset=dataset_name,
             k=config.k,
@@ -1969,5 +2150,8 @@ class EvalHarness:
             ),
             ranking_protocol=ranking_protocol,
             ranking_requested_k=ranking_requested_k,
+            evaluation_class=resolved_evaluation_class,
+            resources=resources or {},
+            costs=costs or {},
         )
 

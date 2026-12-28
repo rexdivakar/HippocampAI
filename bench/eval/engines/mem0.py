@@ -3,8 +3,12 @@
 Wraps `Mem0 <https://docs.mem0.ai/>`_'s ``Memory`` class so the same harness can
 score it on the same dataset HippocampAI is scored on.
 
-Install: ``pip install mem0ai``.  Configuration is via Mem0's own env vars
-(``OPENAI_API_KEY`` etc.) -- see https://docs.mem0.ai/configuration.
+Version pin (from the isolated memory-comparison workflow): ``mem0ai==2.2.1``.
+Install: ``pip install mem0ai==2.2.1 qdrant-client==1.21.0 sentence-transformers==5.7.0``.
+Configuration is via Mem0's own env vars (``OPENAI_API_KEY`` etc.) or
+``MEM0_CONFIG_JSON`` -- see https://docs.mem0.ai/configuration. Missing package,
+version mismatch, or missing credentials raises ``EngineUnavailableError`` with
+exact reproduction instructions; no fake memories/scores are returned.
 
 Caveats:
 
@@ -22,6 +26,8 @@ import os
 import uuid
 from dataclasses import dataclass
 from typing import Any
+
+from bench.eval.engines.registry import assert_pinned_version, unavailable_error
 
 
 @dataclass
@@ -100,18 +106,35 @@ class Mem0Adapter:
 
 
 def build() -> Mem0Adapter:
-    """Construct a Mem0 ``Memory`` and wrap it for the harness."""
+    """Construct a Mem0 ``Memory`` and wrap it for the harness.
+
+    Missing package, mismatched pinned version, or missing provider credentials
+    raise ``EngineUnavailableError`` with exact install/reproduction steps.
+    """
     try:
         from mem0 import Memory
     except ImportError as exc:  # pragma: no cover - guarded by optional install
-        raise ImportError(
-            "The Mem0 engine adapter requires the 'mem0ai' package. Install it "
-            "with: pip install mem0ai. Then configure provider keys per "
-            "https://docs.mem0.ai/configuration (e.g. OPENAI_API_KEY)."
+        raise unavailable_error(
+            "mem0",
+            reason=(
+                "package 'mem0ai' is not installed in this environment "
+                "(pinned requirement: mem0ai==2.2.1)"
+            ),
         ) from exc
 
-    # Honor an optional config dict if MEM0_CONFIG_JSON is set.
+    assert_pinned_version("mem0")
+
+    # Honor an optional config dict if MEM0_CONFIG_JSON is set; otherwise a
+    # provider key (e.g. OPENAI_API_KEY) is required by Mem0's default config.
     cfg_json = os.getenv("MEM0_CONFIG_JSON")
+    if not cfg_json and not os.getenv("OPENAI_API_KEY"):
+        raise unavailable_error(
+            "mem0",
+            reason=(
+                "missing Mem0 provider credentials: set OPENAI_API_KEY or provide "
+                "a full provider config in MEM0_CONFIG_JSON"
+            ),
+        )
     if cfg_json:
         import json
 

@@ -11,13 +11,28 @@ The harness drives any object that exposes two methods:
         result.memory.text : str
         result.score       : float
 
+All version pins, fairness tracks, required env and honest availability metadata
+live in :mod:`bench.eval.engines.registry`. Run
+``python -m bench.eval.engines status`` for machine-readable JSON statuses
+(exit 0 even when engines are BLOCKED). Blocked engines raise
+:class:`EngineUnavailableError` with exact install/credential/reproduction
+instructions and never return fake memories or scores.
+
 Native engine adapters (lazy-imported -- nothing breaks if the SDK isn't installed):
 
-- ``hippocampai`` -- the local HippocampAI ``MemoryClient`` (default)
-- ``mem0`` -- Mem0's ``Memory`` class via ``pip install mem0ai``
-- ``zep`` -- Zep Cloud via ``pip install zep-cloud`` (set ``ZEP_API_KEY``)
-- ``langgraph`` -- LangGraph in-memory semantic store via ``pip install
-  langgraph-checkpoint sentence-transformers``
+- ``hippocampai`` -- local HippocampAI ``MemoryClient`` default config (no LLM)
+- ``hippocampai_optimized`` -- local HippocampAI production-preset retrieval
+  config with LLM/cloud disabled
+- ``mem0`` -- Mem0 OSS ``Memory`` via pinned ``mem0ai==2.2.1`` (provider config
+  or ``OPENAI_API_KEY`` required)
+- ``zep`` -- Zep Cloud via pinned ``zep-cloud==4.2.0`` (``ZEP_API_KEY`` required)
+- ``langgraph`` -- LangGraph in-memory semantic store via pinned
+  ``langgraph-checkpoint==4.4.2`` + ``sentence-transformers==5.7.0``
+- ``graphiti`` -- Graphiti OSS on Neo4j, registered **blocked-unverified**
+  (``graphiti-core==1.0.1`` pin exists, API unverified locally; raises)
+- ``letta``, ``memos``, ``cognee``, ``supermemory`` -- official package names
+  recorded, pin/API **blocked-unverified** locally; raise
+  ``EngineUnavailableError``
 
 Controlled local baselines (fairness Track A, same raw records/model/hardware):
 
@@ -30,13 +45,34 @@ Controlled local baselines (fairness Track A, same raw records/model/hardware):
 
 from __future__ import annotations
 
-import importlib.metadata
-import importlib.util
 from typing import Any, Callable
+
+from bench.eval.engines.registry import (
+    ENGINE_PINS,
+    ENGINE_SPECS,
+    FAIRNESS_TRACKS,
+    PACKAGE_PINS,
+    STATUS_AVAILABLE,
+    STATUS_BLOCKED,
+    TRACK_A_CONTROLLED,
+    TRACK_A_ENGINES,
+    TRACK_B_ENGINES,
+    TRACK_B_NATIVE,
+    WORKLOAD_PROTOCOL,
+    EngineUnavailableError,
+    comparison_protocol,
+    engine_availability,
+)
 
 
 def _build_hippocampai() -> Any:
     from bench.eval.engines.hippocampai import build as build_fn
+
+    return build_fn()
+
+
+def _build_hippocampai_optimized() -> Any:
+    from bench.eval.engines.hippocampai import build_optimized as build_fn
 
     return build_fn()
 
@@ -53,8 +89,38 @@ def _build_zep() -> Any:
     return build_fn()
 
 
+def _build_graphiti() -> Any:
+    from bench.eval.engines.graphiti import build as build_fn
+
+    return build_fn()
+
+
 def _build_langgraph() -> Any:
     from bench.eval.engines.langgraph import build as build_fn
+
+    return build_fn()
+
+
+def _build_letta() -> Any:
+    from bench.eval.engines.letta import build as build_fn
+
+    return build_fn()
+
+
+def _build_memos() -> Any:
+    from bench.eval.engines.memos import build as build_fn
+
+    return build_fn()
+
+
+def _build_cognee() -> Any:
+    from bench.eval.engines.cognee import build as build_fn
+
+    return build_fn()
+
+
+def _build_supermemory() -> Any:
+    from bench.eval.engines.supermemory import build as build_fn
 
     return build_fn()
 
@@ -89,105 +155,18 @@ def _build_no_memory() -> Any:
     return build_fn()
 
 
-ENGINE_SPECS: dict[str, dict[str, Any]] = {
-    "hippocampai": {
-        "label": "HippocampAI (local SDK)",
-        "package": "hippocampai",
-        "import_name": "hippocampai",
-        "deployment": "self-hosted OSS; SQLite-first standalone, Qdrant, optional PG/Redis/Celery",
-        "fairness_track": "B_native_memory_engine",
-        "native_engine": True,
-        "controlled_records": False,
-        "notes": "Native memory lifecycle (extraction-free in no-LLM mode, dedupe/updates, lexical+vector).",
-    },
-    "langgraph": {
-        "label": "LangGraph InMemoryStore",
-        "package": "langgraph-checkpoint",
-        "import_name": "langgraph",
-        "deployment": "in-memory local store (volatile; not production Postgres store)",
-        "fairness_track": "B_native_memory_engine",
-        "native_engine": True,
-        "controlled_records": False,
-        "notes": "Uses InMemoryStore semantic search; same embedding env overrides.",
-    },
-    "mem0": {
-        "label": "Mem0 OSS",
-        "package": "mem0ai",
-        "import_name": "mem0",
-        "deployment": "OSS extraction memory; requires configured LLM/embedder provider",
-        "fairness_track": "B_native_memory_engine",
-        "native_engine": True,
-        "controlled_records": False,
-        "notes": "Extraction may skip turns; skipped turns are tracked as synthetic IDs so misses score honestly.",
-    },
-    "zep": {
-        "label": "Zep Cloud",
-        "package": "zep-cloud",
-        "import_name": "zep_cloud",
-        "deployment": "SaaS Cloud; requires ZEP_API_KEY and network",
-        "fairness_track": "B_native_memory_engine",
-        "native_engine": True,
-        "controlled_records": False,
-        "notes": "Separate SaaS label; async graph/fact extraction may need indexing delay.",
-    },
-    "dense_qdrant": {
-        "label": "Qdrant dense-only controlled baseline",
-        "package": "qdrant-client",
-        "import_name": "qdrant_client",
-        "deployment": "in-memory Qdrant collection, cosine, per-user payload filter",
-        "fairness_track": "A_controlled_retrieval",
-        "native_engine": False,
-        "controlled_records": True,
-        "notes": "Raw records only; same embedding model; no extraction/graph/reranking.",
-    },
-    "bm25_sparse": {
-        "label": "BM25 sparse-only controlled baseline",
-        "package": None,
-        "import_name": None,
-        "deployment": "built-in pure Python Okapi BM25",
-        "fairness_track": "A_controlled_retrieval",
-        "native_engine": False,
-        "controlled_records": True,
-        "notes": "Raw records only; lexical BM25 k1=1.5 b=0.75; no embeddings.",
-    },
-    "dense_sparse_hybrid": {
-        "label": "Dense+BM25 hybrid controlled baseline",
-        "package": None,
-        "import_name": None,
-        "deployment": "built-in normalized weighted score fusion (default 0.5/0.5)",
-        "fairness_track": "A_controlled_retrieval",
-        "native_engine": False,
-        "controlled_records": True,
-        "notes": "Same embedding vectors and BM25 index; no extraction/graph/reranking.",
-    },
-    "raw_history": {
-        "label": "Raw conversation-history recency baseline",
-        "package": None,
-        "import_name": None,
-        "deployment": "built-in recency-ordered raw turn list",
-        "fairness_track": "A_controlled_retrieval",
-        "native_engine": False,
-        "controlled_records": True,
-        "notes": "Query-independent last-k history; tests value of retrieval vs context stuffing.",
-    },
-    "no_memory": {
-        "label": "No-memory lower bound",
-        "package": None,
-        "import_name": None,
-        "deployment": "built-in no-op store",
-        "fairness_track": "A_controlled_retrieval",
-        "native_engine": False,
-        "controlled_records": True,
-        "notes": "Returns no records; sanity lower bound for metrics.",
-    },
-}
-
-# Engine name -> zero-arg factory. Add a row to register a new engine.
+# Engine name -> zero-arg factory. Add a row to registry.ENGINE_SPECS and here.
 ENGINES: dict[str, Callable[[], Any]] = {
     "hippocampai": _build_hippocampai,
+    "hippocampai_optimized": _build_hippocampai_optimized,
     "langgraph": _build_langgraph,
     "mem0": _build_mem0,
     "zep": _build_zep,
+    "graphiti": _build_graphiti,
+    "letta": _build_letta,
+    "memos": _build_memos,
+    "cognee": _build_cognee,
+    "supermemory": _build_supermemory,
     "dense_qdrant": _build_dense_qdrant,
     "bm25_sparse": _build_bm25,
     "dense_sparse_hybrid": _build_hybrid,
@@ -196,68 +175,45 @@ ENGINES: dict[str, Callable[[], Any]] = {
 }
 
 
-def _distribution_version(package: str | None) -> str | None:
-    if not package:
-        return None
-    try:
-        return importlib.metadata.version(package)
-    except importlib.metadata.PackageNotFoundError:
-        return None
-
-
-def engine_availability() -> dict[str, dict[str, Any]]:
-    """Report honest availability/version metadata for every registered engine.
-
-    Availability is determined from import specs without importing optional SDKs
-    or requiring credentials. Credentialed engines (Zep Cloud, provider-backed
-    Mem0) may still require configuration even when the package is installed.
-    """
-    status: dict[str, dict[str, Any]] = {}
-    for name, spec in ENGINE_SPECS.items():
-        package = spec.get("package")
-        import_name = spec.get("import_name")
-        available = (
-            True if not import_name else importlib.util.find_spec(str(import_name)) is not None
-        )
-        version = _distribution_version(package)
-        status[name] = {
-            "label": spec.get("label"),
-            "package": package,
-            "package_version": version,
-            "available": bool(available),
-            "deployment": spec.get("deployment"),
-            "fairness_track": spec.get("fairness_track"),
-            "native_engine": bool(spec.get("native_engine")),
-            "controlled_records": bool(spec.get("controlled_records")),
-            "notes": spec.get("notes"),
-            "requires_credentials": name == "zep"
-            or (name == "mem0" and bool(import_name)),
-        }
-    return status
-
-
 def build_engine(name: str) -> Any:
-    """Build a harness-compatible client for the named engine."""
+    """Build a harness-compatible client for the named engine.
+
+    Unavailable/blocked engines raise ``EngineUnavailableError`` from their
+    builder with exact pin/install/credential/reproduction instructions. No
+    mock or substituted competitor is ever returned.
+    """
     name = name.lower()
     if name not in ENGINES:
         raise ValueError(
             f"Unknown engine '{name}'. Choices: {sorted(ENGINES)}. "
-            f"Add a new one in bench/eval/engines/."
+            f"Add a new one in bench/eval/engines/registry.py and __init__.py."
         )
     engine = ENGINES[name]()
     spec = ENGINE_SPECS.get(name, {})
+    package = spec.get("package")
+    package_version = getattr(engine, "package_version", None)
+    if package_version is None and package:
+        from bench.eval.engines.registry import _distribution_version
+
+        package_version = _distribution_version(str(package))
     attrs = {
         "engine_name": name,
-        "package_name": spec.get("package") or getattr(engine, "package_name", None),
-        "package_version": getattr(engine, "package_version", None)
-        or _distribution_version(spec.get("package")),
+        "package_name": package or getattr(engine, "package_name", None),
+        "package_version": package_version,
     }
     metadata = {
         "label": spec.get("label"),
         "deployment": spec.get("deployment"),
+        "infrastructure": spec.get("infrastructure"),
         "fairness_track": spec.get("fairness_track"),
         "native_engine": spec.get("native_engine"),
         "controlled_records": spec.get("controlled_records"),
+        "config_variant": spec.get("config_variant"),
+        "pin": spec.get("pin"),
+        "pin_status": spec.get("pin_status"),
+        "required_env": list(spec.get("required_env") or []),
+        "expected_index_delay_s": spec.get("expected_index_delay_s"),
+        "index_delay_env": spec.get("index_delay_env"),
         "notes": spec.get("notes"),
         **getattr(engine, "engine_metadata", {}),
     }
@@ -272,3 +228,23 @@ def build_engine(name: str) -> Any:
     except Exception:  # noqa: BLE001
         pass
     return engine
+
+
+__all__ = [
+    "ENGINE_PINS",
+    "ENGINE_SPECS",
+    "ENGINES",
+    "EngineUnavailableError",
+    "FAIRNESS_TRACKS",
+    "PACKAGE_PINS",
+    "STATUS_AVAILABLE",
+    "STATUS_BLOCKED",
+    "TRACK_A_CONTROLLED",
+    "TRACK_A_ENGINES",
+    "TRACK_B_ENGINES",
+    "TRACK_B_NATIVE",
+    "WORKLOAD_PROTOCOL",
+    "build_engine",
+    "comparison_protocol",
+    "engine_availability",
+]
