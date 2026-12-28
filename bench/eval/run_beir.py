@@ -23,8 +23,14 @@ from typing import Any, Optional
 
 from bench.eval.datasets import EvalQuestion
 from bench.eval.engines import ENGINE_SPECS, build_engine
-from bench.eval.harness import EvalConfig, EvalHarness, QuestionResult, _call_with_timeout
-from bench.eval.provenance import collect_provenance
+from bench.eval.harness import (
+    EvalConfig,
+    EvalHarness,
+    QuestionResult,
+    _call_with_timeout,
+    timeout_executor_stats,
+)
+from bench.eval.provenance import apply_ranking_protocol, collect_provenance
 from bench.eval.run_eval import _parse_cutoffs, _write_csvs
 
 
@@ -279,6 +285,13 @@ def run_beir(
             "corpus_documents": len(corpus),
             "queries_evaluated": len(query_ids),
         },
+    )
+    provenance["timeout_executor"] = timeout_executor_stats()
+    apply_ranking_protocol(
+        provenance,
+        requested_k=retrieval_k,
+        cutoffs=cuts,
+        configured_k=k,
     )
     ingestion = {
         "records_ingested": len(doc_to_mem),

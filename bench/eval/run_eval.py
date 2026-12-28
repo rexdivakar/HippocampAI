@@ -198,6 +198,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         "(defaults to the engine tokenizer when available; explicit failures never silently estimate)",
     )
     parser.add_argument(
+        "--answer-model",
+        default=os.environ.get("ANSWER_MODEL"),
+        help="Answer/judge LLM model identifier recorded in provenance when QA is evaluated",
+    )
+    parser.add_argument(
         "--stats-samples",
         type=int,
         default=1000,
@@ -290,6 +295,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         ingest_batch_size=args.ingest_batch_size,
         ingest_mode=args.ingest_mode,
         answer_tokenizer_model=args.answer_tokenizer_model,
+        answer_model=args.answer_model,
         token_budgets=args.token_budgets,
     )
 

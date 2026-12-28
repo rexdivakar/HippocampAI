@@ -14,6 +14,9 @@ provider failures into zero scores.
 
 from __future__ import annotations
 
+import atexit
+import os
+import threading
 import time
 import uuid
 from collections import defaultdict
@@ -32,7 +35,7 @@ from bench.eval.metrics import (
     precision_at_k,
     reciprocal_rank,
 )
-from bench.eval.provenance import collect_provenance
+from bench.eval.provenance import apply_ranking_protocol, collect_provenance
 from bench.eval.stats import bootstrap_ci, latency_summary, percentile
 
 
@@ -55,6 +58,7 @@ class EvalConfig:
     ingest_batch_size: int = 1
     ingest_mode: str = "turn"
     answer_tokenizer_model: Optional[str] = None
+    answer_model: Optional[str] = None
     token_budgets: tuple[int, ...] = (512, 1024, 2048, 4096, 8192)
 
 
@@ -112,6 +116,8 @@ class EvalReport:
     by_token_budget: dict[str, dict[str, Any]] = field(default_factory=dict)
     cuts: list[int] = field(default_factory=list)
     num_questions_planned: int = 0
+    ranking_protocol: str = "shared_depth"
+    ranking_requested_k: Optional[int] = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -124,6 +130,43 @@ class EvalReport:
         )
         commit = (git_info.get("commit") or "unknown")[:12]
         sha = (dataset_meta.get("sha256") or "-")[:16]
+        ranking_details = (
+            self.provenance.get("ranking_protocol_details", {})
+            if isinstance(self.provenance, dict)
+            else {}
+        )
+        if not isinstance(ranking_details, dict):
+            ranking_details = {}
+        ranking_protocol = (
+            self.ranking_protocol
+            or self.provenance.get("ranking_protocol")
+            or ranking_details.get("protocol")
+            or "unspecified"
+        )
+        requested_k = (
+            ranking_details.get("requested_k")
+            if ranking_details.get("requested_k") is not None
+            else self.ranking_requested_k
+        )
+        if requested_k is None and isinstance(self.provenance, dict):
+            requested_k = self.provenance.get("requested_k")
+        if requested_k is None:
+            requested_k = max(self.cuts or [self.k])
+        protocol_cutoffs = (
+            ranking_details.get("cutoffs")
+            or (self.provenance.get("cutoffs") if isinstance(self.provenance, dict) else None)
+            or (self.cuts or [self.k])
+        )
+        if ranking_protocol == "shared_depth":
+            ranking_note = (
+                f" (single retrieval request requested_k={requested_k}; cutoffs "
+                f"{protocol_cutoffs} are prefix slices of that shared ranking, "
+                "not independent k-specific requests)"
+            )
+        else:
+            ranking_note = (
+                f" (requested_k={requested_k}; cutoffs={protocol_cutoffs})"
+            )
         lines = [
             f"# HippocampAI Quality Eval - {self.dataset}",
             "",
@@ -135,6 +178,7 @@ class EvalReport:
             f"- **Samples:** {self.num_samples}",
             f"- **Questions:** {self.num_questions} (planned {self.num_questions_planned or self.num_questions})",
             f"- **k / cutoffs:** {self.k} / {self.cuts or [self.k]}",
+            f"- **Ranking protocol:** {ranking_protocol}{ranking_note}",
             f"- **QA-judged questions:** {self.qa_evaluated}",
             f"- **Failed queries / samples:** {len([f for f in self.failures if f.get('stage') != 'ingest'])} / {int(self.overall.get('failed_samples') or 0)}",
             f"- **Duration:** {self.duration_sec:.1f}s",
@@ -278,13 +322,333 @@ def _mean_bool(values: list[bool]) -> float | None:
     return aggregate([1.0 if v else 0.0 for v in values]) if values else None
 
 
+def _judge_model_identity(judge: Any) -> Optional[dict[str, Any]]:
+    """Extract answer/judge model identity from a judge/provider when available."""
+    if judge is None:
+        return None
+    candidates: list[Any] = [judge]
+    llm = getattr(judge, "llm", None)
+    if llm is not None:
+        candidates.append(llm)
+        primary = getattr(llm, "primary", None)
+        if primary is not None:
+            candidates.append(primary)
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    for obj in candidates:
+        candidate_provider = (
+            getattr(obj, "provider_name", None)
+            or getattr(obj, "provider", None)
+            or getattr(obj, "answer_provider", None)
+        )
+        candidate_model = (
+            getattr(obj, "model", None)
+            or getattr(obj, "model_name", None)
+            or getattr(obj, "answer_model", None)
+        )
+        if candidate_provider and not provider:
+            provider = str(candidate_provider)
+        if candidate_model and not model:
+            model = str(candidate_model)
+        if model and provider:
+            break
+    if not provider and not model:
+        return None
+    return {
+        "provider": provider,
+        "model": model,
+        "class": type(llm or judge).__name__,
+    }
+
+
+_TIMEOUT_EXECUTOR_ENV = "BENCH_EVAL_TIMEOUT_MAX_WORKERS"
+_DEFAULT_TIMEOUT_MAX_WORKERS = 4
+_TIMEOUT_QUEUE_FACTOR = 4
+_TIMEOUT_THREAD_PREFIX = "hippocampai-eval-timeout"
+
+
+def _env_timeout_max_workers() -> int:
+    raw = os.environ.get(_TIMEOUT_EXECUTOR_ENV)
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError:
+            value = 0
+        if value > 0:
+            return value
+    return _DEFAULT_TIMEOUT_MAX_WORKERS
+
+
+class _TimeoutTaskState:
+    __slots__ = ("started", "finished", "abandoned")
+
+    def __init__(self) -> None:
+        self.started = False
+        self.finished = False
+        self.abandoned = False
+
+
+class _BoundedTimeoutPool:
+    """Shared bounded worker pool for timed evaluation calls.
+
+    A per-call ``ThreadPoolExecutor`` leaks unbounded threads whenever a query
+    hangs past its timeout: the caller returns but the worker keeps running.
+    This pool owns a fixed-size executor reused across calls. Timed-out calls
+    whose worker cannot be cancelled remain tracked as abandoned while they
+    still occupy a worker slot; queued work is cancelled on timeout, and the
+    pending queue is bounded so overload degrades explicitly instead of
+    creating unbounded threads or unbounded background work.
+    """
+
+    def __init__(self, max_workers: int) -> None:
+        self._lock = threading.RLock()
+        self._max_workers = max(1, int(max_workers))
+        self._executor: Optional[ThreadPoolExecutor] = None
+        self._closed = False
+        self._active = 0
+        self._pending = 0
+        self._abandoned = 0
+        self._submitted = 0
+        self._completed = 0
+        self._cancelled = 0
+        self._errors = 0
+        self._timeouts = 0
+        self._degraded = 0
+
+    @property
+    def max_workers(self) -> int:
+        return self._max_workers
+
+    def _ensure_executor_locked(self) -> ThreadPoolExecutor:
+        if self._closed:
+            raise RuntimeError("timeout executor pool is closed")
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(
+                max_workers=self._max_workers,
+                thread_name_prefix=_TIMEOUT_THREAD_PREFIX,
+            )
+        return self._executor
+
+    def _run_task(self, task: _TimeoutTaskState, fn: Callable[[], Any]) -> Any:
+        with self._lock:
+            task.started = True
+            self._active += 1
+        try:
+            return fn()
+        finally:
+            with self._lock:
+                task.finished = True
+                self._active -= 1
+                if task.abandoned:
+                    self._abandoned -= 1
+
+    def _on_done(self, future: Any, task: _TimeoutTaskState) -> None:
+        with self._lock:
+            self._pending = max(0, self._pending - 1)
+            if future.cancelled():
+                self._cancelled += 1
+            else:
+                try:
+                    exc = future.exception()
+                except BaseException:  # noqa: BLE001 - defensive callback isolation
+                    exc = None
+                if exc is not None:
+                    self._errors += 1
+            self._completed += 1
+
+    def _done_callback(self, task: _TimeoutTaskState) -> Callable[[Any], None]:
+        def callback(future: Any) -> None:
+            self._on_done(future, task)
+
+        return callback
+
+    def call(
+        self,
+        fn: Callable[[], Any],
+        timeout_sec: float,
+        start: float,
+    ) -> tuple[Any, float, Optional[str]]:
+        with self._lock:
+            queue_cap = max(1, self._max_workers * _TIMEOUT_QUEUE_FACTOR)
+            if self._pending >= queue_cap:
+                self._degraded += 1
+                elapsed = (time.perf_counter() - start) * 1000.0
+                return (
+                    None,
+                    elapsed,
+                    (
+                        "timeout executor queue full "
+                        f"({self._pending}/{queue_cap} inflight, "
+                        f"{self._abandoned} abandoned, max_workers={self._max_workers}); "
+                        "query degraded without starting"
+                    ),
+                )
+            try:
+                executor = self._ensure_executor_locked()
+                self._pending += 1
+                self._submitted += 1
+                task = _TimeoutTaskState()
+                future = executor.submit(self._run_task, task, fn)
+            except Exception as exc:  # noqa: BLE001 - explicit failure accounting
+                if self._pending:
+                    self._pending = max(0, self._pending - 1)
+                self._errors += 1
+                elapsed = (time.perf_counter() - start) * 1000.0
+                return None, elapsed, f"{type(exc).__name__}: {exc}"
+        future.add_done_callback(self._done_callback(task))
+        try:
+            result = future.result(timeout=timeout_sec)
+            return result, (time.perf_counter() - start) * 1000.0, None
+        except FutureTimeoutError:
+            cancelled = future.cancel()
+            with self._lock:
+                self._timeouts += 1
+                if not cancelled and not task.finished and not task.abandoned:
+                    task.abandoned = True
+                    self._abandoned += 1
+            return (
+                None,
+                (time.perf_counter() - start) * 1000.0,
+                f"timeout after {timeout_sec}s",
+            )
+        except Exception as exc:  # noqa: BLE001 - reported as explicit failure
+            return None, (time.perf_counter() - start) * 1000.0, f"{type(exc).__name__}: {exc}"
+
+    def has_pending(self) -> bool:
+        with self._lock:
+            return self._pending > 0 or self._active > 0
+
+    def reset_stats(self) -> None:
+        with self._lock:
+            self._submitted = 0
+            self._completed = 0
+            self._cancelled = 0
+            self._errors = 0
+            self._timeouts = 0
+            self._degraded = 0
+
+    def close(self, *, wait: bool = True) -> None:
+        with self._lock:
+            self._closed = True
+            executor = self._executor
+            self._executor = None
+        if executor is not None:
+            executor.shutdown(wait=wait, cancel_futures=False)
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "max_workers": self._max_workers,
+                "active_workers": self._active,
+                "busy_workers": self._active,
+                "inflight": self._pending,
+                "queued": max(0, self._pending - self._active),
+                "abandoned_workers": self._abandoned,
+                "submitted": self._submitted,
+                "completed": self._completed,
+                "cancelled": self._cancelled,
+                "errors": self._errors,
+                "timeouts": self._timeouts,
+                "degraded": self._degraded,
+            }
+
+
+_POOL_LOCK = threading.Lock()
+_TIMEOUT_POOL: Optional[_BoundedTimeoutPool] = None
+_RETIRED_POOLS: list[_BoundedTimeoutPool] = []
+_EXPLICIT_TIMEOUT_MAX_WORKERS: Optional[int] = None
+
+
+def _get_timeout_pool() -> _BoundedTimeoutPool:
+    global _TIMEOUT_POOL
+    retired: Optional[_BoundedTimeoutPool] = None
+    with _POOL_LOCK:
+        desired = (
+            _EXPLICIT_TIMEOUT_MAX_WORKERS
+            if _EXPLICIT_TIMEOUT_MAX_WORKERS is not None
+            else _env_timeout_max_workers()
+        )
+        if _TIMEOUT_POOL is None:
+            _TIMEOUT_POOL = _BoundedTimeoutPool(desired)
+        elif (
+            _EXPLICIT_TIMEOUT_MAX_WORKERS is None
+            and _TIMEOUT_POOL.max_workers != desired
+        ):
+            retired = _TIMEOUT_POOL
+            _TIMEOUT_POOL = _BoundedTimeoutPool(desired)
+            _RETIRED_POOLS.append(retired)
+        pool = _TIMEOUT_POOL
+    if retired is not None:
+        retired.close(wait=not retired.has_pending())
+    return pool
+
+
+def configure_timeout_executor(
+    max_workers: Optional[int] = None,
+    *,
+    reset_stats: bool = True,
+) -> dict[str, Any]:
+    """Configure the shared timeout executor's bounded worker count.
+
+    Reads ``BENCH_EVAL_TIMEOUT_MAX_WORKERS`` when ``max_workers`` is omitted.
+    Reconfiguring retires the previous executor: if it is idle it is shut down
+    synchronously, otherwise it stops accepting work and drains in the
+    background without increasing the new pool's worker bound.
+    """
+    global _EXPLICIT_TIMEOUT_MAX_WORKERS, _TIMEOUT_POOL
+    desired = _env_timeout_max_workers() if max_workers is None else int(max_workers)
+    if desired <= 0:
+        raise ValueError("timeout executor max_workers must be positive")
+    with _POOL_LOCK:
+        _EXPLICIT_TIMEOUT_MAX_WORKERS = desired
+        current = _TIMEOUT_POOL
+        if current is not None and current.max_workers == desired and not current._closed:
+            if reset_stats:
+                current.reset_stats()
+            return current.stats()
+        new_pool = _BoundedTimeoutPool(desired)
+        _TIMEOUT_POOL = new_pool
+        old = current
+        if old is not None:
+            _RETIRED_POOLS.append(old)
+    if old is not None:
+        old.close(wait=not old.has_pending())
+    return timeout_executor_stats()
+
+
+def timeout_executor_stats() -> dict[str, Any]:
+    """Return bounded timeout executor occupancy/accounting counters."""
+    pool = _get_timeout_pool()
+    stats: dict[str, Any] = dict(pool.stats())
+    stats["threads"] = sum(
+        1 for thread in threading.enumerate() if thread.name.startswith(_TIMEOUT_THREAD_PREFIX)
+    )
+    stats["env_max_workers"] = _TIMEOUT_EXECUTOR_ENV
+    return stats
+
+
+def shutdown_timeout_executor(*, wait: bool = True) -> None:
+    """Shut down the shared timeout executor (primarily for test teardown)."""
+    global _EXPLICIT_TIMEOUT_MAX_WORKERS, _TIMEOUT_POOL
+    with _POOL_LOCK:
+        pool = _TIMEOUT_POOL
+        _TIMEOUT_POOL = None
+        _EXPLICIT_TIMEOUT_MAX_WORKERS = None
+        retired = list(_RETIRED_POOLS)
+        _RETIRED_POOLS.clear()
+    for item in ([pool] if pool is not None else []) + retired:
+        item.close(wait=wait)
+
+
 def _call_with_timeout(
     fn: Callable[[], Any], timeout_sec: Optional[float]
 ) -> tuple[Any, float, Optional[str]]:
     """Run ``fn`` measuring wall time, optionally enforcing a per-query timeout.
 
     Returns ``(result, elapsed_ms, error)``; provider/client failures are
-    returned as explicit errors so callers can account for them.
+    returned as explicit errors so callers can account for them. Timed calls
+    run on a shared bounded executor rather than creating a new thread pool per
+    call, so hung workers are bounded and tracked instead of leaking threads.
     """
     start = time.perf_counter()
     if timeout_sec is None:
@@ -293,18 +657,24 @@ def _call_with_timeout(
             return result, (time.perf_counter() - start) * 1000.0, None
         except Exception as exc:  # noqa: BLE001 - reported as explicit failure
             return None, (time.perf_counter() - start) * 1000.0, f"{type(exc).__name__}: {exc}"
-    executor = ThreadPoolExecutor(max_workers=1)
-    future = executor.submit(fn)
     try:
-        result = future.result(timeout=timeout_sec)
-        return result, (time.perf_counter() - start) * 1000.0, None
-    except FutureTimeoutError:
-        future.cancel()
-        return None, (time.perf_counter() - start) * 1000.0, f"timeout after {timeout_sec}s"
-    except Exception as exc:  # noqa: BLE001 - reported as explicit failure
-        return None, (time.perf_counter() - start) * 1000.0, f"{type(exc).__name__}: {exc}"
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
+        timeout_value = float(timeout_sec)
+    except (TypeError, ValueError):
+        return (
+            None,
+            (time.perf_counter() - start) * 1000.0,
+            f"invalid timeout value: {timeout_sec!r}",
+        )
+    if timeout_value <= 0:
+        return (
+            None,
+            (time.perf_counter() - start) * 1000.0,
+            f"timeout after {timeout_sec}s",
+        )
+    return _get_timeout_pool().call(fn, timeout_value, start)
+
+
+atexit.register(shutdown_timeout_executor, wait=False)
 
 
 class EvalHarness:
@@ -322,7 +692,7 @@ class EvalHarness:
         self.engine_name = engine_name
         self._answer_tokenizer_model: Optional[str] = None
         self._tokenizer_resolved = False
-        self._tokenizer = None
+        self._tokenizer: Any = None
         self._context_counter_method = "chars_div_4_estimate"
         self._tokenizer_model: Optional[str] = None
 
@@ -383,6 +753,7 @@ class EvalHarness:
         if self._tokenizer_resolved:
             return self._tokenizer, self._context_counter_method, self._tokenizer_model
         self._tokenizer_resolved = True
+        tokenizer: Any = None
         if self._answer_tokenizer_model:
             try:
                 from transformers import AutoTokenizer
@@ -1067,12 +1438,30 @@ class EvalHarness:
             failed_query_count=len([f for f in failures if f.get("stage") != "ingest"]),
             failed_sample_count=ingest_failures,
         )
+        apply_ranking_protocol(
+            provenance,
+            requested_k=retrieval_k,
+            cutoffs=cuts,
+            configured_k=config.k,
+        )
+        answer_model = getattr(config, "answer_model", None)
+        if not answer_model:
+            identity = _judge_model_identity(self.judge)
+            if identity is not None:
+                answer_model = identity.get("model") or identity.get("provider")
+                provenance["answer_model_details"] = identity
+        if answer_model:
+            provenance["answer_model"] = str(answer_model)
+            models = provenance.get("models")
+            if isinstance(models, dict):
+                models["answer_model"] = str(answer_model)
         provenance["context_token_counting"] = self._context_counter_method
         provenance["context_tokenizer"] = {
             "method": self._context_counter_method,
             "model": self._tokenizer_model,
             "estimated": self._context_counter_method == "chars_div_4_estimate",
         }
+        provenance["timeout_executor"] = timeout_executor_stats()
         batch_size = max(1, int(getattr(config, "ingest_batch_size", 1)))
         uses_batch = batch_size > 1 and callable(getattr(self.client, "add_memories", None))
         ingestion = {
@@ -1189,6 +1578,32 @@ class EvalHarness:
         num_questions_planned: Optional[int] = None,
     ) -> EvalReport:
         cuts = sorted(set(getattr(config, "cutoffs", (1, 5, 10, 20))) | {config.k})
+        ranking_protocol = "shared_depth"
+        ranking_details: dict[str, Any] = {}
+        if provenance is not None:
+            raw_details = provenance.get("ranking_protocol_details")
+            if isinstance(raw_details, dict):
+                ranking_details = raw_details
+            ranking_protocol = str(
+                provenance.get("ranking_protocol")
+                or ranking_details.get("protocol")
+                or ranking_protocol
+            )
+            if not provenance.get("ranking_protocol"):
+                apply_ranking_protocol(
+                    provenance,
+                    requested_k=max(cuts),
+                    cutoffs=cuts,
+                    configured_k=config.k,
+                    protocol=ranking_protocol,
+                )
+                ranking_details = provenance.get("ranking_protocol_details") or {}
+        requested_k_value = ranking_details.get("requested_k")
+        if requested_k_value is None and isinstance(provenance, dict):
+            requested_k_value = provenance.get("requested_k")
+        ranking_requested_k = (
+            int(requested_k_value) if requested_k_value is not None else max(cuts)
+        )
         qa_scored_items = [
             r for r in results if r.qa_score is not None or r.qa_correct is not None
         ]
@@ -1552,5 +1967,7 @@ class EvalHarness:
             num_questions_planned=(
                 num_questions_planned if num_questions_planned is not None else len(results)
             ),
+            ranking_protocol=ranking_protocol,
+            ranking_requested_k=ranking_requested_k,
         )
 

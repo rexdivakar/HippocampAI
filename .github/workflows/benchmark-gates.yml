@@ -114,17 +114,36 @@ jobs:
             --output "$RUNNER_TEMP/benchmark-gate/beir_scifact_slice_hippocampai"
       - name: Enforce separate BM25 sanity gate
         run: |
+          set +e
           python -m bench.eval.check_gates \
             --input "$RUNNER_TEMP/benchmark-gate/beir_scifact_bm25.json" \
             --config bench/eval/quality_gates.json --gate beir-scifact-bm25 \
             --output "$RUNNER_TEMP/benchmark-gate/bm25_gate"
+          rc=$?
+          python -m bench.eval.gate_status \
+            --gate-name beir-scifact-bm25 \
+            --exit-code "$rc" \
+            --gate-json "$RUNNER_TEMP/benchmark-gate/bm25_gate.json" \
+            --gate-md "$RUNNER_TEMP/benchmark-gate/bm25_gate.md" \
+            --status-json "$RUNNER_TEMP/benchmark-gate/bm25_gate_status.json" \
+            --summary-path "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
       - name: Enforce native HippocampAI regression gate
         run: |
+          set +e
           python -m bench.eval.check_gates \
             --input "$RUNNER_TEMP/benchmark-gate/beir_scifact_slice_hippocampai.json" \
             --config bench/eval/quality_gates.json --gate beir-scifact-slice-hippocampai \
             --output "$RUNNER_TEMP/benchmark-gate/hippocampai_gate"
-          cat "$RUNNER_TEMP/benchmark-gate/hippocampai_gate.md" >> "$GITHUB_STEP_SUMMARY"
+          rc=$?
+          python -m bench.eval.gate_status \
+            --gate-name beir-scifact-slice-hippocampai \
+            --exit-code "$rc" \
+            --gate-json "$RUNNER_TEMP/benchmark-gate/hippocampai_gate.json" \
+            --gate-md "$RUNNER_TEMP/benchmark-gate/hippocampai_gate.md" \
+            --status-json "$RUNNER_TEMP/benchmark-gate/hippocampai_gate_status.json" \
+            --summary-path "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
       - name: Render dashboard
         run: |
           python -m bench.eval.dashboard \
@@ -135,6 +154,7 @@ jobs:
           test -s "$RUNNER_TEMP/benchmark-gate/dashboard/dashboard.csv"
           test -s "$RUNNER_TEMP/benchmark-gate/dashboard/dashboard.md"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
         with:
           name: benchmark-gate-evidence
           path: ${{ runner.temp }}/benchmark-gate/
