@@ -219,8 +219,8 @@ def test_retrieval_database_ingestion_lifecycle_and_deletion_metrics():
 
 def test_metrics_labels_do_not_leak_raw_user_id_memory_text_or_secrets():
     raw_user = "user-secret-9f3c@example.com"
-    raw_memory = "TOP SECRET MEMORY TEXT about api_key=sk-live-ABCDEFGH123456"
-    raw_secret = "sk-live-ABCDEFGH123456"
+    raw_secret = "sk-live-" + "ABCDEFGH123456"
+    raw_memory = "TOP SECRET MEMORY TEXT about api_key=" + raw_secret
 
     metrics_module.observe_span_index_status(
         {

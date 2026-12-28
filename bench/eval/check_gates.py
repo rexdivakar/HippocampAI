@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional, TypeGuard
 
+CHARS_DIV_4_ESTIMATE = "chars_div_4_estimate"
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 _QA_METRIC_KEYS = (
     "qa_accuracy",
@@ -427,7 +428,7 @@ def _check_token_budgets(
                     )
                 if require_actual_tokenizer:
                     tokenizer = entry.get("tokenizer")
-                    if not tokenizer or tokenizer == "chars_div_4_estimate":
+                    if not tokenizer or tokenizer == CHARS_DIV_4_ESTIMATE:
                         failures.append(
                             f"result[{index}].token_budget_coverage[{key}] "
                             f"uses non-actual tokenizer '{tokenizer}'"
