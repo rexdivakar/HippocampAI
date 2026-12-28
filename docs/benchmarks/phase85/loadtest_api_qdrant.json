@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "name": "phase85-api-qdrant-loadtest",
+  "status": "MEASURED",
+  "date_utc": "2026-12-28",
+  "environment": {
+    "platform": "macOS arm64 (Apple M2 Pro)",
+    "api": "uvicorn hippocampai.api.app:app on 127.0.0.1:8099",
+    "qdrant": "local server 1.20.4 on 127.0.0.1:6333",
+    "redis": "local redis-server on 127.0.0.1:6399",
+    "cache_backend": "local",
+    "llm_provider": "none",
+    "span_vectors": false
+  },
+  "workload": {
+    "seeded_memories": 100,
+    "seed_endpoint": "/v1/memories/batch",
+    "endpoint": "/v1/memories:recall",
+    "concurrency_workers": 8,
+    "requests_per_worker": 25,
+    "total_requests": 200,
+    "query_top_k": 5
+  },
+  "results": {
+    "successful_responses": 200,
+    "errors": 0,
+    "wall_sec": 2.99,
+    "throughput_rps": 66.8,
+    "latency_p50_ms": 108.0,
+    "latency_p95_ms": 150.5,
+    "latency_p99_ms": 181.7,
+    "latency_mean_ms": 117.7
+  },
+  "notes": [
+    "Actual HTTP API process backed by real local Qdrant and Redis; one warm-up recall was issued before load.",
+    "This is a local isolated loadtest, not a production capacity certification; 1M/10M scale and k6/Locust runs remain BLOCKED."
+  ]
+}
