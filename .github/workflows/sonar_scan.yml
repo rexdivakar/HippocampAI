@@ -134,4 +134,75 @@ jobs:
                   f"threshold={condition.get('errorThreshold')} "
                   f"comparator={condition.get('comparator')}"
               )
+          issue_query = urllib.parse.urlencode(
+              {
+                  "componentKeys": project_key,
+                  "resolved": "false",
+                  "inNewCodePeriod": "true",
+                  "ps": "100",
+              }
+          )
+          issue_request = urllib.request.Request(
+              f"{host}/api/issues/search?{issue_query}",
+              headers={"Authorization": f"Bearer {os.environ['SONAR_TOKEN']}"},
+          )
+          with urllib.request.urlopen(issue_request, timeout=30) as response:
+              issue_payload = json.load(response)
+          print(f"New-code open issues: total={issue_payload.get('total', 0)}")
+          for issue in issue_payload.get("issues", []):
+              print(
+                  "issue "
+                  f"{issue.get('rule')} severity={issue.get('severity')} "
+                  f"component={issue.get('component')} line={issue.get('line')} "
+                  f"message={issue.get('message')}"
+              )
+          measures_query = urllib.parse.urlencode(
+              {
+                  "component": project_key,
+                  "metricKeys": (
+                      "new_coverage,new_lines_to_cover,new_uncovered_lines,"
+                      "new_branch_coverage,new_condition_coverage"
+                  ),
+              }
+          )
+          measures_request = urllib.request.Request(
+              f"{host}/api/measures/component?{measures_query}",
+              headers={"Authorization": f"Bearer {os.environ['SONAR_TOKEN']}"},
+          )
+          with urllib.request.urlopen(measures_request, timeout=30) as response:
+              measures_payload = json.load(response)
+          for measure in (
+              measures_payload.get("component", {}).get("measures", [])
+          ):
+              print(
+                  "measure "
+                  f"{measure.get('metric')}={measure.get('value')}"
+              )
+          tree_query = urllib.parse.urlencode(
+              {
+                  "component": project_key,
+                  "metricKeys": "new_coverage,new_lines_to_cover,new_uncovered_lines",
+                  "qualifiers": "FIL",
+                  "ps": "100",
+              }
+          )
+          tree_request = urllib.request.Request(
+              f"{host}/api/measures/component_tree?{tree_query}",
+              headers={"Authorization": f"Bearer {os.environ['SONAR_TOKEN']}"},
+          )
+          with urllib.request.urlopen(tree_request, timeout=30) as response:
+              tree_payload = json.load(response)
+          for component in tree_payload.get("components", []):
+              measures = {
+                  measure.get("metric"): measure.get("value")
+                  for measure in component.get("measures", [])
+              }
+              if measures.get("new_coverage") is not None:
+                  print(
+                      "coverage_component "
+                      f"{component.get('key')} "
+                      f"new_coverage={measures.get('new_coverage')} "
+                      f"new_uncovered_lines={measures.get('new_uncovered_lines')} "
+                      f"new_lines_to_cover={measures.get('new_lines_to_cover')}"
+                  )
           PY

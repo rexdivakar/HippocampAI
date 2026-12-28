@@ -68,4 +68,6 @@ def test_sonarqube_workflow_enforces_quality_gate_wait():
     assert "SONAR_TOKEN" in sonar and "SONAR_HOST_URL" in sonar
     assert "Report Sonar quality gate conditions on failure" in sonar
     assert "/api/qualitygates/project_status" in sonar
+    assert "/api/issues/search" in sonar
+    assert "/api/measures/component_tree" in sonar
     assert "permissions:" in sonar and "contents: read" in sonar
