@@ -97,3 +97,41 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+      - name: Report Sonar quality gate conditions on failure
+        if: failure() && steps.select.outputs.scan == 'true'
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.parse
+          import urllib.request
+          from pathlib import Path
+
+          properties = Path("sonar-project.properties").read_text(encoding="utf-8")
+          project_key = next(
+              line.split("=", 1)[1].strip()
+              for line in properties.splitlines()
+              if line.startswith("sonar.projectKey=")
+          )
+          host = os.environ["SONAR_HOST_URL"].rstrip("/")
+          query = urllib.parse.urlencode({"projectKey": project_key})
+          request = urllib.request.Request(
+              f"{host}/api/qualitygates/project_status?{query}",
+              headers={"Authorization": f"Bearer {os.environ['SONAR_TOKEN']}"},
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              payload = json.load(response)
+          status = payload.get("projectStatus", {})
+          print(f"Quality gate status: {status.get('status')}")
+          for condition in status.get("conditions", []):
+              print(
+                  "condition "
+                  f"{condition.get('metricKey')}: status={condition.get('status')} "
+                  f"actual={condition.get('actualValue')} "
+                  f"threshold={condition.get('errorThreshold')} "
+                  f"comparator={condition.get('comparator')}"
+              )
+          PY
