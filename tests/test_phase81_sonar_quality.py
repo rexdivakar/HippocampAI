@@ -789,7 +789,6 @@ def test_client_forget_user_data_scrubs_all_artifacts_and_counts_failures():
                 ]
             return [{"id": "m3", "payload": {"id": "m3", "user_id": "u1"}}]
 
-    removed: dict[str, int] = {}
     client.qdrant = _Qdrant()
     client.mutation_coordinator = SimpleNamespace(
         list_tombstones=lambda user_id: [SimpleNamespace(memory_id="m4")],
