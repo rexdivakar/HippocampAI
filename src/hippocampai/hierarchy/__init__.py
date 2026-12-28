@@ -11,6 +11,7 @@ silently duplicated here.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import uuid
 from datetime import datetime, timezone
@@ -25,6 +26,46 @@ MAX_EXCERPT_QUERY_TERMS = 64
 _EXCERPT_GAP = "\n...\n"
 _SPEAKER_RE = re.compile(r"^(?:\[[^\]]+\]\s*)?([A-Za-z][A-Za-z0-9 _.\-]{0,40}):\s*")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+_CONVERSATION_ROLE_MAP = {
+    "user": "user",
+    "human": "user",
+    "assistant": "assistant",
+    "ai": "assistant",
+    "system": "system",
+}
+_EXCERPT_STOPWORDS = frozenset(
+    {
+        "about", "after", "again", "all", "also", "am", "an", "and", "any", "are", "as",
+        "at", "back", "be", "because", "been", "before", "being", "between", "both", "but",
+        "by", "can", "chat", "chats", "conversation", "conversations", "could", "did", "do",
+        "does", "during", "each", "from", "get", "got", "going", "had", "has", "have", "he",
+        "her", "here", "hers", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its",
+        "just", "know", "last", "like", "looking", "many", "may", "me", "mentioned", "might",
+        "mine", "more", "most", "much", "must", "my", "not", "of", "on", "one", "only", "or",
+        "other", "our", "ours", "out", "over", "please", "previous", "really", "recommend",
+        "recommended", "remind", "said", "say", "she", "should", "so", "some", "still", "such",
+        "suggest", "suggested", "tell", "than", "that", "the", "their", "theirs", "them",
+        "then", "there", "these", "they", "think", "this", "those", "through", "time", "to",
+        "too", "under", "up", "us", "very", "wanted", "was", "we", "were", "what", "when",
+        "where", "which", "while", "who", "why", "will", "with", "without", "wondering",
+        "would", "you", "your", "yours", "yourself",
+    }
+)
+_ASSISTANT_RECALL_PATTERNS = (
+    re.compile(
+        r"\byou (?:mentioned|recommended|suggested|told|provided|said|created|wrote|made|gave|shared|listed|described|explained)\b"
+    ),
+    re.compile(r"\byour (?:previous|recommendation|suggestion|list)\b"),
+    re.compile(r"\bwhat (?:did|was|were) (?:you|the .* you)\b"),
+    re.compile(r"\bwhat did .+ say\b"),
+    re.compile(r"\b(?:you|you've) (?:mentioned|recommended|suggested|created|wrote|made|said|gave|provided)\b"),
+    re.compile(r"\btrying to recall\b|\bi(?:'m| am) trying to remember\b"),
+)
+_PREVIOUS_CHAT_RE = re.compile(r"\bprevious (?:conversation|chat)\b")
+_SECOND_PERSON_RE = re.compile(r"\byou(?:r|'ve|'d|'ll)?\b")
+_CONVERSATION_HEADER_RE = re.compile(
+    r"^(?:\[[^\]]+\]\s*)?(user|assistant|system|human|ai)\s*:\s*", re.IGNORECASE
+)
 
 
 def _bounded_query_terms(query: str) -> set[str]:
@@ -46,6 +87,252 @@ def _query_term_matches(term: str, folded_piece: str) -> bool:
     if term in folded_piece:
         return True
     return len(term) >= 5 and term[:6] in folded_piece
+
+
+def _query_term_matches_stem(term: str, folded_piece: str) -> bool:
+    """Excerpt-local morphological match with plural/singular stem coverage."""
+    if _query_term_matches(term, folded_piece):
+        return True
+    if len(term) >= 5 and term[:5] in folded_piece:
+        return True
+    if len(term) >= 4 and term.endswith("s") and term[:-1] in folded_piece:
+        return True
+    return False
+
+
+def _assistant_recall_intent(query: str) -> bool:
+    """Detect questions asking to recall prior assistant-provided content."""
+    folded = " ".join((query or "").casefold().split())
+    if not folded:
+        return False
+    if "remind me" in folded:
+        return True
+    if _PREVIOUS_CHAT_RE.search(folded) and _SECOND_PERSON_RE.search(folded):
+        return True
+    return any(pattern.search(folded) for pattern in _ASSISTANT_RECALL_PATTERNS)
+
+
+def _excerpt_content_terms(query: str) -> set[str]:
+    """Question content terms with bounded stopword filtering for span scoring."""
+    terms = _bounded_query_terms(query)
+    filtered = {term for term in terms if term not in _EXCERPT_STOPWORDS}
+    return filtered or terms
+
+
+def _conversation_messages(
+    text: str, valid_nodes: Optional[list[dict[str, Any]]] = None
+) -> Optional[list[dict[str, Any]]]:
+    """Group conversation-turn lines into exact message ranges with roles.
+
+    Role-bearing lines (``user:``/``assistant:``/``system:`` optionally with a
+    ``[timestamp]`` prefix) start a new message; continuation lines stay in the
+    current message. Scanning raw lines keeps multi-line turns intact even when
+    the stored hierarchy bounded node count by merging adjacent spans. Returns
+    None for non-conversation payloads so callers keep the legacy path.
+    """
+    if not isinstance(text, str) or not text:
+        return None
+    messages: list[dict[str, Any]] = []
+    current: Optional[dict[str, Any]] = None
+    cursor = 0
+    for line in text.splitlines(keepends=True):
+        line_without_eol = line.rstrip("\r\n")
+        header = _CONVERSATION_HEADER_RE.match(line_without_eol)
+        if header:
+            role = _CONVERSATION_ROLE_MAP.get(header.group(1).casefold())
+            if role is not None:
+                current = {
+                    "role": role,
+                    "start": cursor,
+                    "end": cursor + len(line_without_eol),
+                }
+                messages.append(current)
+        elif current is not None and line_without_eol.strip():
+            current["end"] = cursor + len(line_without_eol)
+        cursor += len(line)
+    if not messages:
+        return None
+    nodes = valid_nodes or []
+    for message in messages:
+        start = int(message["start"])
+        end = int(message["end"])
+        if end <= start:
+            return None
+        node_ids = [
+            str(node.get("node_id"))
+            for node in nodes
+            if int(node.get("char_start", 0)) < end
+            and int(node.get("char_end", 0)) > start
+        ]
+        message["node_ids"] = node_ids or [f"message:{start}:{end}"]
+    return messages
+
+
+def _conversation_message_scores(
+    text: str, messages: list[dict[str, Any]], query: str
+) -> list[float]:
+    terms = _excerpt_content_terms(query)
+    folded_messages = [
+        text[int(message["start"]) : int(message["end"])].casefold()
+        for message in messages
+    ]
+    count = len(messages)
+    document_frequency = {
+        term: sum(1 for folded in folded_messages if _query_term_matches_stem(term, folded))
+        for term in terms
+    }
+    scores: list[float] = []
+    for message, folded in zip(messages, folded_messages):
+        hits = [term for term in terms if _query_term_matches_stem(term, folded)]
+        if not hits:
+            scores.append(0.0)
+            continue
+        idf = sum(math.log((count + 1) / (document_frequency[term] + 0.5)) for term in hits)
+        length_bonus = 0.5 / (1 + (int(message["end"]) - int(message["start"])) / 500.0)
+        scores.append(float(idf + length_bonus + 0.01))
+    return scores
+
+
+def _select_conversation_excerpt(
+    text: str,
+    messages: list[dict[str, Any]],
+    query: str,
+    max_chars: int,
+    *,
+    max_excerpt_spans: int = DEFAULT_EXCERPT_MAX_SPANS,
+    hierarchy: Optional[dict[str, Any]] = None,
+) -> Optional[tuple[str, dict[str, Any]]]:
+    """Role-aware message-level excerpt packing for conversation memories.
+
+    Evidence answers in conversation sessions are dominated by short user
+    messages while assistant responses contain long advice lists that match
+    generic query terms. Packing whole messages, prioritizing the expected
+    answer role (assistant only for explicit recall-of-assistant questions),
+    and ranking with bounded IDF scoring improves evidence completeness without
+    increasing the excerpt character budget. Messages exceeding the budget are
+    skipped unless no message fits, in which case a deterministic query window
+    is returned so output is never empty.
+    """
+    if max_chars <= 0 or not messages:
+        return None
+    terms = _excerpt_content_terms(query)
+    scores = _conversation_message_scores(text, messages, query)
+    assistant_intent = _assistant_recall_intent(query)
+    assistant_intent = _assistant_recall_intent(query)
+    if assistant_intent:
+        ordered = sorted(
+            enumerate(messages), key=lambda item: (-scores[item[0]], item[0])
+        )
+    else:
+        primary = [
+            (index, message)
+            for index, message in enumerate(messages)
+            if message["role"] == "user"
+        ]
+        secondary = [
+            (index, message)
+            for index, message in enumerate(messages)
+            if message["role"] != "user"
+        ]
+        primary.sort(key=lambda item: (-scores[item[0]], item[0]))
+        secondary.sort(key=lambda item: (-scores[item[0]], item[0]))
+        ordered = [*primary, *secondary]
+    span_cap = max(32, int(max_excerpt_spans))
+    selected_ranges: list[tuple[int, int]] = []
+    selected_messages: list[dict[str, Any]] = []
+    truncated_span = False
+    for index, message in ordered:
+        if len(selected_messages) >= span_cap:
+            break
+        start = int(message["start"])
+        end = int(message["end"])
+        if any(start < other_end and end > other_start for other_start, other_end in selected_ranges):
+            continue
+        message_length = end - start
+        if message_length > max_chars:
+            if selected_ranges:
+                continue
+            piece = text[start:end]
+            window = _best_char_window(piece, terms, max_chars)
+            window_start = start + window[0]
+            excerpt_piece = text[window_start : window_start + len(window[1])]
+            return excerpt_piece, {
+                "selected_span_ids": list(message["node_ids"]),
+                "expanded_to_parent_context": False,
+                "span_count": len(message["node_ids"]),
+                "truncated_span": True,
+                "char_start": window_start,
+                "char_end": window_start + len(excerpt_piece),
+                "char_ranges": [[window_start, window_start + len(excerpt_piece)]],
+                "multi_span_joined": False,
+                "hierarchy_source": "role_message_spans",
+                "selected_message_roles": [message["role"]],
+                "selected_message_count": 1,
+                "assistant_recall_intent": assistant_intent,
+                "session_node_id": (hierarchy or {}).get("session_node_id"),
+                "root_node_id": ((hierarchy or {}).get("root_node") or {}).get("node_id"),
+            }
+        trial_ranges = [*selected_ranges, (start, end)]
+        _layout, trial_total = _layout_char_ranges(text, trial_ranges)
+        if trial_total > max_chars:
+            continue
+        selected_ranges = trial_ranges
+        selected_messages.append(message)
+    if not selected_ranges:
+        best_index = max(
+            range(len(messages)), key=lambda idx: (scores[idx], -idx)
+        )
+        message = messages[best_index]
+        start = int(message["start"])
+        end = int(message["end"])
+        window = _best_char_window(text[start:end], terms, max_chars)
+        window_start = start + window[0]
+        excerpt_piece = text[window_start : window_start + len(window[1])]
+        truncated_span = True
+        return excerpt_piece, {
+            "selected_span_ids": list(message["node_ids"]),
+            "expanded_to_parent_context": False,
+            "span_count": len(message["node_ids"]),
+            "truncated_span": truncated_span,
+            "char_start": window_start,
+            "char_end": window_start + len(excerpt_piece),
+            "char_ranges": [[window_start, window_start + len(excerpt_piece)]],
+            "multi_span_joined": False,
+            "hierarchy_source": "role_message_spans",
+            "selected_message_roles": [message["role"]],
+            "selected_message_count": 1,
+            "assistant_recall_intent": assistant_intent,
+            "session_node_id": (hierarchy or {}).get("session_node_id"),
+            "root_node_id": ((hierarchy or {}).get("root_node") or {}).get("node_id"),
+        }
+    layout, _total = _layout_char_ranges(text, selected_ranges)
+    excerpt = "".join(separator + text[start:end] for start, end, separator in layout)
+    char_ranges = [[start, end] for start, end, _separator in layout]
+    contiguous = len(char_ranges) == 1 or all(
+        char_ranges[i + 1][0] <= char_ranges[i][1] + 1
+        for i in range(len(char_ranges) - 1)
+    )
+    selected_span_ids = [
+        node_id for message in selected_messages for node_id in message["node_ids"]
+    ]
+    provenance: dict[str, Any] = {
+        "selected_span_ids": selected_span_ids,
+        "expanded_to_parent_context": len(selected_messages) > 1,
+        "span_count": len(selected_span_ids),
+        "truncated_span": truncated_span,
+        "char_ranges": char_ranges,
+        "multi_span_joined": len(selected_messages) > 1 and not contiguous,
+        "hierarchy_source": "role_message_spans",
+        "selected_message_roles": [message["role"] for message in selected_messages],
+        "selected_message_count": len(selected_messages),
+        "assistant_recall_intent": assistant_intent,
+        "session_node_id": (hierarchy or {}).get("session_node_id"),
+        "root_node_id": ((hierarchy or {}).get("root_node") or {}).get("node_id"),
+    }
+    if contiguous:
+        provenance["char_start"] = min(entry[0] for entry in char_ranges)
+        provenance["char_end"] = max(entry[1] for entry in char_ranges)
+    return excerpt, provenance
 
 
 def _span_node_id(memory_id: str, index: int) -> str:
@@ -744,6 +1031,18 @@ def select_hierarchy_excerpt(
                 provenance["session_node_id"] = hierarchy.get("session_node_id")
                 provenance["root_node_id"] = (hierarchy.get("root_node") or {}).get("node_id")
                 return joined, provenance
+    conversation_messages = _conversation_messages(text, valid_nodes)
+    if conversation_messages is not None:
+        conversation_selection = _select_conversation_excerpt(
+            text,
+            conversation_messages,
+            query,
+            max_chars,
+            max_excerpt_spans=max_excerpt_spans,
+            hierarchy=hierarchy,
+        )
+        if conversation_selection is not None:
+            return conversation_selection
     best_index = max(range(len(valid_nodes)), key=lambda idx: (scores[idx], -idx))
     best_node = valid_nodes[best_index]
     best_id = str(best_node.get("node_id"))
@@ -952,6 +1251,8 @@ def select_text_hierarchy_excerpt(
             "memory_id": memory_id,
             "char_start": int(item["char_start"]),
             "char_end": int(item["char_end"]),
+            "node_type": item.get("node_type", "chunk"),
+            **({"speaker": item["speaker"]} if item.get("speaker") else {}),
         }
         for index, item in enumerate(ranges)
     ]
@@ -972,7 +1273,8 @@ def select_text_hierarchy_excerpt(
     if selected is None:
         return None
     excerpt, provenance = selected
-    provenance = {**provenance, "hierarchy_source": "deterministic_text_spans"}
+    if provenance.get("hierarchy_source") != "role_message_spans":
+        provenance = {**provenance, "hierarchy_source": "deterministic_text_spans"}
     return excerpt, provenance
 
 
