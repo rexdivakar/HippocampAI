@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="430" viewBox="0 0 960 430" role="img" aria-label="HippocampAI vs controlled sparse/dense/hybrid baselines on actual datasets">
+<rect width="960" height="430" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+<text x="56" y="36" font-family="Inter,Segoe UI,sans-serif" font-size="22" font-weight="700" fill="#1f2328">HippocampAI vs controlled sparse/dense/hybrid baselines on actual datasets</text>
+<text x="56" y="59" font-family="Inter,Segoe UI,sans-serif" font-size="12.5" fill="#57606a">Same raw records, embeddings and queries where paired; Track A controls vs Track B native engine; tracks are separated and never combined</text>
+<rect x="56.0" y="74" width="272.0" height="308" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="70.0" y="100" font-family="Inter,Segoe UI,sans-serif" font-size="13.5" font-weight="700" fill="#1f2328">LongMemEval Recall@5</text>
+<text x="70.0" y="130" font-family="Inter,Segoe UI,sans-serif" font-size="11.5" fill="#1f2328">HippocampAI native (current)</text>
+<rect x="70.0" y="136" width="244.0" height="24" rx="4" fill="#ffffff"/>
+<rect x="70.0" y="136" width="217.9" height="24" rx="4" fill="#0969da"/>
+<text x="293.9" y="152" font-family="Inter,Segoe UI,sans-serif" font-size="11" font-weight="600" fill="#1f2328">95.3%</text>
+<text x="70.0" y="192" font-family="Inter,Segoe UI,sans-serif" font-size="11.5" fill="#1f2328">BM25 sparse control</text>
+<rect x="70.0" y="198" width="244.0" height="24" rx="4" fill="#ffffff"/>
+<rect x="70.0" y="198" width="209.9" height="24" rx="4" fill="#1a7f37"/>
+<text x="285.9" y="214" font-family="Inter,Segoe UI,sans-serif" font-size="11" font-weight="600" fill="#1f2328">91.8%</text>
+<rect x="344.0" y="74" width="272.0" height="308" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="358.0" y="100" font-family="Inter,Segoe UI,sans-serif" font-size="13.5" font-weight="700" fill="#1f2328">LoCoMo Recall@5</text>
+<text x="358.0" y="130" font-family="Inter,Segoe UI,sans-serif" font-size="11.5" fill="#1f2328">HippocampAI native (current)</text>
+<rect x="358.0" y="136" width="244.0" height="24" rx="4" fill="#ffffff"/>
+<rect x="358.0" y="136" width="148.0" height="24" rx="4" fill="#0969da"/>
+<text x="512.0" y="152" font-family="Inter,Segoe UI,sans-serif" font-size="11" font-weight="600" fill="#1f2328">60.7%</text>
+<text x="358.0" y="192" font-family="Inter,Segoe UI,sans-serif" font-size="11.5" fill="#1f2328">BM25 available-text control</text>
+<rect x="358.0" y="198" width="244.0" height="24" rx="4" fill="#ffffff"/>
+<rect x="358.0" y="198" width="118.4" height="24" rx="4" fill="#1a7f37"/>
+<text x="482.4" y="214" font-family="Inter,Segoe UI,sans-serif" font-size="11" font-weight="600" fill="#1f2328">48.5%</text>
+<rect x="632.0" y="74" width="272.0" height="308" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="646.0" y="100" font-family="Inter,Segoe UI,sans-serif" font-size="13.5" font-weight="700" fill="#1f2328">BEIR SciFact nDCG@10</text>
+<text x="646.0" y="130" font-family="Inter,Segoe UI,sans-serif" font-size="11.5" fill="#1f2328">HippocampAI native (Phase26)</text>
+<rect x="646.0" y="136" width="244.0" height="24" rx="4" fill="#ffffff"/>
+<rect x="646.0" y="136" width="157.6" height="24" rx="4" fill="#0969da"/>
+<text x="809.6" y="152" font-family="Inter,Segoe UI,sans-serif" font-size="11" font-weight="600" fill="#1f2328">64.6%</text>
+<text x="646.0" y="192" font-family="Inter,Segoe UI,sans-serif" font-size="11.5" fill="#1f2328">BM25 sparse control</text>
+<rect x="646.0" y="198" width="244.0" height="24" rx="4" fill="#ffffff"/>
+<rect x="646.0" y="198" width="162.1" height="24" rx="4" fill="#1a7f37"/>
+<text x="814.1" y="214" font-family="Inter,Segoe UI,sans-serif" font-size="11" font-weight="600" fill="#1f2328">66.4%</text>
+<text x="646.0" y="254" font-family="Inter,Segoe UI,sans-serif" font-size="11.5" fill="#1f2328">Dense Qdrant control</text>
+<rect x="646.0" y="260" width="244.0" height="24" rx="4" fill="#ffffff"/>
+<rect x="646.0" y="260" width="175.7" height="24" rx="4" fill="#1a7f37"/>
+<text x="827.7" y="276" font-family="Inter,Segoe UI,sans-serif" font-size="11" font-weight="600" fill="#1f2328">72.0%</text>
+<text x="646.0" y="316" font-family="Inter,Segoe UI,sans-serif" font-size="11.5" fill="#1f2328">Dense+BM25 hybrid control</text>
+<rect x="646.0" y="322" width="244.0" height="24" rx="4" fill="#ffffff"/>
+<rect x="646.0" y="322" width="175.7" height="24" rx="4" fill="#1a7f37"/>
+<text x="827.7" y="338" font-family="Inter,Segoe UI,sans-serif" font-size="11" font-weight="600" fill="#1f2328">72.0%</text>
+<text x="56" y="412" font-family="Inter,Segoe UI,sans-serif" font-size="10.8" fill="#57606a">Tracks A/B are shown side by side for transparency and are never merged into one leaderboard. Missing native BEIR rerun is labelled historical.</text>
+</svg>

@@ -2,6 +2,74 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-28 — Phases 46–60: span correctness, benchmark integrity, evidence and final certification
+
+### Fixed / Security
+- **Generation-fenced child-span indexing** (`hierarchy/span_index.py`,
+  `hierarchy/span_index_state.py`): recall no longer synchronously rebuilds
+  spans (bounded coalescing background sync scheduler, explicit readiness/fallback
+  and configurable sync/off/wait controls); streaming parent-paginated rebuilds
+  with bounded embed/write batches, durable cursor/progress, pause/resume/cancel
+  and partial-failure resume; schema-v2 `index_generation` payloads,
+  unpublished/published CAS generation pointers, lease renewal and pre-mutation
+  validation, post-embedding parent/tombstone rechecks, generation-filtered
+  search and obsolete-generation cleanup. Tests cover stale/competing workers,
+  lease expiry, kill before/after upsert, concurrent hard delete, missing
+  parents, pause/resume/cancel and obsolete cleanup.
+- **Shared PostgreSQL span coordination** (`hierarchy/span_index_postgres.py`):
+  additive lazy `span_index_coordination` table shares scope signatures, leases/
+  fencing tokens, checkpoints and generation pointers across instances
+  (`SPAN_INDEX_COORDINATION_BACKEND=auto|sqlite|postgres`); local disposable PG
+  tests verify conflict rejection and shared visibility.
+- **CodeQL #18 clear-text audit logging** (`audit/logger.py`): removed raw
+  `resource_id` from plain standard logger output while preserving redacted
+  structured audit events; regression tests assert secrets/API-key identifiers/
+  emails are absent from plain logs.
+- **Benchmark harness/gates correctness** (`bench/eval/harness.py`,
+  `check_gates.py`, `gate_status.py`, workflows): shared bounded timeout pool
+  (no unbounded per-call threads), explicit `shared_depth` ranking protocol
+  labels, finite/completeness/identity/count/failure/token/QA-identity gate
+  checks, explicit PASS/threshold-not-met/failed-quality status artifacts, and
+  removal of shell `|| echo` gate swallowing while always uploading artifacts.
+
+### Added / Changed
+- **Returned-evidence multi-span packing**: query-aware bounded packing of
+  non-contiguous hierarchy spans with exact-slice/gap provenance; clean full
+  LongMemEval returned complete@5 improved **0.4468 → 0.6149 (+16.8 points)**,
+  returned recall **0.5819 → 0.7167**, while context tokens stayed 3947.9.
+- **Query planning / graph / temporal / ingestion**: possessive entity
+  normalization, aggregation/facet metadata (facet expansion measured negative
+  and disabled by default), optional collection weights (default equal; facts
+  1.25 measured mixed), bounded graph traversal relation/confidence/valid-time/
+  recorded-time/fanout/deadline filters, historical bi-temporal truth regression
+  test, shared categorizer tokenization pass and batch completion JSON-reparse
+  removal.
+- **Observability**: bounded-label Prometheus metrics/helpers for span readiness,
+  lag, outbox dead-letter, rebuild progress, sync duration, rerank skips,
+  candidate counts, DB round trips, ingestion searchable delay, lifecycle
+  activity and deletion verification failures; wired into retriever status/sync/
+  rerank/candidate/deletion paths and monitoring guide/alerts.
+- **Clean-commit actual-dataset certification** (`66fa604`, `dirty=False`;
+  artifacts `docs/benchmarks/phase60-certification/`, charts
+  `docs/assets/charts/`, narrative
+  `docs/PHASE46_60_EVIDENCE_AND_CERTIFICATION.md`):
+  LongMemEval-S full 500 Recall@5 **0.9529** / Recall@20 **0.9925** / complete
+  evidence@5 **0.9085** / complete session@5 **0.8915** / returned complete@5
+  **0.6149** / context **3947.9** / P50-P95 **78.1-203.8 ms** / ingestion
+  **101.8 rec/s**; LoCoMo full 1,986 Recall@5 **0.6066** (multi-hop **0.3581**)
+  / Recall@20 **0.6785** / complete evidence@5 **0.5631** / complete session@5
+  **0.7963** / P50-P95 **47.3-61.7 ms** / ingestion **256.9 rec/s**; zero
+  failed queries/samples. Fresh controlled BM25 baselines and labelled synthetic
+  1K/10K scale microbenchmark included; span small-workload diagnostic exposes
+  span path quality/latency regressions and remains disabled default.
+- README now embeds deterministic actual-artifact SVG charts/tables, baseline
+  comparison and adapter availability/reproduction matrix. Config/migrations/
+  ADR 0012/progress/checklist updated. Remaining failures (LME session/returned-
+  evidence/P95, LoCoMo recall/multi-hop/P95, span-enabled full certification)
+  and external blockers (QA judge, LongMemEval-M/MemoryAgentBench/BEIR+
+  MTEB/RULER, competitors, 100K-10M/concurrency, cloud/Sonar/remote branch
+  protection) are explicit; no unmeasured results claimed.
+
 ## 2026-12-27 — Phase 38: security, scalable Qdrant span indexing, retrieval intelligence and recovery
 
 ### Fixed / Security

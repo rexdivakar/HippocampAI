@@ -1,0 +1,16 @@
+{
+  "charts": [
+    "engine-comparison.svg",
+    "locomo-targets.svg",
+    "longmemeval-targets.svg",
+    "performance-targets.svg",
+    "recall-latency-pareto.svg"
+  ],
+  "commit": "66fa60456ae36066dfdb31a2b9ad2e1df91ea6ad",
+  "engine_dir": "/Users/rexdivakar/workspace/HippocampAI/docs/benchmarks/phase60-certification",
+  "generated_at": "2026-12-28T05:06:58.780185+00:00",
+  "sources": {
+    "locomo": "/Users/rexdivakar/workspace/HippocampAI/docs/benchmarks/phase60-certification/locomo_full_engine_metrics.json",
+    "longmemeval": "/Users/rexdivakar/workspace/HippocampAI/docs/benchmarks/phase60-certification/longmemeval_full_engine_metrics.json"
+  }
+}

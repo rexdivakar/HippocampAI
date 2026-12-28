@@ -150,3 +150,64 @@ engine HEAD (including metadata restore fix `eca412e`; benchmark-certified
 retrieval/ingestion code commit `9a8714c`), ruff/mypy clean on 255 source files,
 and local PostgreSQL batch integration test passed with disposable PG. External
 blockers above remain explicit; certification is not complete.
+
+## Phase 46–60 update — span correctness, benchmark integrity and final certification (`66fa604`, `93242ad`)
+
+Base: `660d484` (Phase 38 merged). Stacked branches:
+`phase46-48-span-retrieval-correctness` (`93242ad`),
+`phase58-60-benchmark-certification` (`66fa604` + certification docs commit).
+Artifacts: `docs/benchmarks/phase60-certification/`; charts `docs/assets/charts/`;
+narrative `docs/PHASE46_60_EVIDENCE_AND_CERTIFICATION.md`; progress
+`docs/PHASE46_60_OVERNIGHT_PROGRESS.md`. Status vocabulary below is explicit
+IMPLEMENTED/TESTED/MEASURED/PASS/FAIL/BLOCKED/PENDING.
+
+| Requirement | Status | Evidence / notes |
+| --- | --- | --- |
+| 46.1 Background bounded span sync / no full rebuild on recall / explicit readiness / fallback | **IMPLEMENTED / TESTED** | `_SpanSyncScheduler` coalesces bounded per-scope tasks with write-version priority/step budget; background default; sync/off/wait-timeout controls; parent fallback; `indexing_status`/`span_index_status` readiness/lag/outbox/sync/rebuild; tests `test_phase46_span_correctness.py`; full suite passes. Full span-enabled scale performance still pending (small ablation shows regression). |
+| 46.2 Streaming rebuild with durable progress/pause/resume/cancel/partial failure | **IMPLEMENTED / TESTED** | Qdrant offset pagination + bounded span/char batches; durable `span_rebuild_jobs` cursor/progress; tests cover page/batch bounds, pause/resume/cancel, failure resume; observable progress. >100K large-scale rebuild drill pending capacity. |
+| 46.3 Generation-aware fencing / stale-worker protection / tombstone recheck / old generation cleanup | **IMPLEMENTED / TESTED** | Schema v2 `index_generation`; unpublished/published CAS pointer; lease renewal + pre-mutation validation; parent/tombstone recheck after embed; tests stale/competing worker, kills before/after upsert, expired leases, concurrent hard delete, obsolete cleanup; all clean commit. |
+| 46.4 Shared PostgreSQL coordination for multi-instance generations | **IMPLEMENTED / TESTED local PG** | `PostgresSpanCoordination` + coordinated store table lazy additive; local disposable PG tests conflict rejection/shared visibility pass; CI PG confirmation pending PR checks. |
+| 47.1 Span-enabled vs disabled/parent-child ablations | **PARTIAL / MEASURED small diagnostic / FAIL performance-quality** | 10-sample LME diagnostic under `span_ablation/`: disabled R@5 1.0/returned 0.80/104.7 rec/s vs Qdrant span 1.0/0.20/12.6 rec/s/P95 6.6s and SQLite 1.0/0.20/15.9 rec/s/P95 1.6s. Reveals severe preferred-span excerpt truncation and write/search overhead; span vectors remain disabled default; full span-enabled certification pending. |
+| 47.2 Complete returned-evidence multi-span packing | **IMPLEMENTED / MEASURED / FAIL target** | Query-aware bounded non-contiguous span packing + exact-slice/gap provenance; 15 tests; clean LME returned complete@5 **0.4468→0.6149 (+16.8pt)**, recall 0.5819→0.7167; target >=0.90 still FAIL. |
+| 47.3 Long-document indexing limits | **PARTIAL / PENDING** | Full raw evidence retained; span-first excerpts and bounded graph extraction retained; summary multi-vector/long-boundary audit not completed. |
+| 47.4 Span retrieval across modes | **PARTIAL / PENDING** | Span search remains bounded for hybrid/vector; ablation showed current quality/latency issues; graph/identifier/temporal span integration not expanded. |
+| 48.1/48.4 Query planning, multi-hop, LoCoMo recovery | **IMPLEMENTED / MEASURED / TARGET FAIL** | Phase31→35 depth regression root cause isolated; possessive normalization added; aggregation facets opt-in (full diagnostic negative 0.6055/P95 131ms disabled); collection weights optional (facts 1.25 mixed 0.6112/multi-hop 0.352/P95 64ms default 1.0); clean LoCoMo R@5 0.6066/multi-hop 0.3581 vs 0.75/0.50 FAIL; LME R@5 0.9529 PASS. Further candidate generation/embedding/reranker work required. |
+| 48.2 Adaptive graph traversal filters/budgets | **IMPLEMENTED / TESTED** | `GraphRetriever` relation/confidence/valid-time/recorded-time `as_of`/fanout/deadline filters + telemetry + tenant/cycle bounds; `test_phase48_graph_temporal.py`; full adversarial graph benchmark pending. |
+| 48.3 Temporal memory correctness | **IMPLEMENTED / TESTED** | Historical bitemporal revision preserves old valid interval/new effective time and history; existing temporal suites retained; timezone/relative-date benchmark pending. |
+| 49.1–49.4 Latency optimization | **PARTIAL / FAIL target** | Clean LME P50/P95 78.1/203.8 ms (improved from 83.5/218.2, P95 target <=100 FAIL); LoCoMo 47.3/61.7 ms (P95 <=50 FAIL). Phase38 controlled MPS/CPU/gating diagnostics remain; no new full-workload stage profile/held-out cap sweep completed. |
+| 50.1–50.4 Ingestion/resource efficiency | **IMPLEMENTED / PARTIAL / MEASURED** | Single categorizer token pass + batch completion JSON reparse removal; clean LME **101.8 rec/s** (PASS >=100), LoCoMo **256.9 rec/s** (PASS >=250); zero failures. Separate accepted/durably-stored/searchable async stages, per-tenant quotas/backpressure/DLQ, batch child-span write optimization **PENDING**. |
+| 51 Lifecycle quality | **PENDING** | Existing retention/consolidation/TMS/forgetting suites retained; no new multi-week simulated quality evaluation. |
+| 52 End-to-end QA certification | **BLOCKED** | No answer/judge LLM credentials/local runtime; official QA/abstention numbers null; exact prerequisites and command in narrative. No fabrication. |
+| 53 Industry benchmarks | **PARTIAL / BLOCKED** | Actual full LongMemEval-S/LoCoMo + local BEIR SciFact slice gate PASS; LongMemEval-M, MemoryAgentBench QA, NFCorpus/FiQA/MTEB/RULER/SWE-bench blocked missing datasets/judge/packages. |
+| 54 Competitor adapters/runs | **BLOCKED / PARTIAL** | Mem0/Zep/LangGraph adapters and Graphiti script present; packages/credentials/services unavailable; Letta/MemOS/Cognee/Supermemory no verified adapter; no claims. Exact prerequisites in narrative/README. |
+| 55 Scale/concurrency | **PARTIAL synthetic microbench / BLOCKED large tiers** | Labelled synthetic `scalable_retrieval`: 1K docs cached P95 2.09ms/518qps; 10K P95 3.71ms/297qps; 100K–10M + concurrency 128–256 blocked capacity/time (manual workflow exists). |
+| 56 Reliability/security | **IMPLEMENTED / TESTED / PARTIAL** | CodeQL #18 fixed (raw resource_id removed from plain audit log; regression tests); span recovery/fencing/tombstone/hard-delete/PG local tests; full suite pass; large-scale network/disk/process chaos not run; remote re-scan pending. |
+| 57 Observability | **IMPLEMENTED / TESTED / PARTIAL** | Bounded-label Prometheus metrics/helpers (readiness/lag/outbox/dead-letter/rebuild/sync/rerank skips/candidates/DB/ingestion/lifecycle/deletion failures) wired + tests; monitoring guide/alerts; external stack validation pending. |
+| 58.1 Harness timeout isolation | **IMPLEMENTED / TESTED** | Shared bounded timeout pool, queue bound/abandoned stats/provenance; tests pass. |
+| 58.2 Gate/protocol/workflow correctness | **IMPLEMENTED / TESTED local** | Explicit shared-depth protocol label; finite/completeness/identity/count/failure/token/QA-identity gate checks; explicit `threshold-not-met`/`failed-quality` gate status; nightly fallback removed; local LME gate threshold-not-met and BEIR slice gate PASS; actionlint/YAML pass; remote CI execution pending. |
+| 58.3 CI completeness | **PARTIAL / BLOCKED remote** | Existing unit/integration/security/benchmark workflows retained; remote events/cloud/Sonar scheduled runs need push/permissions; main branch protection currently no required checks/reviews. |
+| 59 Infrastructure simplicity/maintainability | **IMPLEMENTED / PARTIAL** | Added modular `span_index_postgres.py`; docs/config/migra cleanup; no speculative rewrites; dead-code/dependency audit partial. |
+| 60 Final certification/competitive readiness/cleanup/README charts | **IMPLEMENTED / MEASURED / PARTIAL FAIL** | Clean `66fa604` full LME/LoCoMo + fresh BM25 baselines + charts embedded in README; artifacts/dashboard/gates/raw gz; docs/checklist/changelog updated; disposable services stopped; unmet targets explicit; external blockers documented. |
+
+### Phase 46–60 clean-commit acceptance summary (`66fa604`, `dirty=False`)
+
+| Metric | LongMemEval-S full 500 | LoCoMo full 1,986 | Status |
+| --- | ---: | ---: | --- |
+| Recall@5 | **0.9529** (PASS >=0.95) | **0.6066** (FAIL >=0.75; multi-hop **0.3581** FAIL >=0.50) | mixed |
+| Recall@20 | **0.9925** (PASS >=0.99) | **0.6785** | LME PASS |
+| Complete evidence@5 | **0.9085** (PASS >=0.90) | **0.5631** | LME PASS |
+| Complete session@5 | **0.8915** (FAIL >=0.92) | **0.7963** | FAIL |
+| Complete returned-evidence@5 | **0.6149** (FAIL >=0.90; +16.8pt vs Phase38) | **0.5631** | FAIL |
+| Mean context tokens | **3947.9** (PASS <=4096) | **490.5** | PASS |
+| P50/P95 ms | **78.1/203.8** (FAIL <=100) | **47.3/61.7** (FAIL <=50) | FAIL |
+| Ingestion rec/s | **101.8** (PASS >=100) | **256.9** (PASS >=250) | PASS |
+| Failed queries/samples | **0/0** | **0/0** | PASS |
+| Controlled BM25 baseline Recall@5 (fresh same commit, Track A) | 0.9180 (P95 9.1ms, 5586 rec/s) | 0.4853 (P95 5.2ms, 224126 rec/s) | separate Track A reference; engine wins recall, loses latency/throughput |
+| Span small diagnostic (10 LME samples) | disabled 0.20→qdrant/sqlite 0.20 returned complete@5 regression / huge latency | — | FAIL diagnostics; span vectors disabled default, full certification pending |
+
+Validation final stack: full local suite **1482 passed, 24 skipped, 0 failed**
+(1506 collected with disposable PG enabled); ruff/mypy/actionlint clean; local
+LME gate explicit threshold-not-met; local BEIR slice gate PASS; local PG batch
++ coordination tests pass. Remaining misses/blockers above stay explicit; no
+fabricated claims. Full narrative:
+[`PHASE46_60_EVIDENCE_AND_CERTIFICATION.md`](PHASE46_60_EVIDENCE_AND_CERTIFICATION.md).
