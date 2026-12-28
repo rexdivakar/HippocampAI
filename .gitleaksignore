@@ -55,8 +55,8 @@ ea9506d9704bd09c260e70b5d31634a47d4f7d90:bench/eval/check_gates.py:generic-api-k
 9a19bbebaec896d6a8a4c99b73ecb85deac55a46:docs/benchmarks/phase62-70-certification/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:3004
 
 # Benchmark squash merge commit 6652f88 (verified token-counting metadata lines).
-6652f88:docs/benchmarks/phase62-70-certification/baselines/beir_scifact_bm25_metrics.json:generic-api-key:463
-6652f88:docs/benchmarks/phase62-70-certification/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2445
-6652f88:docs/benchmarks/phase62-70-certification/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2597
-6652f88:docs/benchmarks/phase62-70-certification/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:2852
-6652f88:docs/benchmarks/phase62-70-certification/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:3004
+6652f886c78dd8db378167a76f4b829cc80cc996:docs/benchmarks/phase62-70-certification/baselines/beir_scifact_bm25_metrics.json:generic-api-key:463
+6652f886c78dd8db378167a76f4b829cc80cc996:docs/benchmarks/phase62-70-certification/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2445
+6652f886c78dd8db378167a76f4b829cc80cc996:docs/benchmarks/phase62-70-certification/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2597
+6652f886c78dd8db378167a76f4b829cc80cc996:docs/benchmarks/phase62-70-certification/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:2852
+6652f886c78dd8db378167a76f4b829cc80cc996:docs/benchmarks/phase62-70-certification/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:3004
