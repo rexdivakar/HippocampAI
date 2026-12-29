@@ -1,0 +1,57 @@
+{
+  "date_utc": "2026-12-29",
+  "environment": {
+    "api": "uvicorn hippocampai.api.app:app on 127.0.0.1:55300",
+    "cache_backend": "local",
+    "hardware": "macOS arm64 (Apple M2 Pro)",
+    "llm_provider": "none",
+    "platform": "darwin arm64",
+    "qdrant": "http://127.0.0.1:6333",
+    "qdrant_mode": "local server 1.20.4; pytest/CI use qdrant-client 1.21.0 where applicable",
+    "redis": "local/configured REDIS_URL",
+    "span_vectors": false
+  },
+  "errors_sample": [],
+  "name": "phase91-local-api-loadtest",
+  "notes": [
+    "Real local uvicorn API + real local Qdrant/SQLite; isolated disposable state and collections.",
+    "Restart recovery reuses the same SQLite state/collections after graceful server stop.",
+    "This is a local isolated substitute for missing k6/Locust generators, not a production capacity SLA.",
+    "Child CPU/RSS cover both initial and restarted API child processes (RUSAGE_CHILDREN cumulative); ru_maxrss is peak resident set in bytes on macOS."
+  ],
+  "results": {
+    "child_cpu_system_sec": 1.79,
+    "child_cpu_user_sec": 4.967,
+    "child_peak_rss_bytes": 742473728,
+    "errors": 0,
+    "index_lag_ms": 2.09,
+    "latency_mean_ms": 40.22,
+    "latency_p50_ms": 14.68,
+    "latency_p95_ms": 114.59,
+    "latency_p99_ms": 121.64,
+    "non_empty_recall_responses": 200,
+    "qdrant_points_after_seed": 40,
+    "recovery_recall_ms": 447.17,
+    "recovery_restart_ok": true,
+    "seed_duration_sec": 8.308,
+    "seeded_response_count": 40,
+    "sqlite_state_disk_bytes": 6114320,
+    "status_codes": {
+      "200": 200
+    },
+    "successful_responses": 200,
+    "throughput_rps": 193.04,
+    "wall_sec": 1.036
+  },
+  "schema_version": 1,
+  "status": "MEASURED",
+  "workload": {
+    "concurrency_workers": 8,
+    "endpoint": "/v1/memories:recall",
+    "query_top_k": 5,
+    "requests_per_worker": 25,
+    "seed_endpoint": "/v1/memories/batch",
+    "seeded_memories": 40,
+    "total_requests": 200
+  }
+}
