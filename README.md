@@ -102,8 +102,11 @@ local Qdrant `v1.20.4`, `LLM_PROVIDER=none`, `ENABLE_TELEMETRY=false`,
 MemoryAgentBench Conflict Resolution adaptation. Detailed metrics, 95%
 confidence intervals, two-run variability, gate outcomes, raw artifacts and
 commands are in [docs/benchmarks.md](docs/benchmarks.md),
-[docs/PHASE92_BENCHMARK_EVALUATION.md](docs/PHASE92_BENCHMARK_EVALUATION.md) and
-[docs/benchmarks/phase92-benchmarks/README.md](docs/benchmarks/phase92-benchmarks/README.md).
+[docs/PHASE92_BENCHMARK_EVALUATION.md](docs/PHASE92_BENCHMARK_EVALUATION.md),
+[docs/benchmarks/phase92-benchmarks/README.md](docs/benchmarks/phase92-benchmarks/README.md),
+[docs/PHASE96_RETRIEVAL_PERFORMANCE.md](docs/PHASE96_RETRIEVAL_PERFORMANCE.md),
+[docs/PHASE97_LOAD_TESTING.md](docs/PHASE97_LOAD_TESTING.md) and
+[docs/PHASE98_COVERAGE_RETRIEVAL.md](docs/PHASE98_COVERAGE_RETRIEVAL.md).
 
 ![Benchmark summary](docs/assets/charts/benchmark-summary.svg)
 
@@ -126,8 +129,9 @@ commands are in [docs/benchmarks.md](docs/benchmarks.md),
 reported verbatim (including every FAIL) in the generated tables in
 [docs/benchmarks.md](docs/benchmarks.md); no threshold was weakened. Official QA
 answer/judge accuracy, LongMemEval-M, full MemoryAgentBench QA/remaining
-competencies, competitor engine runs and 1M/10M/k6/Locust remain **BLOCKED**
-with no fabricated scores.
+competencies, competitor engine runs and 1M/10M real-infrastructure tiers remain
+**BLOCKED** with no fabricated scores; Phase 97 records real local k6/Locust
+1K/10K/100K tier evidence (100K synthetic read-scale only).
 
 ## Deployment options
 
@@ -165,6 +169,9 @@ Start at the canonical [Documentation index](docs/README.md).
   [Telemetry](docs/TELEMETRY.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 - **Benchmarks & engineering:** [Benchmarks](docs/benchmarks.md) ·
   [Phase 92 evaluation](docs/PHASE92_BENCHMARK_EVALUATION.md) ·
+  [Phase 96 performance](docs/PHASE96_RETRIEVAL_PERFORMANCE.md) ·
+  [Phase 97 load tiers](docs/PHASE97_LOAD_TESTING.md) ·
+  [Phase 98 coverage/quality](docs/PHASE98_COVERAGE_RETRIEVAL.md) ·
   [Phase 91 reliability](docs/PHASE91_RELIABILITY_CERTIFICATION.md) ·
   [Phase 93 final certification](docs/PHASE93_FINAL_CERTIFICATION.md) ·
   [Gap register](docs/GAP_REGISTER.md) · [Engineering progress](docs/ENGINEERING_PROGRESS.md) ·

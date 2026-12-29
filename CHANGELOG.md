@@ -2,7 +2,7 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
-## 2026-12-29 — Phases 87–93: data integrity, latency, ingestion, reliability, benchmarks and final certification
+## 2026-12-29 — Phases 87–98: data integrity, latency, ingestion, reliability, benchmarks, performance, load tiers, coverage and final certification
 
 ### Added / Changed
 - **Phase 87 data integrity / disaster recovery** (PR #131, `c6a0e09`): cross-store
@@ -42,7 +42,7 @@ All notable changes to HippocampAI. Dates use UTC.
   33,819/49,738 = 67.99%; overall meaningful coverage >=85% remains **UNMET**.
   External k6/Locust and real 1M/10M tiers remain **BLOCKED** (local substitute
   explicitly not a production SLA).
-- **Phase 92 benchmarks** (PR #136, `PHASE92_MERGE_COMMIT`): fresh clean-commit
+- **Phase 92 benchmarks** (PR #136, `32e034e`): fresh clean-commit
   (`08cf295`, `dirty=False`) retrieval-only adapted artifacts under
   `docs/benchmarks/phase92-benchmarks/`: LongMemEval-S full 500 (×2 independent
   clean-state runs), LoCoMo full 1,986 QA (×2), BEIR SciFact full native+BM25,
@@ -65,6 +65,61 @@ All notable changes to HippocampAI. Dates use UTC.
   LongMemEval-M, competitor engine runs, full MemoryAgentBench QA/other
   competencies, official BEIR/MTEB/VectorDBBench/ANN/SWE leaderboard runs,
   and 1M/10M/k6/Locust remain **BLOCKED/PARTIAL** with no fabricated scores.
+- **Phase 94 data integrity / disaster recovery** (PR #137, `87a8e95`):
+  independent durable deletion ledger in a control store
+  (`CONTROL_DB_PATH`/PostgreSQL `hippocampai_control` schema), backup bundle
+  ledger snapshots with checksum, restore union/replay/scrub so backups cannot
+  resurrect deleted memories, exclusive backup/restore write barriers
+  (`WriteBarrierError`) enforced by coordinator/client, legacy v2 bundles fail
+  closed/recreate, and bounded-memory streaming v3 Qdrant state digests. Tested
+  with 10 unit tests and real local PostgreSQL+Qdrant integration (post-backup
+  deletion replay, separate-process barrier block/release); Phase 82/87 suites
+  pass. No production database touched; no 1M/10M DR drill.
+- **Phase 95 cache/context correctness** (PR #138, `d3fa8a8`): durable
+  cross-worker cache generations (`memory_cache_generations` SQLite/PG), sync
+  and service query-cache keys include generation, restore/rollback bumps
+  generation, live content-version validation of cached payloads rejects stale
+  out-of-band text edits, and hard formatted-output token budgets are enforced
+  across SDK/REST (HTTP 400 on oversized) and MCP (read-only
+  `assemble_context`). 11 unit tests cover stale-text/concurrent cache races,
+  tokenizer and fallback budgets, REST/MCP rejection; affected suites and
+  docs/config/mypy/ruff clean. Tokenizer fallback is explicitly labelled.
+- **Phase 96 retrieval/ingestion performance** (PR #139, `59abaf0`): exact
+  batched parallel/overlapped harness token accounting, exact ingestion
+  semantic/quality fast paths, lock schema/version caches, query-time SQLite
+  read-connection reuse, and opt-in `RERANK_FAST_MAX_LENGTH` (default unset;
+  ceiling-64 measured R@5 0.9441 regression on full LME and rejected as
+  default). Clean LongMemEval default diagnostic (`a0fb14e`) kept quality R@5
+  0.9533/complete evidence 0.9106/complete session 0.8936 while ingestion
+  improved 79.6 -> 100.8 rec/s (+26.6%), P95 153.0 -> 143.9 ms; clean LoCoMo
+  final (`76e4c1c`) P95 48.3 ms PASS, ingestion 257.2 rec/s PASS, quality
+  R@5 0.6120/multi-hop 0.3651/complete evidence 0.5682 FAIL unchanged targets.
+  8 unit tests; docs/config/gitleaks clean. LME engineering targets remain
+  UNMET; BGE-base/ONNX/sparse/late-interaction ablations no gain/unavailable.
+- **Phase 97 load generators / scale tiers** (PR #143, `2f788b8`): real local
+  k6 v2.4.0 + Locust 2.49.0 runner/scripts for isolated 1K/10K/100K tiers with
+  multi-tenant/multi-worker reads, cold/warm cache hit metrics, mixed CRUD,
+  restart recovery and blocked 1M/10M artifacts; fixed async SQLite metadata
+  pool autocommit deadlock (`auth/db.py`) found under concurrent mixed load.
+  Measured 1K: cold 94.1 rps P95 78.1 ms, warm 270.5 rps P95 12.3 ms 99.45%
+  cache hit, mixed 655 req 0 failures P95 200 ms, recovery 269.8 ms; 10K: cold
+  89.5 rps P95 95.9 ms, warm 248.1 rps P95 17.0 ms 99.36% hit, mixed 757 req 0
+  failures P95 170 ms, recovery 256.5 ms; 100K synthetic direct-Qdrant
+  read-scale: warm 265.3 rps/99.7% hit, read Locust 141.3 rps 0 failures, cold
+  unique P95 566.8 ms failed 300 ms threshold (recorded). 1M/10M BLOCKED; not a
+  production SLA or ingestion/model-quality certification for 100K.
+- **Phase 98 coverage / retrieval quality diagnosis** (PR #142,
+  `FINAL_VERIFY_COMMIT`): 5 meaningful behavioral tests for collaboration,
+  memory health, memory quality, memory operations and tiered storage; fixed
+  `StorageTier` lexicographic ordering bug (frozen demotions misclassified as
+  promotions) while keeping COLD/FROZEN demotion metadata-only so Semgrep's
+  high-severity text-loss finding cannot occur, and removed Sonar
+  `python:S5779` assert-in-try violation in Phase 95 concurrency test. Documented candidate-vs-ranking, deep/BGE-base ablations,
+  multi-hop evidence limits and NFCorpus baseline analysis; no benchmark-specific
+  logic or threshold relaxation. Combined coverage >=85% remains UNMET (Phase 91
+  baseline 67.99%); LoCoMo/LME quality targets remain UNMET; official QA/judge,
+  LongMemEval-M, MemoryAgentBench QA, competitor runs, sparse/late-interaction
+  models and 1M/10M remain BLOCKED.
 - **Phase 93 final certification**: final clean-commit verification of docs,
   config reference, manifest chart/table stale checks, targeted tests,
   lint/type checks, CI/security/integration/Core stack/Sonar/Actions pinning and

@@ -202,7 +202,9 @@ python -m bench.eval.optional_suites --suite mteb --status-only --output reports
   failure limits and metric thresholds; missing required artifacts fail.
 - `optional_suites.py` reports blocked status for MTEB, VectorDBBench,
   ANN-Benchmarks, SWE-bench and k6/Locust when external packages/data/tools are
-  unavailable; it never fabricates metrics. Load scripts are in `bench/loadtest/`.
+  unavailable; it never fabricates metrics. Load scripts are in `bench/loadtest/`;
+  Phase 97 records real local k6 v2.4.0/Locust 2.49.0 isolated 1K/10K/100K
+  results under `docs/benchmarks/phase97-load/` (1M/10M blocked).
 - `benchmark-gates.yml` CI runs the real BEIR SciFact controlled BM25 gate.
 
 ## Programmatic use
