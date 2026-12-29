@@ -105,6 +105,16 @@ coverage-exclusion changes or artificial inflation were made. Final measured
 coverage for the release is recorded in the Phase 93 certification manifest
 from the final required CI run.
 
+## Sonar new-code issue fix
+
+The final-commit Sonar scan on the merged Phase 96 main commit reported one
+new-code violation (`python:S5779`: assert inside try/except catching
+`AssertionError`) in `tests/test_phase95_cache_context.py`; the concurrent
+update test now raises an explicit `RuntimeError` if the update returns `None`
+and still collects it in the thread error list. The other Sonar new-code gate
+conditions passed (`new_coverage` 81.3% >= 80, duplicated lines 1.32% <= 3);
+overall combined coverage >= 85% remains **UNMET**.
+
 ## Honest remaining gaps
 
 - Combined meaningful coverage >= 85% remains **UNMET**.
