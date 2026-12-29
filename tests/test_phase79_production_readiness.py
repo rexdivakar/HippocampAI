@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import sqlite3
@@ -185,12 +186,63 @@ class _FakeQdrant:
         }
         self.snapshots: dict[str, dict[str, bytes]] = {"facts": {}, "prefs": {}}
         self.uploads: list[tuple[str, str]] = []
+        self.deleted_points: list[tuple[str, list[str]]] = []
+        self._search_filter_cache: dict = {}
+        self._collection_nonempty_cache: dict = {}
+        self.invalidate_calls = 0
 
     def collection_exists(self, name: str) -> bool:
         return name in self.collections
 
     def count_points(self, name: str) -> int:
         return len(self.collections.get(name, []))
+
+    def collection_consistency_state(self, name: str) -> dict:
+        if name not in self.collections:
+            body = json.dumps(
+                {"collection": name, "exists": False},
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            return {
+                "collection": name,
+                "exists": False,
+                "points": 0,
+                "state_sha256": hashlib.sha256(body).hexdigest(),
+            }
+        records = sorted(
+            json.dumps(point, sort_keys=True, separators=(",", ":"), default=str)
+            for point in self.collections.get(name, [])
+        )
+        body = json.dumps(
+            {"collection": name, "exists": True, "records": records},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return {
+            "collection": name,
+            "exists": True,
+            "points": len(records),
+            "state_sha256": hashlib.sha256(body).hexdigest(),
+        }
+
+    def scroll_all(self, name: str, *args, **kwargs) -> list[dict]:
+        return [
+            {"id": str(point.get("id")), "payload": dict(point)}
+            for point in copy.deepcopy(self.collections.get(name, []))
+        ]
+
+    def delete(self, name: str, ids: list[str]) -> None:
+        wanted = {str(item) for item in ids}
+        self.collections[name] = [
+            point for point in self.collections.get(name, []) if str(point.get("id")) not in wanted
+        ]
+        self.deleted_points.append((name, sorted(wanted)))
+
+    def invalidate_caches(self) -> None:
+        self.invalidate_calls += 1
+        self._search_filter_cache.clear()
+        self._collection_nonempty_cache.clear()
 
     def create_snapshot(self, name: str) -> str:
         snapshot_name = f"{name}-snapshot.snapshot"
@@ -219,6 +271,10 @@ class _FakeQdrant:
         payload = json.loads(content.decode("utf-8"))
         self.collections[name] = payload["points"]
         self.uploads.append((name, Path(path).name))
+        return True
+
+    def delete_collection(self, name: str) -> bool:
+        self.collections.pop(name, None)
         return True
 
 

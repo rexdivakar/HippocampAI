@@ -22,14 +22,18 @@ cannot be resurrected after restore.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import hashlib
+import inspect
 import json
 import os
+import platform
 import shutil
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from hippocampai.deployment.metadata import (
     BackupError,
@@ -43,7 +47,8 @@ from hippocampai.deployment.metadata import (
 BUNDLE_FORMAT = 1
 BUNDLE_KIND = "hippocampai-multi-store-backup"
 JOURNAL_KIND = "hippocampai-multi-store-restore-journal"
-JOURNAL_VERSION = 1
+JOURNAL_VERSION = 2
+CONSISTENCY_METHOD = "verified_cross_store_state_digest_v2"
 
 
 def _utcnow() -> datetime:
@@ -65,6 +70,24 @@ def _sha256(path: Path) -> str:
 def _json_sha256(data: Any) -> str:
     encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), default=str).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _canonical_value(value: Any) -> Any:
+    """Canonicalize SQLite/JSON values for deterministic row hashing."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return {"__bytes__": bytes(value).hex()}
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, dict):
+        return {
+            str(key): _canonical_value(item)
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        }
+    if isinstance(value, (list, tuple)):
+        return [_canonical_value(item) for item in value]
+    if isinstance(value, (str, int, bool)) or value is None:
+        return value
+    return str(value)
 
 
 def _write_json_atomic(path: Path, payload: Any) -> None:
@@ -175,11 +198,12 @@ def _sqlite_logical_state(conn: sqlite3.Connection) -> dict[str, Any]:
     ]
     tables: dict[str, dict[str, Any]] = {}
     for name in names:
-        cols = {
-            str(row[1]) for row in conn.execute(f'PRAGMA table_info("{name}")').fetchall()
-        }
-        if not cols:
+        escaped = name.replace('"', '""')
+        info = conn.execute(f'PRAGMA table_info("{escaped}")').fetchall()
+        col_names = [str(row[1]) for row in info]
+        if not col_names:
             continue
+        cols = set(col_names)
         exprs = ["COUNT(*) AS row_count"]
         timestamp_cols = [
             col
@@ -192,7 +216,7 @@ def _sqlite_logical_state(conn: sqlite3.Connection) -> dict[str, Any]:
             exprs.append('COALESCE(SUM("version"), 0) AS sum_version')
         if "seq" in cols:
             exprs.append('COALESCE(MAX("seq"), 0) AS max_seq')
-        row = conn.execute(f'SELECT {", ".join(exprs)} FROM "{name}"').fetchone()
+        row = conn.execute(f'SELECT {", ".join(exprs)} FROM "{escaped}"').fetchone()
         entry: dict[str, Any] = {"row_count": int(row[0])}
         for index, col in enumerate(timestamp_cols, start=1):
             entry[f"max_{col}"] = str(row[index]) if row[index] is not None else ""
@@ -202,46 +226,117 @@ def _sqlite_logical_state(conn: sqlite3.Connection) -> dict[str, Any]:
             cursor += 1
         if "seq" in cols:
             entry["max_seq"] = int(row[cursor])
+        content_rows = []
+        for content_row in conn.execute(f'SELECT * FROM "{escaped}"').fetchall():
+            content_rows.append(
+                json.dumps(
+                    [_canonical_value(value) for value in content_row],
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    default=str,
+                )
+            )
+        content_rows.sort()
+        entry["content_sha256"] = hashlib.sha256(
+            "\n".join(content_rows).encode("utf-8")
+        ).hexdigest()
         tables[name] = entry
-    return {"data_version": data_version, "tables": tables}
+    encoded = json.dumps(
+        {"dialect": "sqlite", "data_version": data_version, "tables": tables},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    ).encode("utf-8")
+    return {
+        "data_version": data_version,
+        "tables": tables,
+        "state_sha256": hashlib.sha256(encoded).hexdigest(),
+    }
 
 
 def _postgres_logical_state(conn: Any) -> dict[str, Any]:
     cur = conn.cursor()
     tables: dict[str, Any] = {}
-    for table in (
+    errors: dict[str, str] = {}
+    known_tables = (
         "memory_mutations",
         "memory_tombstones",
         "memory_entity_versions",
         "memory_tenant_versions",
         "memory_change_log",
         "lifecycle_state",
-    ):
-        cur.execute("SELECT to_regclass(%s)", (table,))
-        row = cur.fetchone()
-        if not row or row[0] is None:
-            continue
+    )
+    try:
+        for table in known_tables:
+            try:
+                cur.execute("SELECT to_regclass(%s)", (table,))
+                row = cur.fetchone()
+                if not row or row[0] is None:
+                    continue
+                try:
+                    if table not in {"memory_tombstones", "memory_change_log"}:
+                        cur.execute(
+                            f"SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM {table}"
+                        )
+                    elif table == "memory_tombstones":
+                        cur.execute(f"SELECT COUNT(*), COALESCE(MAX(deleted_at), '') FROM {table}")
+                    else:
+                        cur.execute(f"SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM {table}")
+                    count, max_ts = cur.fetchone()
+                    tables[table] = {
+                        "row_count": int(count),
+                        "max_timestamp": str(max_ts or ""),
+                    }
+                except Exception:  # noqa: BLE001
+                    # Older deployments may not have all optional tables/columns.
+                    try:
+                        cur.execute(f"SELECT COUNT(*) FROM {table}")
+                        tables[table] = {"row_count": int(cur.fetchone()[0])}
+                    except Exception as fallback_exc:  # noqa: BLE001
+                        conn.rollback()
+                        errors[table] = f"{type(fallback_exc).__name__}: {fallback_exc}"
+            except Exception as table_exc:  # noqa: BLE001
+                errors[table] = f"{type(table_exc).__name__}: {table_exc}"
+        all_tables: list[str] = []
         try:
             cur.execute(
-                f"SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM {table}"
-                if table not in {"memory_tombstones", "memory_change_log"}
-                else (
-                    f"SELECT COUNT(*), COALESCE(MAX(deleted_at), '') FROM {table}"
-                    if table == "memory_tombstones"
-                    else f"SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM {table}"
-                )
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
+                "ORDER BY table_name"
             )
-            count, max_ts = cur.fetchone()
-            tables[table] = {"row_count": int(count), "max_timestamp": str(max_ts or "")}
-        except Exception:  # noqa: BLE001
-            # Older deployments may not have all optional tables.
+            all_tables = [str(item[0]) for item in cur.fetchall() or []]
+        except Exception as intro_exc:  # noqa: BLE001
+            errors["__introspection__"] = f"{type(intro_exc).__name__}: {intro_exc}"
+        for table in sorted(set(tables) | set(all_tables)):
+            quoted = table.replace('"', '""')
             try:
-                cur.execute(f"SELECT COUNT(*) FROM {table}")
-                tables[table] = {"row_count": int(cur.fetchone()[0])}
-            except Exception:  # noqa: BLE001
-                conn.rollback()
-    cur.close()
-    return {"tables": tables}
+                cur.execute(
+                    f"SELECT COUNT(*) AS row_count, "
+                    f"md5(COALESCE(string_agg(row_to_json(t)::text, E'\\n' "
+                    f"ORDER BY row_to_json(t)::text), '')) AS content_sha256 "
+                    f'FROM public."{quoted}" AS t'
+                )
+                digest_row = cur.fetchone()
+                digest = str(digest_row[1] or "") if digest_row and len(digest_row) >= 2 else ""
+                if digest_row and len(digest_row) >= 2 and len(digest) == 32:
+                    tables.setdefault(table, {})["row_count"] = int(digest_row[0])
+                    tables[table]["content_sha256"] = digest
+                else:
+                    errors[table] = "Could not compute PostgreSQL table logical digest"
+            except Exception as digest_exc:  # noqa: BLE001
+                errors[table] = f"{type(digest_exc).__name__}: {digest_exc}"
+                try:
+                    conn.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+    finally:
+        try:
+            cur.close()
+        except Exception:  # noqa: BLE001
+            pass
+    state: dict[str, Any] = {"tables": tables, "errors": errors}
+    state["state_sha256"] = _json_sha256(state)
+    return state
 
 
 class _StoreWatermarkGuard:
@@ -278,13 +373,14 @@ class _StoreWatermarkGuard:
             if not path.is_file():
                 files[label] = {"exists": False}
                 continue
-            conn = self._open_sqlite(label, path) if open_missing or label in self._conns else None
-            if conn is None:
-                conn = self._open_sqlite(label, path)
             try:
+                conn = self._open_sqlite(label, path)
                 files[label] = {"exists": True, **_sqlite_logical_state(conn)}
-            except sqlite3.Error as exc:
-                files[label] = {"exists": True, "error": f"{type(exc).__name__}: {exc}"}
+            except Exception as exc:  # noqa: BLE001
+                files[label] = {
+                    "exists": True,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
         return {"dialect": "sqlite", "files": files}
 
     def _open_postgres(self) -> Any:
@@ -304,39 +400,82 @@ class _StoreWatermarkGuard:
         return self._pg_conn
 
     def _capture_postgres(self) -> dict[str, Any]:
-        conn = self._open_postgres()
-        return {"dialect": "postgres", "state": _postgres_logical_state(conn)}
+        try:
+            conn = self._open_postgres()
+            state = _postgres_logical_state(conn)
+        except Exception as exc:  # noqa: BLE001
+            state = {
+                "tables": {},
+                "errors": {"__connection__": f"{type(exc).__name__}: {exc}"},
+            }
+        return {"dialect": "postgres", "state": state}
 
     def _capture(self) -> dict[str, Any]:
         if self.db_type == "sqlite":
             return self._capture_sqlite(open_missing=True)
         return self._capture_postgres()
 
+    def _capture_strict(self) -> dict[str, Any]:
+        state = self._capture()
+        errors: list[str] = []
+        if self.db_type == "sqlite":
+            for label, info in state.get("files", {}).items():
+                if isinstance(info, dict) and info.get("error"):
+                    errors.append(f"{label}: {info['error']}")
+        else:
+            pg_state = state.get("state", {})
+            raw_errors = pg_state.get("errors") if isinstance(pg_state, dict) else None
+            if isinstance(raw_errors, dict):
+                errors.extend(f"{table}: {error}" for table, error in raw_errors.items())
+            elif raw_errors:
+                errors.append(str(raw_errors))
+        if errors:
+            raise BackupError(
+                "Cannot verify live metadata store consistency (failing closed): "
+                + "; ".join(errors[:8])
+            )
+        return state
+
     def __enter__(self) -> "_StoreWatermarkGuard":
-        self.initial = self._capture()
+        self.initial = self._capture_strict()
         return self
+
+    def _diff_state(
+        self, initial: dict[str, Any], current: dict[str, Any]
+    ) -> dict[str, Any]:
+        changed: dict[str, Any] = {}
+        if self.db_type == "sqlite":
+            initial_files = initial.get("files", {})
+            current_files = current.get("files", {})
+            for label in sorted(set(initial_files) | set(current_files)):
+                if initial_files.get(label) != current_files.get(label):
+                    changed[label] = {
+                        "before": initial_files.get(label, {}).get("data_version")
+                        or initial_files.get(label, {}).get("exists"),
+                        "after": current_files.get(label, {}).get("data_version")
+                        or current_files.get(label, {}).get("exists"),
+                    }
+        elif initial != current:
+            changed = {"postgres": {"before": initial, "after": current}}
+        return changed
 
     def verify_unchanged(self) -> tuple[bool, dict[str, Any]]:
         if self.db_type == "sqlite":
             current = self._capture_sqlite()
         else:
             current = self._capture_postgres()
-        changed: dict[str, Any] = {}
-        if self.initial != current:
-            initial_files = self.initial.get("files", {})
-            current_files = current.get("files", {})
-            if self.db_type == "sqlite":
-                for label in sorted(set(initial_files) | set(current_files)):
-                    if initial_files.get(label) != current_files.get(label):
-                        changed[label] = {
-                            "before": initial_files.get(label, {}).get("data_version")
-                            or initial_files.get(label, {}).get("exists"),
-                            "after": current_files.get(label, {}).get("data_version")
-                            or current_files.get(label, {}).get("exists"),
-                        }
-            else:
-                changed = {"postgres": {"before": self.initial, "after": current}}
+        changed = self._diff_state(self.initial, current)
         return self.initial == current, changed
+
+    def verify_stage(self, stage: str) -> None:
+        """Fail closed if any metadata store changed since backup started."""
+        current = self._capture_strict()
+        if current != self.initial:
+            changed = self._diff_state(self.initial, current)
+            raise BackupError(
+                f"Live metadata stores changed during backup at stage {stage} "
+                f"(logical watermark mismatch: {changed}); quiesce writes or retry"
+            )
 
     def close(self) -> None:
         for conn in self._conns.values():
@@ -414,18 +553,61 @@ def _stage_backup_metadata(
     return manifest, entry
 
 
+def _qdrant_consistency_state(qdrant_store: Any, collection: str) -> dict[str, Any]:
+    """Read and validate a transferable Qdrant logical state digest (fail closed)."""
+    method = getattr(qdrant_store, "collection_consistency_state", None)
+    if not callable(method):
+        raise BackupError(
+            f"Cannot verify Qdrant collection {collection!r} consistency: store does not "
+            "expose collection_consistency_state; failing closed"
+        )
+    try:
+        raw = method(collection)
+    except Exception as exc:  # noqa: BLE001
+        raise BackupError(
+            f"Cannot verify Qdrant collection {collection!r} consistency: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
+    if not isinstance(raw, dict):
+        raise BackupError(
+            f"Cannot verify Qdrant collection {collection!r} consistency: invalid state"
+        )
+    digest = str(raw.get("state_sha256") or "")
+    if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest.lower()):
+        raise BackupError(
+            f"Cannot verify Qdrant collection {collection!r} consistency: "
+            "missing/invalid state digest"
+        )
+    try:
+        points = int(raw.get("points", 0))
+    except (TypeError, ValueError) as exc:
+        raise BackupError(
+            f"Cannot verify Qdrant collection {collection!r} consistency: invalid point count"
+        ) from exc
+    return {
+        "exists": bool(raw.get("exists", True)),
+        "points": points,
+        "state_sha256": digest,
+    }
+
+
 def _stage_backup_qdrant_collection(
     qdrant_store: Any,
     collection: str,
     out: Path,
     *,
     role: str,
+    expected_state: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
-    points_before = (
-        int(qdrant_store.count_points(collection))
-        if hasattr(qdrant_store, "count_points")
-        else None
-    )
+    state_before = _qdrant_consistency_state(qdrant_store, collection)
+    if not state_before["exists"]:
+        raise BackupError(f"Qdrant collection {collection} does not exist at snapshot start")
+    if expected_state is not None and state_before != expected_state:
+        raise BackupError(
+            f"Qdrant collection {collection} changed before snapshot "
+            f"(logical state mismatch: {expected_state} -> {state_before}); "
+            "quiesce writes or retry"
+        )
     snapshot_name = qdrant_store.create_snapshot(collection)
     if not snapshot_name:
         raise BackupError(f"Qdrant returned no snapshot name for {collection}")
@@ -448,15 +630,11 @@ def _stage_backup_qdrant_collection(
         raise BackupError(
             f"Qdrant snapshot checksum mismatch after download: {destination}"
         )
-    points_after = (
-        int(qdrant_store.count_points(collection))
-        if hasattr(qdrant_store, "count_points")
-        else None
-    )
-    if points_before is not None and points_after is not None and points_before != points_after:
+    state_after = _qdrant_consistency_state(qdrant_store, collection)
+    if state_before != state_after:
         raise BackupError(
             f"Qdrant collection {collection} changed during snapshot "
-            f"({points_before} -> {points_after} points); quiesce writes or retry"
+            f"({state_before} -> {state_after}); quiesce writes or retry"
         )
     return {
         "kind": "qdrant_snapshot",
@@ -466,7 +644,10 @@ def _stage_backup_qdrant_collection(
         "file": str(destination.relative_to(out)),
         "sha256": sha,
         "size_bytes": destination.stat().st_size,
-        "points_at_backup": points_before,
+        "points_at_backup": state_before["points"],
+        "state_sha256": state_before["state_sha256"],
+        "state_checked_before": True,
+        "state_checked_after": True,
     }
 
 
@@ -525,42 +706,84 @@ def backup_all_stores(
     derived_candidates = _derived_span_candidates(config, base_collections)
     try:
         with _StoreWatermarkGuard(config, derived) as watermark_guard:
-            metadata_dir = out / "metadata"
-            _, metadata_entry = _stage_backup_metadata(
-                config, metadata_dir, derived=derived, db_type=db_type
-            )
             qdrant_records: list[dict[str, Any]] = []
             qdrant_skipped: list[dict[str, Any]] = []
             derived_collections: list[dict[str, Any]] = []
             qdrant_point_counts: dict[str, int] = {}
+            initial_qdrant_states: dict[str, dict[str, Any]] = {}
             backed_up_qdrant = set(base_collections) | set(derived_candidates)
             if qdrant_store is not None:
+                for collection in list(dict.fromkeys(base_collections + derived_candidates)):
+                    initial_qdrant_states[collection] = _qdrant_consistency_state(
+                        qdrant_store, collection
+                    )
+            elif base_collections or derived_candidates:
+                raise BackupError(
+                    "qdrant_store is required to verify and snapshot requested Qdrant "
+                    "collections; failing closed instead of count-only/unverified backup"
+                )
+            raw_graph_path = (
+                graph_path
+                if graph_path is not None
+                else getattr(config, "graph_persistence_path", None)
+            )
+            initial_graph_state: dict[str, Any] = {"exists": False, "sha256": None}
+            if raw_graph_path:
+                graph_source_initial = Path(str(raw_graph_path)).expanduser()
+                if graph_source_initial.exists():
+                    if not graph_source_initial.is_file():
+                        raise BackupError(
+                            f"Graph persistence path is not a file: {graph_source_initial}"
+                        )
+                    initial_graph_state = {
+                        "exists": True,
+                        "sha256": _sha256(graph_source_initial),
+                    }
+            metadata_dir = out / "metadata"
+            _, metadata_entry = _stage_backup_metadata(
+                config, metadata_dir, derived=derived, db_type=db_type
+            )
+            watermark_guard.verify_stage("after_metadata")
+            current_initial_states = {
+                collection: _qdrant_consistency_state(qdrant_store, collection)
+                for collection in initial_qdrant_states
+            }
+            for collection, state in current_initial_states.items():
+                if state != initial_qdrant_states[collection]:
+                    raise BackupError(
+                        f"Qdrant collection {collection} changed during metadata backup "
+                        f"(logical state mismatch: {initial_qdrant_states[collection]} -> "
+                        f"{state}); quiesce writes or retry"
+                    )
+            if qdrant_store is not None:
                 for collection in base_collections:
-                    if hasattr(qdrant_store, "collection_exists") and not qdrant_store.collection_exists(
-                        collection
-                    ):
+                    state = initial_qdrant_states[collection]
+                    if not state["exists"]:
                         qdrant_skipped.append(
                             {"collection": collection, "reason": "collection_missing"}
                         )
                         continue
                     record = _stage_backup_qdrant_collection(
-                        qdrant_store, collection, out, role="primary"
+                        qdrant_store,
+                        collection,
+                        out,
+                        role="primary",
+                        expected_state=state,
                     )
                     qdrant_records.append(record)
-                    if record.get("points_at_backup") is not None:
-                        qdrant_point_counts[collection] = int(record["points_at_backup"])
+                    qdrant_point_counts[collection] = int(record["points_at_backup"])
                 for collection in derived_candidates:
-                    exists = bool(
-                        not hasattr(qdrant_store, "collection_exists")
-                        or qdrant_store.collection_exists(collection)
-                    )
-                    if exists:
+                    state = initial_qdrant_states[collection]
+                    if state["exists"]:
                         record = _stage_backup_qdrant_collection(
-                            qdrant_store, collection, out, role="derived_span"
+                            qdrant_store,
+                            collection,
+                            out,
+                            role="derived_span",
+                            expected_state=state,
                         )
                         qdrant_records.append(record)
-                        if record.get("points_at_backup") is not None:
-                            qdrant_point_counts[collection] = int(record["points_at_backup"])
+                        qdrant_point_counts[collection] = int(record["points_at_backup"])
                         derived_collections.append(
                             {
                                 "collection": collection,
@@ -580,6 +803,7 @@ def backup_all_stores(
                                 "restore_action": "purge_if_present_and_rebuild",
                             }
                         )
+                watermark_guard.verify_stage("after_qdrant")
             else:
                 for collection in derived_candidates:
                     derived_collections.append(
@@ -592,29 +816,56 @@ def backup_all_stores(
                         }
                     )
 
-            raw_graph_path = (
-                graph_path
-                if graph_path is not None
-                else getattr(config, "graph_persistence_path", None)
-            )
             graph_record = _stage_backup_graph(raw_graph_path, out)
-
-            unchanged, changed = watermark_guard.verify_unchanged()
-            if not unchanged:
-                raise BackupError(
-                    "Live metadata stores changed during backup (logical watermark "
-                    f"mismatch: {changed}); quiesce writes or retry"
-                )
+            watermark_guard.verify_stage("after_graph")
+            if raw_graph_path:
+                graph_source = Path(str(raw_graph_path)).expanduser()
+                current_graph_state = {
+                    "exists": graph_source.is_file(),
+                    "sha256": _sha256(graph_source) if graph_source.is_file() else None,
+                }
+                if current_graph_state != initial_graph_state or (
+                    graph_record is not None
+                    and graph_record.get("sha256") != initial_graph_state["sha256"]
+                ) or (graph_record is None and initial_graph_state.get("exists")):
+                    raise BackupError(
+                        "Graph persistence file changed during backup "
+                        "(logical state mismatch); quiesce writes or retry"
+                    )
+            for collection, initial_state in initial_qdrant_states.items():
+                final_state = _qdrant_consistency_state(qdrant_store, collection)
+                if final_state != initial_state:
+                    raise BackupError(
+                        f"Qdrant collection {collection} changed during backup "
+                        f"(logical state mismatch: {initial_state} -> {final_state}); "
+                        "quiesce writes or retry"
+                    )
+            qdrant_state_digest = _json_sha256(initial_qdrant_states)
             consistency = {
-                "method": "verified_logical_watermarks",
+                "method": CONSISTENCY_METHOD,
+                "write_coordination": "validated_durable_mutation_sequences",
+                "digest_algorithm": "sha256_full_store_logical_state",
                 "quiescent": True,
                 "metadata_watermark": watermark_guard.initial,
                 "metadata_watermark_sha256": _json_sha256(watermark_guard.initial),
+                "qdrant_collection_states": initial_qdrant_states,
+                "qdrant_state_sha256": qdrant_state_digest,
                 "qdrant_point_counts": qdrant_point_counts,
                 "qdrant_collections_checked": sorted(backed_up_qdrant)
                 if qdrant_store is not None
                 else [],
                 "graph_sha256": graph_record.get("sha256") if graph_record else None,
+                "stage_boundaries_verified": [
+                    "after_metadata",
+                    "after_qdrant",
+                    "after_graph",
+                    "final_qdrant_states",
+                ],
+                "stores_verified": [
+                    "metadata",
+                    *(["qdrant"] if qdrant_store is not None else []),
+                    *(["graph"] if graph_record is not None else []),
+                ],
             }
 
         manifest = {
@@ -643,9 +894,9 @@ def backup_all_stores(
                 }
             ],
             "restore_notes": [
-                "Backup checksums and logical watermarks are verified before publishing.",
-                "Restore stages all work with a persistent journal and rollback safety copies.",
-                "restore-all requires --force for populated metadata targets.",
+                "Backup checksums and cross-store logical state digests are verified before publishing.",
+                "Restore stages all work with a destination-bound persistent journal and rollback safety copies.",
+                "Every destructive multi-store restore requires explicit force authorization (--force).",
                 "Derived span collections are included when present; otherwise purged and rebuilt.",
             ],
         }
@@ -735,6 +986,185 @@ def _metadata_targets(
     return targets
 
 
+def _canonical_path(raw: Any) -> str:
+    return str(Path(str(raw)).expanduser().resolve())
+
+
+def _database_destination_identity(config: Any, db_type: str) -> dict[str, Any]:
+    if db_type == "sqlite":
+        return {"dialect": "sqlite"}
+    try:
+        import psycopg2
+
+        conn = psycopg2.connect(
+            host=str(getattr(config, "postgres_host", "localhost")),
+            port=int(getattr(config, "postgres_port", 5432)),
+            dbname=str(getattr(config, "postgres_db", "hippocampai")),
+            user=str(getattr(config, "postgres_user", "hippocampai")),
+            password=str(getattr(config, "postgres_password", "")),
+            connect_timeout=5,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise RestoreError(
+            "Cannot verify PostgreSQL destination database identity: "
+            f"{type(exc).__name__}"
+        ) from exc
+    try:
+        conn.autocommit = True
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                "SELECT oid, current_database() FROM pg_database "
+                "WHERE datname = current_database()"
+            )
+            row = cur.fetchone()
+        finally:
+            cur.close()
+        if not row:
+            raise RestoreError("Cannot resolve PostgreSQL destination database identity")
+        return {
+            "dialect": "postgres",
+            "host": str(getattr(config, "postgres_host", "localhost")),
+            "port": int(getattr(config, "postgres_port", 5432)),
+            "dbname": str(row[1]),
+            "user": str(getattr(config, "postgres_user", "hippocampai")),
+            "database_oid": int(row[0]),
+        }
+    except RestoreError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise RestoreError(
+            "Cannot resolve PostgreSQL destination database identity: "
+            f"{type(exc).__name__}"
+        ) from exc
+    finally:
+        conn.close()
+
+
+def _qdrant_destination_identity(
+    qdrant_store: Any, config: Any, collections: Sequence[str]
+) -> dict[str, Any]:
+    endpoint = None
+    if qdrant_store is not None:
+        endpoint = getattr(qdrant_store, "_url", None) or getattr(
+            qdrant_store, "url", None
+        )
+    if not endpoint:
+        endpoint = getattr(config, "qdrant_url", None)
+    if not endpoint:
+        endpoint = "unconfigured"
+    return {
+        "endpoint": str(endpoint).rstrip("/"),
+        "collections": sorted({str(name) for name in collections if name}),
+    }
+
+
+def _destination_binding(
+    config: Any,
+    qdrant_store: Any,
+    *,
+    db_type: str,
+    metadata_targets: dict[str, str],
+    graph_target: Any,
+    collections: Sequence[str],
+) -> dict[str, Any]:
+    binding: dict[str, Any] = {
+        "schema_version": 1,
+        "db_type": db_type,
+        "database": _database_destination_identity(config, db_type),
+        "infrastructure": {
+            "platform": platform.system().lower(),
+            "machine": platform.machine().lower(),
+            "python_major_minor": f"{platform.python_version_tuple()[0]}.{platform.python_version_tuple()[1]}",
+        },
+        "metadata_targets": {
+            kind: _canonical_path(path)
+            for kind, path in sorted(metadata_targets.items())
+        },
+        "graph_target": _canonical_path(graph_target) if graph_target else None,
+        "qdrant": _qdrant_destination_identity(qdrant_store, config, collections),
+    }
+    binding["sha256"] = _json_sha256(binding)
+    return binding
+
+
+def _validate_rollback_destination(
+    journal: dict[str, Any],
+    *,
+    config: Any,
+    qdrant_store: Any,
+) -> dict[str, Any]:
+    stored = journal.get("destination_binding")
+    if not isinstance(stored, dict):
+        raise RestoreError("Restore journal is missing destination binding; failing closed")
+    body = {key: value for key, value in stored.items() if key != "sha256"}
+    if _json_sha256(body) != str(stored.get("sha256", "")):
+        raise RestoreError("Restore journal destination binding checksum mismatch")
+    if config is None:
+        raise RestoreError(
+            "Rollback destination validation requires config to verify bound infrastructure"
+        )
+    db_type = str(stored.get("db_type", ""))
+    configured_db_type = str(getattr(config, "db_type", "sqlite")).lower()
+    if configured_db_type != db_type:
+        raise RestoreError(
+            f"Rollback destination dialect mismatch: journal={db_type!r} "
+            f"configured={configured_db_type!r}"
+        )
+    if db_type == "postgres":
+        current_identity = _database_destination_identity(config, db_type)
+        if current_identity != stored.get("database"):
+            raise RestoreError("Rollback PostgreSQL destination database identity mismatch")
+    targets = stored.get("metadata_targets") or {}
+    if db_type == "sqlite":
+        for kind, attr in (("auth", "sqlite_path"), ("jobs", "jobs_sqlite_path")):
+            if kind in targets and getattr(config, attr, None):
+                if _canonical_path(getattr(config, attr)) != targets[kind]:
+                    raise RestoreError(
+                        f"Rollback SQLite destination path mismatch for {kind}"
+                    )
+    graph_target = stored.get("graph_target")
+    configured_graph = getattr(config, "graph_persistence_path", None)
+    if graph_target and configured_graph:
+        if _canonical_path(configured_graph) != graph_target:
+            raise RestoreError("Rollback graph destination path mismatch")
+    qdrant_bound = stored.get("qdrant") or {}
+    capture = journal.get("rollback") or {}
+    captured_collections = sorted(
+        str(name)
+        for name in (capture.get("qdrant") or {}).keys()
+        if name
+    )
+    if captured_collections:
+        if qdrant_store is None:
+            raise RestoreError("Rollback requires bound qdrant_store destination")
+        allowed = set(qdrant_bound.get("collections") or [])
+        if not set(captured_collections) <= allowed:
+            raise RestoreError(
+                "Rollback Qdrant collections are not bound to this destination: "
+                f"{sorted(set(captured_collections) - allowed)}"
+            )
+        current_qdrant = _qdrant_destination_identity(
+            qdrant_store, config, sorted(str(name) for name in allowed)
+        )
+        if current_qdrant.get("endpoint") != qdrant_bound.get("endpoint"):
+            raise RestoreError("Rollback Qdrant destination endpoint mismatch")
+    if db_type == "sqlite":
+        metadata_capture = capture.get("metadata") or {}
+        for kind, info in metadata_capture.items():
+            if not isinstance(info, dict) or not info.get("path"):
+                continue
+            bound_target = targets.get(kind)
+            if bound_target and _canonical_path(info["path"]) != bound_target:
+                raise RestoreError(
+                    f"Rollback capture path for {kind} does not match destination binding"
+                )
+    if capture.get("graph", {}).get("path") and graph_target:
+        if _canonical_path(capture["graph"]["path"]) != graph_target:
+            raise RestoreError("Rollback capture graph path does not match destination binding")
+    return stored
+
+
 def _sqlite_online_copy(source: Path, destination: Path) -> str:
     if not source.is_file():
         raise RestoreError(f"Live SQLite file missing during rollback capture: {source}")
@@ -784,16 +1214,13 @@ def _stage_capture_rollback(
     capture: dict[str, Any] = {"qdrant": {}, "metadata": {}, "graph": {}}
 
     for collection in touched_collections:
-        if hasattr(qdrant_store, "collection_exists") and not qdrant_store.collection_exists(
-            collection
-        ):
-            capture["qdrant"][collection] = {"existed": False}
+        state_before = _qdrant_consistency_state(qdrant_store, collection)
+        if not state_before["exists"]:
+            capture["qdrant"][collection] = {
+                "existed": False,
+                "state_sha256": state_before["state_sha256"],
+            }
             continue
-        points = (
-            int(qdrant_store.count_points(collection))
-            if hasattr(qdrant_store, "count_points")
-            else None
-        )
         snapshot_name = qdrant_store.create_snapshot(collection)
         if not snapshot_name:
             raise RestoreError(
@@ -810,9 +1237,16 @@ def _stage_capture_rollback(
             raise RestoreError(
                 f"Rollback safety snapshot checksum mismatch for {collection}"
             )
+        state_after = _qdrant_consistency_state(qdrant_store, collection)
+        if state_before != state_after:
+            raise RestoreError(
+                f"Rollback safety snapshot for {collection} was inconsistent "
+                f"({state_before} -> {state_after})"
+            )
         capture["qdrant"][collection] = {
             "existed": True,
-            "points": points,
+            "points": state_before["points"],
+            "state_sha256": state_before["state_sha256"],
             "snapshot_name": snapshot_name,
             "file": str(destination.relative_to(staging_dir)),
             "sha256": sha,
@@ -884,24 +1318,37 @@ def _stage_restore_qdrant_collection(
 ) -> dict[str, Any]:
     collection = str(record["collection"])
     expected_sha = str(record.get("sha256", ""))
+    expected_state_sha = str(record.get("state_sha256", ""))
+    if not expected_state_sha:
+        raise RestoreError(
+            f"Qdrant backup record for {collection} lacks verified state digest; "
+            "failing closed"
+        )
     if _sha256(source) != expected_sha:
         raise RestoreError(f"Checksum mismatch for qdrant snapshot {source.name}")
     if not qdrant_store.upload_snapshot(collection, source):
         raise RestoreError(f"Qdrant snapshot upload failed for {collection}")
     expected_points = record.get("points_at_backup")
-    if expected_points is not None and hasattr(qdrant_store, "count_points"):
-        actual_points = int(qdrant_store.count_points(collection))
-        if actual_points != int(expected_points):
-            raise RestoreError(
-                f"Restored Qdrant collection {collection} has {actual_points} points, "
-                f"expected {expected_points}"
-            )
+    restored_state = _qdrant_consistency_state(qdrant_store, collection)
+    if not restored_state["exists"]:
+        raise RestoreError(f"Restored Qdrant collection {collection} is missing")
+    if expected_points is not None and restored_state["points"] != int(expected_points):
+        raise RestoreError(
+            f"Restored Qdrant collection {collection} has {restored_state['points']} points, "
+            f"expected {expected_points}"
+        )
+    if restored_state["state_sha256"] != expected_state_sha:
+        raise RestoreError(
+            f"Restored Qdrant collection {collection} logical state digest mismatch; "
+            "snapshot is corrupt or inconsistent"
+        )
     return {
         "collection": collection,
         "role": record.get("role", "primary"),
         "snapshot_name": record.get("snapshot_name"),
         "sha256": expected_sha,
-        "points": expected_points,
+        "state_sha256": expected_state_sha,
+        "points": restored_state["points"],
     }
 
 
@@ -965,6 +1412,71 @@ def _restore_raw_sqlite_file(source: Path, target: Path, existed: bool) -> None:
         raise RestoreError(f"Rollback SQLite integrity check failed for {target}: {integrity}")
 
 
+def _validate_rollback_capture(journal: dict[str, Any], staging_dir: Path) -> None:
+    capture = journal.get("rollback")
+    if not isinstance(capture, dict):
+        raise RestoreError("Restore journal has no rollback capture to apply")
+    qdrant_capture = capture.get("qdrant") or {}
+    if not isinstance(qdrant_capture, dict):
+        raise RestoreError("Invalid rollback Qdrant capture")
+    for collection, info in qdrant_capture.items():
+        if not isinstance(info, dict):
+            raise RestoreError(f"Invalid rollback capture entry for collection {collection!r}")
+        if info.get("existed"):
+            source = _safe_relative_path(
+                staging_dir, info.get("file"), label=f"rollback snapshot {collection}"
+            )
+            if _sha256(source) != str(info.get("sha256", "")):
+                raise RestoreError(f"Rollback snapshot checksum mismatch for {collection}")
+            if not str(info.get("state_sha256", "")):
+                raise RestoreError(
+                    f"Rollback capture for {collection} lacks verified state digest"
+                )
+    metadata_capture = capture.get("metadata") or {}
+    if not isinstance(metadata_capture, dict):
+        raise RestoreError("Invalid rollback metadata capture")
+    if metadata_capture.get("dialect") == "postgres":
+        pg_dir = _safe_relative_path(
+            staging_dir,
+            metadata_capture.get("file"),
+            label="postgres rollback directory",
+            require_file=False,
+        )
+        if not pg_dir.is_dir():
+            raise RestoreError(f"PostgreSQL rollback backup directory missing: {pg_dir}")
+        _validate_metadata_manifest(pg_dir)
+    else:
+        for kind, info in metadata_capture.items():
+            if not isinstance(info, dict):
+                raise RestoreError(f"Invalid rollback metadata capture for {kind!r}")
+            if info.get("existed"):
+                source = _safe_relative_path(
+                    staging_dir, info.get("file"), label=f"rollback metadata {kind}"
+                )
+                if _sha256(source) != str(info.get("sha256", "")):
+                    raise RestoreError(
+                        f"Rollback metadata checksum mismatch for {kind}"
+                    )
+                _validate_sqlite_backup(source, label=f"rollback {kind}")
+                if not info.get("path"):
+                    raise RestoreError(
+                        f"Rollback metadata capture for {kind} lacks destination path"
+                    )
+    graph_capture = capture.get("graph") or {}
+    if not isinstance(graph_capture, dict):
+        raise RestoreError("Invalid rollback graph capture")
+    if graph_capture.get("existed"):
+        source = _safe_relative_path(
+            staging_dir, graph_capture.get("file"), label="rollback graph"
+        )
+        if _sha256(source) != str(graph_capture.get("sha256", "")):
+            raise RestoreError("Rollback graph checksum mismatch")
+        try:
+            json.loads(source.read_text(encoding="utf-8"))
+        except (ValueError, OSError) as exc:
+            raise RestoreError(f"Rollback graph JSON is invalid: {exc}") from exc
+
+
 def _perform_rollback(
     staging_dir: Path,
     journal: dict[str, Any],
@@ -986,29 +1498,42 @@ def _perform_rollback(
             )
             if _sha256(source) != str(info.get("sha256", "")):
                 raise RestoreError(f"Rollback snapshot checksum mismatch for {collection}")
+            expected_state_sha = str(info.get("state_sha256", ""))
+            if not expected_state_sha:
+                raise RestoreError(
+                    f"Rollback capture for {collection} lacks verified state digest; "
+                    "failing closed"
+                )
             if not qdrant_store.upload_snapshot(collection, source):
                 raise RestoreError(f"Rollback Qdrant upload failed for {collection}")
+            rolled_state = _qdrant_consistency_state(qdrant_store, collection)
+            if not rolled_state["exists"]:
+                raise RestoreError(f"Rollback Qdrant collection {collection} is missing")
             expected_points = info.get("points")
-            if expected_points is not None and hasattr(qdrant_store, "count_points"):
-                actual = int(qdrant_store.count_points(collection))
-                if actual != int(expected_points):
-                    raise RestoreError(
-                        f"Rollback Qdrant count mismatch for {collection}: "
-                        f"{actual} != {int(expected_points)}"
-                    )
+            if expected_points is not None and rolled_state["points"] != int(expected_points):
+                raise RestoreError(
+                    f"Rollback Qdrant count mismatch for {collection}: "
+                    f"{rolled_state['points']} != {int(expected_points)}"
+                )
+            if rolled_state["state_sha256"] != expected_state_sha:
+                raise RestoreError(
+                    f"Rollback Qdrant logical state mismatch for {collection}"
+                )
             restored_qdrant.append({"collection": collection, "restored": True})
         else:
-            exists = (
-                qdrant_store.collection_exists(collection)
-                if hasattr(qdrant_store, "collection_exists")
-                else False
-            )
+            state = _qdrant_consistency_state(qdrant_store, collection)
+            exists = bool(state.get("exists"))
             if exists:
                 if not hasattr(qdrant_store, "delete_collection"):
                     raise RestoreError(
                         f"Cannot remove rollback collection {collection}: no delete_collection"
                     )
                 qdrant_store.delete_collection(collection)
+            after_state = _qdrant_consistency_state(qdrant_store, collection)
+            if after_state.get("exists"):
+                raise RestoreError(
+                    f"Rollback collection {collection} still exists after removal"
+                )
             restored_qdrant.append({"collection": collection, "removed": True})
 
     metadata_capture = capture.get("metadata", {})
@@ -1069,15 +1594,31 @@ def rollback_restore_staging(
     *,
     qdrant_store: Any = None,
     config: Any = None,
+    force: bool = False,
+    cache_store: Any = None,
+    cache_invalidator: Optional[Callable[[], Any]] = None,
 ) -> dict[str, Any]:
-    """Explicitly roll back a staged restore using persisted safety captures."""
+    """Explicitly roll back a staged restore using persisted, destination-bound captures."""
     staging = Path(staging_dir).expanduser()
     journal = _read_journal(staging)
     if journal is None:
         raise RestoreError(f"Restore journal not found in {staging}")
+    if not force:
+        raise RestoreError(
+            "Rolling back durable stores is destructive and requires explicit force "
+            "authorization; pass force=True (CLI: --force)"
+        )
+    _validate_rollback_destination(journal, config=config, qdrant_store=qdrant_store)
+    _validate_rollback_capture(journal, staging)
+    cache_result = _invalidate_restored_runtime_caches(
+        qdrant_store, cache_store=cache_store, cache_invalidator=cache_invalidator
+    )
     if journal.get("status") == "rolled_back":
-        return journal.get("rollback_result") or {"status": "rolled_back"}
+        cached = dict(journal.get("rollback_result") or {"status": "rolled_back"})
+        cached["cache_invalidation"] = cache_result
+        return cached
     result = _perform_rollback(staging, journal, qdrant_store=qdrant_store, config=config)
+    result["cache_invalidation"] = cache_result
     journal["status"] = "rolled_back"
     journal["rollback_result"] = result
     journal["updated_at"] = _iso(_utcnow())
@@ -1109,6 +1650,29 @@ def _preflight_restore(
     metadata_entry = manifest.get("metadata")
     if not isinstance(metadata_entry, dict):
         raise RestoreError("Multi-store backup is missing metadata component")
+    consistency = manifest.get("consistency")
+    if (
+        not isinstance(consistency, dict)
+        or consistency.get("method") != CONSISTENCY_METHOD
+        or consistency.get("quiescent") is not True
+    ):
+        raise RestoreError(
+            "Backup cross-store consistency cannot be verified (missing/legacy "
+            "count-only watermark or non-quiescent backup); failing closed"
+        )
+    metadata_watermark = consistency.get("metadata_watermark")
+    if not isinstance(metadata_watermark, dict) or (
+        _json_sha256(metadata_watermark)
+        != str(consistency.get("metadata_watermark_sha256", ""))
+    ):
+        raise RestoreError("Backup metadata logical state digest is invalid")
+    if not str(consistency.get("qdrant_state_sha256", "")):
+        raise RestoreError("Backup Qdrant logical state digest is missing")
+    qdrant_states = consistency.get("qdrant_collection_states") or {}
+    if not isinstance(qdrant_states, dict):
+        raise RestoreError("Backup Qdrant collection state metadata is invalid")
+    if _json_sha256(qdrant_states) != str(consistency.get("qdrant_state_sha256", "")):
+        raise RestoreError("Backup Qdrant logical state digest mismatch")
     metadata_dir = _safe_relative_path(
         backup, metadata_entry.get("manifest"), label="metadata manifest"
     ).parent
@@ -1125,6 +1689,10 @@ def _preflight_restore(
     if graph_record:
         if not isinstance(graph_record, dict):
             raise RestoreError("Invalid graph component in multi-store backup")
+        if str(graph_record.get("sha256", "")) != str(
+            consistency.get("graph_sha256", "")
+        ):
+            raise RestoreError("Backup graph digest does not match consistency record")
         graph_source = _safe_relative_path(backup, graph_record.get("file"), label="graph")
         if _sha256(graph_source) != str(graph_record.get("sha256", "")):
             raise RestoreError("Checksum mismatch for graph backup file")
@@ -1132,6 +1700,8 @@ def _preflight_restore(
             json.loads(graph_source.read_text(encoding="utf-8"))
         except (ValueError, OSError) as exc:
             raise RestoreError(f"Graph backup JSON is invalid: {exc}") from exc
+    elif consistency.get("graph_sha256") is not None:
+        raise RestoreError("Backup graph digest recorded but graph component missing")
     qdrant_records = manifest.get("qdrant") or []
     if not isinstance(qdrant_records, list):
         raise RestoreError("Invalid qdrant section in multi-store backup")
@@ -1151,6 +1721,27 @@ def _preflight_restore(
         )
         if _sha256(source) != str(record.get("sha256", "")):
             raise RestoreError(f"Checksum mismatch for qdrant snapshot {source.name}")
+        state_digest = str(record.get("state_sha256", ""))
+        if (
+            len(state_digest) != 64
+            or any(ch not in "0123456789abcdef" for ch in state_digest.lower())
+        ):
+            raise RestoreError(
+                f"Qdrant backup record for {collection} lacks verified logical state digest; "
+                "failing closed"
+            )
+        expected_state = qdrant_states.get(collection)
+        if not isinstance(expected_state, dict):
+            raise RestoreError(
+                f"Qdrant collection {collection} is missing from backup consistency state"
+            )
+        if (
+            str(expected_state.get("state_sha256", "")) != state_digest
+            or int(expected_state.get("points", -1)) != int(record.get("points_at_backup", -1))
+        ):
+            raise RestoreError(
+                f"Qdrant collection {collection} record does not match backup consistency digest"
+            )
         verified_qdrant.append((record, source))
     if verified_qdrant and qdrant_store is None:
         raise RestoreError(
@@ -1234,6 +1825,399 @@ def _preflight_restore(
     }
 
 
+def _run_awaitable(value: Any) -> Any:
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(value)
+    finally:
+        loop.close()
+
+
+def _await_if_needed(value: Any) -> Any:
+    if not inspect.isawaitable(value):
+        return value
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return _run_awaitable(value)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(_run_awaitable, value).result()
+
+
+def _restored_tombstone_ids(
+    config: Any,
+    db_type: str,
+    metadata_targets: dict[str, str],
+) -> set[str]:
+    if db_type == "sqlite":
+        auth = metadata_targets.get("auth")
+        if not auth:
+            return set()
+        path = Path(auth).expanduser()
+        if not path.is_file():
+            raise RestoreError(f"Restored SQLite auth metadata missing for tombstone verification: {path}")
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_tombstones'"
+            ).fetchone()
+            if table is None:
+                return set()
+            return {str(row[0]) for row in conn.execute("SELECT memory_id FROM memory_tombstones")}
+        except sqlite3.Error as exc:
+            raise RestoreError(f"Cannot verify restored tombstones: {type(exc).__name__}: {exc}") from exc
+        finally:
+            conn.close()
+    try:
+        import psycopg2
+
+        conn = psycopg2.connect(
+            host=str(getattr(config, "postgres_host", "localhost")),
+            port=int(getattr(config, "postgres_port", 5432)),
+            dbname=str(getattr(config, "postgres_db", "hippocampai")),
+            user=str(getattr(config, "postgres_user", "hippocampai")),
+            password=str(getattr(config, "postgres_password", "")),
+            connect_timeout=5,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise RestoreError(
+            f"Cannot connect to PostgreSQL for restored tombstone verification: {type(exc).__name__}"
+        ) from exc
+    try:
+        conn.autocommit = True
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT to_regclass('public.memory_tombstones')")
+            row = cur.fetchone()
+            if not row or row[0] is None:
+                return set()
+            cur.execute("SELECT memory_id FROM memory_tombstones")
+            return {str(item[0]) for item in cur.fetchall() or []}
+        finally:
+            cur.close()
+    except RestoreError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise RestoreError(
+            f"Cannot verify restored PostgreSQL tombstones: {type(exc).__name__}: {exc}"
+        ) from exc
+    finally:
+        conn.close()
+
+
+def _point_references_any_id(point: Any, forbidden_ids: set[str]) -> bool:
+    if not forbidden_ids:
+        return False
+    if not isinstance(point, dict):
+        return False
+    if str(point.get("id")) in forbidden_ids:
+        return True
+
+    def _walk(value: Any) -> bool:
+        if isinstance(value, str):
+            return value in forbidden_ids
+        if isinstance(value, dict):
+            return any(_walk(item) for item in value.values())
+        if isinstance(value, (list, tuple, set)):
+            return any(_walk(item) for item in value)
+        return False
+
+    return _walk(point.get("payload") or {})
+
+
+def _scrub_and_verify_tombstones(
+    qdrant_store: Any,
+    restored_collections: Sequence[str],
+    tombstone_ids: set[str],
+) -> dict[str, Any]:
+    if restored_collections and qdrant_store is None:
+        raise RestoreError("Tombstone non-resurrection verification requires qdrant_store")
+    removed_points: list[dict[str, str]] = []
+    collections_checked: list[str] = []
+    for collection in sorted(set(restored_collections)):
+        state = _qdrant_consistency_state(qdrant_store, collection)
+        if not state["exists"]:
+            raise RestoreError(
+                f"Restored Qdrant collection {collection} missing during tombstone verification"
+            )
+        scroll_all = getattr(qdrant_store, "scroll_all", None)
+        if not callable(scroll_all):
+            raise RestoreError(
+                f"Cannot verify restored collection {collection} for tombstone non-resurrection: "
+                "store lacks scroll_all; failing closed"
+            )
+        points = list(scroll_all(collection) or [])
+        matches = [
+            str(point.get("id"))
+            for point in points
+            if _point_references_any_id(point, tombstone_ids)
+        ]
+        if matches:
+            delete = getattr(qdrant_store, "delete", None)
+            if not callable(delete):
+                raise RestoreError(
+                    f"Cannot remove resurrected tombstoned points from {collection}: no delete"
+                )
+            delete(collection, matches)
+            for memory_id in matches:
+                removed_points.append({"collection": collection, "point_id": memory_id})
+            after_points = list(scroll_all(collection) or [])
+            remaining = [
+                str(point.get("id"))
+                for point in after_points
+                if _point_references_any_id(point, tombstone_ids)
+            ]
+            if remaining:
+                raise RestoreError(
+                    f"Tombstoned memory points still present in restored collection "
+                    f"{collection}: {remaining[:8]}"
+                )
+        collections_checked.append(collection)
+    return {
+        "tombstones_checked": len(tombstone_ids),
+        "collections_checked": collections_checked,
+        "removed": removed_points,
+        "non_resurrection_verified": True,
+    }
+
+
+def _verify_derived_state_invalidated(config: Any, extra_sqlite: Optional[dict[str, str]]) -> dict[str, Any]:
+    derived = extra_sqlite if extra_sqlite is not None else resolve_derived_sqlite_paths(config)
+    result = {"lexical_verified": True, "span_state_verified": True}
+    lexical = derived.get("lexical")
+    if lexical and Path(lexical).expanduser().exists():
+        conn = sqlite3.connect(str(Path(lexical).expanduser()))
+        try:
+            table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lexical_sync_state'"
+            ).fetchone()
+            if table is not None:
+                stale = conn.execute(
+                    "SELECT COUNT(*) FROM lexical_sync_state "
+                    "WHERE applied_version != 0 OR initialized != 0"
+                ).fetchone()[0]
+                if stale:
+                    raise RestoreError(
+                        "Restored lexical checkpoint was not invalidated; stale index state risk"
+                    )
+            result["lexical_verified"] = True
+        finally:
+            conn.close()
+    span_state = derived.get("span_state")
+    if span_state and Path(span_state).expanduser().exists():
+        conn = sqlite3.connect(str(Path(span_state).expanduser()))
+        try:
+            tables = {
+                str(row[0])
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if "span_sync_state" in tables:
+                stale = conn.execute(
+                    "SELECT COUNT(*) FROM span_sync_state "
+                    "WHERE applied_version != 0 OR initialized != 0 OR lease_owner IS NOT NULL"
+                ).fetchone()[0]
+                if stale:
+                    raise RestoreError(
+                        "Restored span-index scope state was not invalidated; stale-span risk"
+                    )
+            for table_name, label in (
+                ("span_index_outbox", "span outbox"),
+                ("span_deletion_verifications", "span deletion verifications"),
+            ):
+                if table_name in tables:
+                    count = conn.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
+                    if count:
+                        raise RestoreError(
+                            f"Restored {label} table still contains {count} stale row(s)"
+                        )
+            result["span_state_verified"] = True
+        finally:
+            conn.close()
+    return result
+
+
+def _invalidate_restored_runtime_caches(
+    qdrant_store: Any,
+    cache_store: Any = None,
+    cache_invalidator: Optional[Callable[[], Any]] = None,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "qdrant_caches_cleared": False,
+        "cache_store_invalidated": False,
+        "cache_invalidator_called": False,
+        "external_cache_invalidation_verified": False,
+    }
+    if qdrant_store is not None:
+        invalidate = getattr(qdrant_store, "invalidate_caches", None)
+        if not callable(invalidate):
+            raise RestoreError(
+                "Cannot invalidate restored Qdrant caches: store lacks invalidate_caches; "
+                "failing closed"
+            )
+        invalidate()
+        filter_cache = getattr(qdrant_store, "_search_filter_cache", None)
+        if isinstance(filter_cache, dict) and filter_cache:
+            raise RestoreError("Qdrant search filter cache remained populated after restore")
+        nonempty_cache = getattr(qdrant_store, "_collection_nonempty_cache", None)
+        if isinstance(nonempty_cache, dict) and nonempty_cache:
+            raise RestoreError("Qdrant collection nonempty cache remained populated after restore")
+        result["qdrant_caches_cleared"] = True
+    if cache_invalidator is not None:
+        try:
+            _await_if_needed(cache_invalidator())
+        except Exception as exc:  # noqa: BLE001
+            raise RestoreError(
+                f"Cache invalidation hook failed: {type(exc).__name__}: {exc}"
+            ) from exc
+        result["cache_invalidator_called"] = True
+        result["external_cache_invalidation_verified"] = True
+    if cache_store is not None:
+        clear = getattr(cache_store, "clear", None) or getattr(
+            cache_store, "invalidate", None
+        )
+        if not callable(clear):
+            raise RestoreError(
+                "Cache store supplied for restore invalidation lacks clear/invalidate"
+            )
+        try:
+            _await_if_needed(clear())
+        except Exception as exc:  # noqa: BLE001
+            raise RestoreError(
+                f"Cache store invalidation failed: {type(exc).__name__}: {exc}"
+            ) from exc
+        result["cache_store_invalidated"] = True
+        result["external_cache_invalidation_verified"] = True
+    result["cache_invalidated"] = bool(
+        result["qdrant_caches_cleared"]
+        or result["cache_store_invalidated"]
+        or result["cache_invalidator_called"]
+    )
+    return result
+
+
+def _validate_resumed_stages(
+    journal: dict[str, Any],
+    staging: Path,
+    preflight: dict[str, Any],
+    *,
+    qdrant_store: Any,
+    config: Any,
+    metadata_targets: dict[str, str],
+    expected_stage_names: Sequence[str],
+) -> None:
+    stages = journal.get("stages")
+    if not isinstance(stages, list):
+        raise RestoreError("Restore journal stages are invalid; failing closed")
+    stage_map: dict[str, dict[str, Any]] = {}
+    for item in stages:
+        if not isinstance(item, dict) or not item.get("name"):
+            raise RestoreError("Restore journal contains invalid stage entry")
+        name = str(item["name"])
+        if name in stage_map:
+            raise RestoreError(f"Restore journal contains duplicate stage {name!r}")
+        if name not in expected_stage_names:
+            raise RestoreError(
+                f"Restore journal stage {name!r} is not part of the validated restore plan"
+            )
+        stage_map[name] = item
+    actions = journal.get("actions") or {}
+    if not isinstance(actions, dict):
+        raise RestoreError("Restore journal actions are invalid")
+    capture_status = stage_map.get("rollback_capture", {}).get("status", "pending")
+    if capture_status == "completed":
+        _validate_rollback_capture(journal, staging)
+        _validate_rollback_destination(journal, config=config, qdrant_store=qdrant_store)
+    post_status = stage_map.get("post_restore_verify", {}).get("status", "pending")
+    qdrant_records = {str(record["collection"]): record for record, _src in preflight["verified_qdrant"]}
+    for collection in preflight["purge_candidates"]:
+        name = f"purge_derived:{collection}"
+        if stage_map.get(name, {}).get("status") == "completed":
+            if qdrant_store is None:
+                raise RestoreError("Resume validation requires qdrant_store for purge stages")
+            state = _qdrant_consistency_state(qdrant_store, collection)
+            if state["exists"]:
+                raise RestoreError(
+                    f"Completed purge stage for {collection} is no longer valid: collection exists"
+                )
+    for collection, record in qdrant_records.items():
+        name = f"qdrant:{collection}"
+        if stage_map.get(name, {}).get("status") != "completed":
+            continue
+        action = actions.get(name)
+        if not isinstance(action, dict):
+            raise RestoreError(
+                f"Completed Qdrant stage {collection!r} is missing its action record"
+            )
+        if (
+            str(action.get("sha256", "")) != str(record.get("sha256", ""))
+            or str(action.get("state_sha256", "")) != str(record.get("state_sha256", ""))
+            or str(action.get("collection", collection)) != collection
+            or int(action.get("points", -1)) != int(record.get("points_at_backup", -2))
+        ):
+            raise RestoreError(
+                f"Completed Qdrant stage {collection!r} does not match the validated backup"
+            )
+        if post_status != "completed":
+            if qdrant_store is None:
+                raise RestoreError("Resume validation requires qdrant_store for completed stages")
+            state = _qdrant_consistency_state(qdrant_store, collection)
+            if (
+                not state["exists"]
+                or state["state_sha256"] != str(record["state_sha256"])
+                or state["points"] != int(record["points_at_backup"])
+            ):
+                raise RestoreError(
+                    f"Completed Qdrant stage {collection!r} no longer matches the restored "
+                    "destination state"
+                )
+    if stage_map.get("metadata", {}).get("status") == "completed":
+        metadata_result = actions.get("metadata")
+        if not isinstance(metadata_result, dict) or not metadata_result:
+            raise RestoreError("Completed metadata stage is missing its action record")
+        if preflight["db_type"] == "sqlite":
+            entries = {
+                str(entry.get("kind")): entry
+                for entry in preflight["metadata_manifest"].get("files", [])
+            }
+            for kind in ("auth", "jobs"):
+                if kind not in entries:
+                    continue
+                target = metadata_targets.get(kind)
+                if not target or not Path(target).expanduser().is_file():
+                    raise RestoreError(
+                        f"Completed metadata stage target missing for {kind}: {target}"
+                    )
+                _validate_sqlite_backup(Path(target).expanduser(), label=kind)
+                expected_sha = str(entries[kind].get("sha256", ""))
+                if expected_sha and _sha256(Path(target).expanduser()) != expected_sha:
+                    raise RestoreError(
+                        f"Completed metadata stage target for {kind} no longer matches backup"
+                    )
+        else:
+            if not str(metadata_result.get("dialect", "")).startswith("postgres") and not metadata_result.get(
+                "restored"
+            ):
+                raise RestoreError("Completed PostgreSQL metadata stage result is invalid")
+    graph_record = preflight.get("graph_record")
+    if graph_record and stage_map.get("graph", {}).get("status") == "completed":
+        target_raw = preflight.get("raw_graph_target")
+        if not target_raw:
+            raise RestoreError("Completed graph stage has no validated destination")
+        graph_target_path = Path(str(target_raw)).expanduser()
+        if not graph_target_path.is_file() or _sha256(graph_target_path) != str(
+            graph_record.get("sha256", "")
+        ):
+            raise RestoreError(
+                "Completed graph stage destination no longer matches the validated backup"
+            )
+    if stage_map.get("post_restore_verify", {}).get("status") == "completed":
+        verification = actions.get("post_restore_verify")
+        if not isinstance(verification, dict) or not verification.get("verified"):
+            raise RestoreError("Completed post-restore verification stage is invalid")
+
+
 def restore_all_stores(
     backup_dir: str | Path,
     config: Any,
@@ -1247,8 +2231,15 @@ def restore_all_stores(
     staging_dir: Optional[str | Path] = None,
     auto_rollback: bool = True,
     resume: bool = False,
+    cache_store: Any = None,
+    cache_invalidator: Optional[Callable[[], Any]] = None,
 ) -> dict[str, Any]:
-    """Staged, resumable and rollback-safe multi-store restore."""
+    """Staged, destination-bound, resumable and rollback-safe multi-store restore."""
+    if not force:
+        raise RestoreError(
+            "Restoring multi-store durable state is destructive and requires explicit "
+            "force authorization; pass force=True (CLI: --force) after verifying the backup"
+        )
     backup = Path(backup_dir).expanduser()
     staging = (
         Path(staging_dir).expanduser()
@@ -1261,6 +2252,10 @@ def restore_all_stores(
             if existing_journal.get("backup_dir") != str(backup):
                 raise RestoreError("Staging journal belongs to a different backup directory")
             if existing_journal.get("status") == "completed":
+                _validate_rollback_capture(existing_journal, staging)
+                _validate_rollback_destination(
+                    existing_journal, config=config, qdrant_store=qdrant_store
+                )
                 result = dict(existing_journal.get("result") or {})
                 result["resumed"] = True
                 return result
@@ -1293,11 +2288,6 @@ def restore_all_stores(
         skip_existing_guard=bool(resume and existing_journal is not None),
     )
     manifest = preflight["manifest"]
-    if resume and existing_journal is not None:
-        if existing_journal.get("backup_manifest_sha256") != preflight["manifest_sha256"]:
-            from hippocampai.deployment.metadata import RestoreError as _RestoreError
-
-            raise _RestoreError("Backup manifest changed since staging journal was created")
     metadata_targets = _metadata_targets(
         config,
         extra_sqlite=extra_sqlite,
@@ -1312,14 +2302,61 @@ def restore_all_stores(
             + purge_candidates
         )
     )
+    configured_base = [
+        str(name)
+        for name in (
+            getattr(config, "collection_facts", None),
+            getattr(config, "collection_prefs", None),
+        )
+        if name
+    ]
+    binding_collections = sorted(
+        set(touched_collections)
+        | set(configured_base)
+        | set(_derived_span_candidates(config, configured_base))
+    )
+    destination_binding = _destination_binding(
+        config,
+        qdrant_store,
+        db_type=preflight["db_type"],
+        metadata_targets=metadata_targets,
+        graph_target=preflight["raw_graph_target"],
+        collections=binding_collections,
+    )
+    stage_names = (
+        ["rollback_capture"]
+        + [f"purge_derived:{collection}" for collection in purge_candidates]
+        + [f"qdrant:{record['collection']}" for record, _source in qdrant_records]
+        + ["metadata"]
+        + (["graph"] if preflight["graph_record"] else [])
+        + ["cache_invalidation", "post_restore_verify"]
+    )
     if resume and existing_journal is not None:
         journal = existing_journal
+        if journal.get("backup_manifest_sha256") != preflight["manifest_sha256"]:
+            raise RestoreError("Backup manifest changed since staging journal was created")
+        if journal.get("destination_binding") != destination_binding:
+            raise RestoreError(
+                "Restore journal destination binding mismatch (infrastructure, database "
+                "identity, collection names or target paths changed); failing closed"
+            )
+        _validate_resumed_stages(
+            journal,
+            staging,
+            preflight,
+            qdrant_store=qdrant_store,
+            config=config,
+            metadata_targets=metadata_targets,
+            expected_stage_names=stage_names,
+        )
     else:
         journal = {
             "kind": JOURNAL_KIND,
             "version": JOURNAL_VERSION,
             "backup_dir": str(backup),
             "backup_manifest_sha256": preflight["manifest_sha256"],
+            "destination_binding": destination_binding,
+            "destination_binding_sha256": destination_binding["sha256"],
             "status": "running",
             "created_at": _iso(_utcnow()),
             "updated_at": _iso(_utcnow()),
@@ -1333,13 +2370,6 @@ def restore_all_stores(
         }
         staging.mkdir(parents=True, exist_ok=True)
         _write_json_atomic(_journal_path(staging), journal)
-    stage_names = (
-        ["rollback_capture"]
-        + [f"purge_derived:{collection}" for collection in purge_candidates]
-        + [f"qdrant:{record['collection']}" for record, _source in qdrant_records]
-        + ["metadata"]
-        + (["graph"] if preflight["graph_record"] else [])
-    )
     for name in stage_names:
         if not any(item.get("name") == name for item in journal.setdefault("stages", [])):
             journal["stages"].append(
@@ -1369,6 +2399,7 @@ def restore_all_stores(
                 else ["postgres"],
                 "graph": bool(capture.get("graph", {}).get("path")),
             }
+            _validate_rollback_capture(journal, staging)
             _set_stage(journal, staging, "rollback_capture", "completed")
 
         purge_actions: list[dict[str, Any]] = []
@@ -1426,8 +2457,99 @@ def restore_all_stores(
                     preflight["graph_source"],
                     Path(str(preflight["raw_graph_target"])).expanduser(),
                 )
+                if graph_result.get("sha256") != str(
+                    preflight["graph_record"].get("sha256", "")
+                ):
+                    raise RestoreError("Restored graph destination checksum mismatch")
                 journal["actions"]["graph"] = graph_result
                 _set_stage(journal, staging, "graph", "completed")
+
+        if _stage_status(journal, "cache_invalidation") == "completed":
+            cache_result = journal["actions"].get("cache_invalidation", {})
+        else:
+            current_stage = "cache_invalidation"
+            _set_stage(journal, staging, "cache_invalidation", "running")
+            cache_result = _invalidate_restored_runtime_caches(
+                qdrant_store,
+                cache_store=cache_store,
+                cache_invalidator=cache_invalidator,
+            )
+            journal["actions"]["cache_invalidation"] = cache_result
+            _set_stage(journal, staging, "cache_invalidation", "completed")
+
+        if _stage_status(journal, "post_restore_verify") == "completed":
+            verification = journal["actions"].get("post_restore_verify", {})
+        else:
+            current_stage = "post_restore_verify"
+            _set_stage(journal, staging, "post_restore_verify", "running")
+            tombstone_ids = _restored_tombstone_ids(
+                config, preflight["db_type"], metadata_targets
+            )
+            restored_collection_names = [
+                str(record["collection"]) for record, _source in qdrant_records
+            ]
+            tombstone_scrub = _scrub_and_verify_tombstones(
+                qdrant_store, restored_collection_names, tombstone_ids
+            )
+            derived_verification = _verify_derived_state_invalidated(
+                config, extra_sqlite
+            )
+            for collection in purge_candidates:
+                if qdrant_store is None:
+                    raise RestoreError(
+                        "Derived stale-span purge verification requires qdrant_store"
+                    )
+                state = _qdrant_consistency_state(qdrant_store, collection)
+                if state.get("exists"):
+                    raise RestoreError(
+                        f"Derived stale-span collection {collection} still exists after restore"
+                    )
+            qdrant_post_states: list[dict[str, Any]] = []
+            removed_collections = {
+                str(item.get("collection")) for item in tombstone_scrub.get("removed", [])
+            }
+            for record, _source in qdrant_records:
+                collection = str(record["collection"])
+                state = _qdrant_consistency_state(qdrant_store, collection)
+                if not state.get("exists"):
+                    raise RestoreError(
+                        f"Restored Qdrant collection {collection} missing after restore"
+                    )
+                if (
+                    collection not in removed_collections
+                    and state.get("state_sha256") != str(record.get("state_sha256", ""))
+                ):
+                    raise RestoreError(
+                        f"Restored Qdrant collection {collection} state changed unexpectedly"
+                    )
+                qdrant_post_states.append(
+                    {
+                        "collection": collection,
+                        "points": state["points"],
+                        "state_sha256": state["state_sha256"],
+                        "state_matches_backup": (
+                            state.get("state_sha256") == str(record.get("state_sha256", ""))
+                        ),
+                    }
+                )
+            if preflight["graph_record"]:
+                graph_target = Path(str(preflight["raw_graph_target"])).expanduser()
+                if not graph_target.is_file() or _sha256(graph_target) != str(
+                    preflight["graph_record"].get("sha256", "")
+                ):
+                    raise RestoreError(
+                        "Restored graph destination does not match backup checksum"
+                    )
+            verification = {
+                "verified": True,
+                "tombstone_scrub": tombstone_scrub,
+                "derived_state": derived_verification,
+                "stale_span_collections_purged": list(purge_candidates),
+                "qdrant_restored_states": qdrant_post_states,
+                "graph_verified": bool(preflight["graph_record"]),
+            }
+            journal["actions"]["post_restore_verify"] = verification
+            _set_stage(journal, staging, "post_restore_verify", "completed")
 
         result = {
             "backup_dir": str(backup),
@@ -1439,9 +2561,12 @@ def restore_all_stores(
             "derived_span_collections_purged": purge_actions,
             "derived_span_rebuild_required": True,
             "derived_state": manifest.get("derived_state", {}),
-            "consistency": manifest.get(
-                "consistency", {"legacy_backup": True, "quiescent": None}
-            ),
+            "consistency": manifest.get("consistency", {}),
+            "destination_binding": destination_binding,
+            "destination_binding_sha256": destination_binding["sha256"],
+            "cache_invalidation": cache_result,
+            "cache_invalidated": bool(cache_result.get("cache_invalidated")),
+            "post_restore_verification": verification,
             "staging_dir": str(staging),
             "restore_journal": str(_journal_path(staging)),
             "stages": [
@@ -1472,6 +2597,10 @@ def restore_all_stores(
         rollback_result: Optional[dict[str, Any]] = None
         if auto_rollback and journal.get("rollback") and mutation_stages:
             try:
+                _validate_rollback_capture(journal, staging)
+                _validate_rollback_destination(
+                    journal, config=config, qdrant_store=qdrant_store
+                )
                 rollback_result = _perform_rollback(
                     staging, journal, qdrant_store=qdrant_store, config=config
                 )

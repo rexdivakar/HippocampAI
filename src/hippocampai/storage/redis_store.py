@@ -270,6 +270,10 @@ class AsyncMemoryKVStore:
         """Close Redis connection."""
         await self.backend.close()
 
+    async def clear(self) -> None:
+        """Clear all cached entries in the current database (restore invalidation)."""
+        await self.backend.clear()
+
     def _memory_key(self, memory_id: str) -> str:
         """Generate key for memory."""
         return f"memory:{memory_id}"
