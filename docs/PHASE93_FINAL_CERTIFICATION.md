@@ -1,8 +1,9 @@
 # Phase 93: Final Certification and Release Readiness
 
-Status: **CERTIFIED WITH DOCUMENTED UNMET TARGETS AND BLOCKED ITEMS** — every
-required gate that can run in this environment was re-verified on a clean
-commit; unmet performance/coverage/quality targets and blocked external
+Status: **PARTIAL / UNMET** — every gate that can run in this environment was
+re-verified on a clean commit, but unchanged acceptance targets remain unmet
+and external evaluations remain blocked, so full phase completion/certification
+is **not** claimed. Unmet performance/coverage/quality targets and blocked
 evaluations are reported honestly below. No threshold was weakened, no test was
 removed, no synthetic result was substituted for a real evaluation, and merges
 used required checks without admin bypass.
@@ -17,14 +18,15 @@ used required checks without admin bypass.
   as `PHASE92_MERGE_COMMIT` after all required checks passed; it contains only
   measured artifacts, docs, charts, manifest/tooling, tests, CI stale-metric
   check wiring and verified `.gitleaksignore` entries.
-- Follow-up security metadata ignore commit: `SECURITY_IGNORE_COMMIT`.
+- Verified non-secret `.gitleaksignore` fingerprints for the Phase 92
+  squash-merge commit are included in this Phase 93 PR; no source code changed.
 - Final verification commit/base for this report: `FINAL_VERIFY_COMMIT`.
 - Worktree status at local verification: clean (`git status --porcelain` empty).
 
 ## Local clean-tree verification
 
 - `python scripts/check_docs.py`: all Markdown files and local links/anchors
-  valid (`DOC_FILES` files / `DOC_LINKS` links).
+  valid (236 Markdown files / 705 local links).
 - `python scripts/generate_config_reference.py --check`: configuration
   reference up to date (no new config fields were introduced in Phases 87–92;
   Qdrant + SQLite lightweight deployment and optional PostgreSQL/Redis remain
@@ -33,11 +35,12 @@ used required checks without admin bypass.
   `bench/benchmark_manifest.json` charts and generated README/docs tables are up
   to date; negative test in `tests/test_phase92_benchmarks.py` proves stale
   metric/chart detection fails.
-- Targeted local tests (Phase 72 docs, Phase 74 publishing, Phase 88/89
-  retrieval, Phase 90 ingestion, Phase 91 reliability/load, Phase 92
-  benchmarks): 47 passed; `tests/test_phase90_ingestion_optimization.py`,
-  `tests/test_phase91_reliability_coverage.py`,
-  `tests/test_phase92_benchmarks.py` all pass.
+- Targeted local tests (Phase 72 docs, Phase 74 publishing, Phase 92
+  benchmarks, Phase 91 reliability/load, Phase 90 ingestion, Phase 87 backup
+  consistency, CI streamlining, Phase 23 infra/action pins, Phase 81 CI/Sonar
+  gates/coverage/quality, Phase 12 security limits/redaction): **105 passed**;
+  all unit/integration matrices remain enforced by CI on the certified commit
+  (below).
 - Ruff lint on changed Python files and mypy on changed/generator modules:
   clean; full repository ruff/mypy and all unit/integration matrices are
   enforced by CI on the certified commit (below).
@@ -68,12 +71,14 @@ used required checks without admin bypass.
 - **Final commit integration**: included in CI required checks above;
   PostgreSQL/Qdrant/Redis integration tests passed (`INTEGRATION_STATUS`).
 - **Final commit core stack / benchmark gates**: `CORE_AND_BENCH_STATUS`.
-- **SonarQube**: report-only optional workflow_run after successful main CI
-  (`sonar_scan.yml`, `qualitygate.wait=false`, coverage artifact from exact main
-  CI run); latest final-commit run status: `SONAR_STATUS`. Overall coverage
-  target >= 85% remains **UNMET** (see Phase 91 measured unit 32,720/49,738 =
-  65.78% and combined unit+integration 33,819/49,738 = 67.99% on commit
-  `95a5326`; Sonar is not used to claim the target passed).
+- **SonarQube**: `workflow_run` after successful main CI (`sonar_scan.yml`)
+  selects the exact trusted main commit/CI run, merges unit+integration coverage,
+  and enforces `sonar.qualitygate.wait=true` in the Sonar job; it is not a
+  branch-protection required context. Latest final-commit run status:
+  `SONAR_STATUS`. Overall coverage target >= 85% remains **UNMET** (see Phase 91
+  measured unit 32,720/49,738 = 65.78% and combined unit+integration
+  33,819/49,738 = 67.99% on commit `95a5326`; Sonar is not used to claim the
+  target passed).
 
 ## Release-readiness updates from verified artifacts
 
@@ -95,6 +100,9 @@ used required checks without admin bypass.
   and honest unmet/blocked status.
 
 ## Phase outcomes (unchanged requirements; honest status)
+
+No phase below is claimed complete where gates failed or external evaluations
+were blocked; delivered work and honest partial outcomes are recorded explicitly.
 
 | Phase | Delivered | Measured / verification | Remaining gap or blocker |
 | --- | --- | --- | --- |
