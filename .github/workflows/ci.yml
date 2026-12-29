@@ -284,6 +284,7 @@ jobs:
         run: |
           python scripts/check_docs.py
           python scripts/generate_config_reference.py --check
+          python -m bench.generate_readme_charts --check
       - name: Execute primary SDK and REST quickstart examples
         run: python scripts/verify_quickstart.py
 

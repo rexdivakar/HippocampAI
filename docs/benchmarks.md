@@ -6,8 +6,10 @@ are unit/CI plumbing or internal profiling utilities; they are not published
 industry benchmark scores. All primary runs below are **retrieval-only adapted
 protocols** and are **not** end-to-end answer accuracy.
 
-Latest certification: [Phase 86 artifacts](benchmarks/phase86-certification/README.md) ·
-[Phase 86 final report](PHASE86_FINAL_CERTIFICATION.md) ·
+Latest certification: [Phase 92 artifacts](benchmarks/phase92-benchmarks/README.md) ·
+[Phase 92 final report](PHASE92_BENCHMARK_EVALUATION.md) ·
+[Phase 86 artifacts (historical)](benchmarks/phase86-certification/README.md) ·
+[Phase 86 final report (historical)](PHASE86_FINAL_CERTIFICATION.md) ·
 [Phase 62–70 artifacts (historical)](benchmarks/phase62-70-certification/README.md) ·
 [Phase 62–70 narrative](PHASE62_70_CERTIFICATION.md) ·
 [Phase 66 protocols](PHASE66_BENCHMARK_PROTOCOLS.md) ·
@@ -16,15 +18,64 @@ Latest certification: [Phase 86 artifacts](benchmarks/phase86-certification/READ
 [Phase 69 reliability](PHASE69_RELIABILITY.md) ·
 [historical archive](archive/README.md).
 
+## Phase 92 clean-commit measurements (commit `08cf295`, `dirty=False`)
+
+Actual-dataset retrieval-only runs (`LLM_PROVIDER=none`, `ENABLE_TELEMETRY=false`,
+`ENABLE_SPAN_VECTORS=false`, `CACHE_BACKEND=local`, `EMBED_DEVICE=mps`,
+`RERANK_DEVICE=mps`, batch 128, fresh disposable local Qdrant `v1.20.4` storage
+and SQLite state per run, Apple M2 Pro 16 GB). Raw per-question reports, 95%
+confidence intervals, repeated-run variability, P50/P95/P99 summaries, exact
+commands and blocked suite statuses are under
+[`benchmarks/phase92-benchmarks/`](benchmarks/phase92-benchmarks/README.md);
+narrative is in [PHASE92_BENCHMARK_EVALUATION.md](PHASE92_BENCHMARK_EVALUATION.md).
+Fresh same-commit Track A BM25 controls are included there (tracks kept separate).
+Additional BEIR NFCorpus (3,633 docs / 323 test queries) and MemoryAgentBench
+Conflict Resolution (8 rows / 800 questions; retrieval-only, QA blocked) are
+adapted retrieval-only measurements, not official leaderboard or QA scores.
+
+<!-- BENCHMARK_DETAIL_TABLE_START -->
+_Generated from `bench/benchmark_manifest.json` by `python -m bench.generate_readme_charts --update-docs`._
+<!-- BENCHMARK_DETAIL_TABLE_END -->
+
+### Gate outcomes (unchanged thresholds; unmet = FAIL)
+
+<!-- BENCHMARK_GATES_TABLE_START -->
+_Generated from `bench/eval/quality_gates.json` and measured artifacts._
+<!-- BENCHMARK_GATES_TABLE_END -->
+
+### Run-to-run variability (two independent clean-state full runs)
+
+<!-- BENCHMARK_VARIABILITY_TABLE_START -->
+_Generated from `docs/benchmarks/phase92-benchmarks/variability.json`._
+<!-- BENCHMARK_VARIABILITY_TABLE_END -->
+
+### Blocked / partial evaluations (no scores fabricated)
+
+<!-- BENCHMARK_BLOCKED_TABLE_START -->
+_Generated from `bench/benchmark_manifest.json`._
+<!-- BENCHMARK_BLOCKED_TABLE_END -->
+
 The deterministic publication pipeline (`bench/benchmark_manifest.json` →
-`bench/generate_readme_charts.py`) generates these charts from measured
-EvalReport artifacts; thresholds come from
-[`bench/eval/quality_gates.json`](../bench/eval/quality_gates.json). The README
-embeds only the compact summary; detailed charts live on this page.
+`bench/generate_readme_charts.py`) generates the marked tables above and all
+charts from measured EvalReport artifacts; CI runs
+`python -m bench.generate_readme_charts --check` to fail stale charts/tables.
+The README embeds only the compact summary; detailed charts live on this page.
 
 ![Benchmark summary](assets/charts/benchmark-summary.svg)
 
-## Phase 86 clean-commit measurements (commit `f2def73`, `dirty=False`)
+### Detailed charts (retrieval-only adapted protocol)
+
+![LongMemEval targets](assets/charts/longmemeval-targets.svg)
+
+![LoCoMo targets](assets/charts/locomo-targets.svg)
+
+![Ingestion throughput and latency](assets/charts/performance-targets.svg)
+
+![Recall vs latency](assets/charts/recall-latency-pareto.svg)
+
+![Controlled baseline comparison](assets/charts/engine-comparison.svg)
+
+## Historical Phase 86 clean-commit measurements (commit `f2def73`, `dirty=False`)
 
 Actual-dataset retrieval-only runs (`LLM_PROVIDER=none`, `ENABLE_TELEMETRY=false`,
 `ENABLE_SPAN_VECTORS=false`, `CACHE_BACKEND=local`, `EMBED_DEVICE=mps`,

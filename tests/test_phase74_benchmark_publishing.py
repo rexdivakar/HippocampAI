@@ -42,11 +42,16 @@ def test_chart_generation_is_deterministic_and_manifest_is_portable(tmp_path):
         assert _sha256(out1 / name) == _sha256(out2 / name), name
     manifest_data = json.loads((out1 / "manifest.json").read_text(encoding="utf-8"))
     assert "generated_at" not in manifest_data
-    assert manifest_data["measurement_timestamp"].startswith("2026-12-28")
+    expected_timestamp = json.loads(
+        (ROOT / manifest_payload["artifacts"]["longmemeval"]).read_text(encoding="utf-8")
+    )["provenance"]["timestamp"]
+    assert manifest_data["measurement_timestamp"] == expected_timestamp
     expected_commit = json.loads(
         (ROOT / manifest_payload["artifacts"]["longmemeval"]).read_text(encoding="utf-8")
     )["provenance"]["git"]["commit"]
     assert manifest_data["commit"] == expected_commit
+    assert manifest_data["tables"]
+    assert manifest_data["sources"]["quality_gates"] == "bench/eval/quality_gates.json"
     serialized = json.dumps(manifest_data)
     assert str(ROOT) not in serialized
     assert "/private/" not in serialized

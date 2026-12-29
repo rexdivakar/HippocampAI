@@ -139,7 +139,8 @@ def _validate_report(
     if not isinstance(provenance, dict):
         raise ValueError(f"{name}: missing provenance")
     timestamp = _parse_timestamp(provenance.get("timestamp"))
-    git = provenance.get("git") if isinstance(provenance.get("git"), dict) else {}
+    git_value = provenance.get("git")
+    git: dict[str, Any] = git_value if isinstance(git_value, dict) else {}
     if not git.get("commit"):
         raise ValueError(f"{name}: missing provenance git commit")
     if not legacy:
@@ -727,6 +728,8 @@ def _gate_rows(
     for gate in gates.get("gates", []):
         name = str(gate.get("name") or "")
         report = _gate_report(name, reports)
+        if report is None:
+            continue
         for metric, rule in (gate.get("metrics") or {}).items():
             value = _metric_at_path(report, metric)
             rows.append(
@@ -740,6 +743,8 @@ def _gate_rows(
             )
     for dataset, metrics in (gates.get("performance_targets") or {}).items():
         report = reports.get(dataset)
+        if report is None:
+            continue
         for metric, rule in (metrics or {}).items():
             value = _metric_at_path(report, metric)
             rows.append(
@@ -1024,6 +1029,9 @@ def generate(
     for entry_key, entry in (optional_json.get("p99_latency") or {}).get("reports", {}).items():
         if entry.get("report_commit") != commit or entry.get("dirty") is not False:
             raise ValueError(f"p99 latency provenance mismatch for {entry_key}")
+    variability_data = optional_json.get("variability") or {}
+    if variability_data and variability_data.get("commit") != commit:
+        raise ValueError("variability artifact commit mismatch in manifest")
 
     out = output_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -1047,7 +1055,7 @@ def generate(
     locomo_p95 = locomo_perf.get("latency_p95_ms")
     locomo_ing = locomo_perf.get("records_per_sec")
 
-    summary_rows = [
+    summary_rows: list[dict[str, Any]] = [
         {
             "label": "LongMemEval Recall@5",
             "actual": _metric(lme, "recall_at_5"),

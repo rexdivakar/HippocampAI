@@ -273,3 +273,4 @@ snapshots/
 !docs/benchmarks/phase36-certification/**/*.csv
 !docs/benchmarks/phase36-certification/**/*.json
 !docs/benchmarks/phase91/**/*.json
+!docs/benchmarks/phase92-benchmarks/**/*.json

@@ -95,27 +95,28 @@ Detailed component design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ## Benchmark summary
 
 Actual-dataset retrieval-only measurements (adapted protocol, no answer/judge
-LLM; track A controls and track B native engine are kept separate). Hardware:
-Apple M2 Pro, 16 GB RAM; Qdrant `v1.20.4` local; `LLM_PROVIDER=none`,
-`ENABLE_TELEMETRY=false`, `ENABLE_SPAN_VECTORS=false`, `EMBED_DEVICE=mps`,
-`RERANK_DEVICE=mps`, balanced defaults; Phase 86 clean-commit recertification on
-`f2def73` (`dirty=False`). Detailed methodology, raw artifacts, P50/P95/P99
-summaries, failures and gates are in [docs/benchmarks.md](docs/benchmarks.md),
-[docs/PHASE86_FINAL_CERTIFICATION.md](docs/PHASE86_FINAL_CERTIFICATION.md) and
-[docs/benchmarks/phase86-certification/README.md](docs/benchmarks/phase86-certification/README.md).
+LLM; Track A controlled baselines and Track B native engine are kept separate).
+Phase 92 clean-commit run on `08cf295` (`dirty=False`): Apple M2 Pro 16 GB,
+local Qdrant `v1.20.4`, `LLM_PROVIDER=none`, `ENABLE_TELEMETRY=false`,
+`ENABLE_SPAN_VECTORS=false`, batch 128, plus fresh BEIR NFCorpus and
+MemoryAgentBench Conflict Resolution adaptation. Detailed metrics, 95%
+confidence intervals, two-run variability, gate outcomes, raw artifacts and
+commands are in [docs/benchmarks.md](docs/benchmarks.md),
+[docs/PHASE92_BENCHMARK_EVALUATION.md](docs/PHASE92_BENCHMARK_EVALUATION.md) and
+[docs/benchmarks/phase92-benchmarks/README.md](docs/benchmarks/phase92-benchmarks/README.md).
 
 ![Benchmark summary](docs/assets/charts/benchmark-summary.svg)
 
-| Dataset (full) | Engine | Recall@5 | Recall@20 | Complete evidence@5 | P50 / P95 / P99 ms | Ingestion rec/s |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| LongMemEval-S (500) | HippocampAI | 0.9512 | 0.9914 | 0.9085 | 96.4/153.7/222.8 | 75.3 |
-| LongMemEval-S (500) | BM25 control | 0.9180 | 0.9809 | 0.8511 | 8.6/9.3/10.5 | 5521.8 |
-| LoCoMo (1,986 QA) | HippocampAI | 0.6124 | 0.6876 | 0.5682 | 50.5/67.5/118.1 | 256.9 |
-| LoCoMo (1,986 QA) | BM25 control | 0.4853 | 0.6358 | 0.4541 | 4.5/5.4/5.7 | 219041.4 |
-| BEIR SciFact (5,183 docs / 300 q) | HippocampAI (adapted) | 0.7329 | 0.8602 | 0.7100 | 108.4/126.6/243.3 | 21.9 |
-| BEIR SciFact (5,183 docs / 300 q) | BM25 control | 0.7226 | 0.8259 | 0.7000 | 169.3/184.1/300.3 | 39616.4 |
+<!-- BENCHMARK_SUMMARY_TABLE_START -->
+_Generated from `bench/benchmark_manifest.json` by `python -m bench.generate_readme_charts --update-docs`._
+<!-- BENCHMARK_SUMMARY_TABLE_END -->
 
-**Honest status (clean commit `f2def73`, `dirty=False`):** LongMemEval full gate FAIL (complete session@5 0.8915 vs target >=0.92; passes: Recall@5 0.9512 >=0.95, Recall@20 0.9914 >=0.99, complete evidence@5 0.9085 >=0.90, complete returned-evidence@5 0.9064 >=0.90, complete session@20 0.9809 >=0.90, complete evidence@20 0.9872 >=0.90). Engineering gate FAIL (Recall@5 0.9512 vs >=0.97; complete session@5 0.8915 vs >=0.95; P95 153.7 ms vs <=100 ms; ingestion 75.31 rec/s vs >=200 rec/s; complete returned-evidence@5 0.9064 >=0.90 PASS). Performance targets FAIL (P95 153.7 ms vs <=100 ms; ingestion 75.31 rec/s vs >=100 rec/s; mean context tokens 3205.4 <=4096 PASS). LoCoMo full gate FAIL (Recall@5 0.6124 vs >=0.75; multi-hop Recall@5 0.3724 vs >=0.50; ingestion 256.89 rec/s >=250 PASS). LoCoMo engineering gate FAIL (Recall@5 0.6124 vs >=0.85; multi-hop 0.3724 vs >=0.75; P95 67.5 ms vs <=50 ms; ingestion 256.89 rec/s >=250 PASS). Regression guard FAIL (complete evidence@5 0.5682 vs >=0.80; complete session@5 0.7998 vs >=0.85). Performance targets FAIL (P95 67.5 ms vs <=50 ms; ingestion 256.89 rec/s >=250 PASS). BEIR SciFact native adapted nDCG@10 0.6776 beats same-commit BM25 0.6645 (historical dense/hybrid controls 0.7200/0.7199); BEIR native and required BM25 gates PASS. Zero failed queries/samples (0/0) across all primary runs; official QA/abstention accuracy is unevaluated (no answer/judge LLM configured); competitor engines remain BLOCKED/blocked_unverified with no fabricated scores.
+**Honest status (clean commit `08cf295`, `dirty=False`):** gate outcomes are
+reported verbatim (including every FAIL) in the generated tables in
+[docs/benchmarks.md](docs/benchmarks.md); no threshold was weakened. Official QA
+answer/judge accuracy, LongMemEval-M, full MemoryAgentBench QA/remaining
+competencies, competitor engine runs and 1M/10M/k6/Locust remain **BLOCKED**
+with no fabricated scores.
 
 ## Deployment options
 
