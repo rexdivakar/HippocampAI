@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "phase": 97,
+  "tier": 1000000,
+  "status": "BLOCKED",
+  "date_utc": "2026-12-29",
+  "reason": "Local Apple M2 Pro (16 GB RAM, local single-node Qdrant) cannot host a 1M-memory durable SQLite/Qdrant tier plus the API server and load generators within this environment's verified capacity; 1M real-infrastructure capacity requires a dedicated multi-node deployment and is not fabricated or substituted with a synthetic in-memory count.",
+  "metrics": {},
+  "reference": "bench/loadtest/phase97_load_tiers.py intentionally rejects tiers above 100000; documented in docs/PHASE97_LOAD_TESTING.md."
+}

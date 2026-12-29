@@ -264,6 +264,8 @@ def _run_k6(
         "run",
         "--summary-export",
         str(summary_path),
+        "--summary-trend-stats",
+        "avg,min,med,p(90),p(95),p(99),max",
         "--quiet",
         str(script),
     ]
@@ -286,11 +288,31 @@ def _run_k6(
         except Exception:  # noqa: BLE001
             summary = {}
     metrics = summary.get("metrics") or {}
+    requests_metric = metrics.get("http_reqs") or {}
+    checks_metric = metrics.get("checks") or {}
+    non_empty_metric = metrics.get("recall_non_empty") or {}
+    failed_metric = metrics.get("http_req_failed") or {}
+    duration_metric = metrics.get("http_req_duration") or {}
+    parsed = {
+        "requests": int(requests_metric.get("count") or 0),
+        "request_rate_rps": round(float(requests_metric.get("rate") or 0.0), 2),
+        "checks_failed": int(checks_metric.get("fails") or 0),
+        "checks_passed": int(checks_metric.get("passes") or 0),
+        "non_empty_recall": int(non_empty_metric.get("count") or 0),
+        "http_error_rate": float(failed_metric.get("value") or 0.0),
+        "latency_avg_ms": round(float(duration_metric.get("avg") or 0.0), 2),
+        "latency_p50_ms": round(float(duration_metric.get("med") or 0.0), 2),
+        "latency_p95_ms": round(float(duration_metric.get("p(95)") or 0.0), 2),
+        "latency_p99_ms": round(float(duration_metric.get("p(99)") or 0.0), 2),
+        "latency_max_ms": round(float(duration_metric.get("max") or 0.0), 2),
+        "thresholds_exit_ok": proc.returncode == 0,
+    }
     return {
         "generator": "k6",
         "exit_code": proc.returncode,
         "duration_sec": round(duration, 3),
         "summary_file": summary_path.name,
+        "parsed": parsed,
         "summary": summary,
         "metrics": metrics,
         "stdout_tail": proc.stdout[-1500:],
@@ -736,6 +758,7 @@ def run_tier(args: argparse.Namespace) -> dict[str, Any]:
         scenarios["k6_warm"] = run_read_scenario("k6_warm", "warm")
 
         mixed_supported = seed_mode == "sdk"
+        sqlite_multi_worker_write_note = None
         if not locust_pythonpath:
             scenarios["locust_mixed" if mixed_supported else "locust_read"] = {
                 "status": "BLOCKED",
@@ -784,6 +807,7 @@ def run_tier(args: argparse.Namespace) -> dict[str, Any]:
                 round(result["cache"]["hits_delta"] / lookups, 4) if lookups else None
             )
             result["mixed_ops"] = mixed
+            result["api_worker_processes"] = len(base_urls)
             result["server_cpu_delta_sec"] = round(max(0.0, after_cpu - before_cpu), 3)
             scenarios[case_name] = result
 
@@ -794,6 +818,7 @@ def run_tier(args: argparse.Namespace) -> dict[str, Any]:
         port = _free_port()
         proc = _start_server(port, env_overrides, log_path)
         procs.append(proc)
+        monitor.pids = [proc.pid]
         recovery_url = f"http://127.0.0.1:{port}"
         recovery_started = time.perf_counter()
         recovery_response = requests.post(
@@ -809,8 +834,15 @@ def run_tier(args: argparse.Namespace) -> dict[str, Any]:
         }
         monitor.stop()
         monitor_end_cpu, _ = _sample_server_process([proc.pid for proc in procs])
+        scenario_cpu = sum(
+            float(scenario.get("server_cpu_delta_sec", 0.0) or 0.0)
+            for scenario in scenarios.values()
+            if isinstance(scenario, dict)
+        )
         server_cpu_sec = max(
-            monitor.cpu_delta_sec(), max(0.0, monitor_end_cpu - monitor_started[0])
+            monitor.cpu_delta_sec(),
+            scenario_cpu,
+            max(0.0, monitor_end_cpu - monitor_started[0]),
         )
         disk_bytes = _dir_size(state_dir)
         qdrant_points = _qdrant_points(
@@ -851,6 +883,7 @@ def run_tier(args: argparse.Namespace) -> dict[str, Any]:
                 "llm_provider": "none",
                 "span_vectors": False,
                 "mixed_ops_supported": mixed_supported,
+                "sqlite_multi_worker_write_note": sqlite_multi_worker_write_note,
             },
             "generators": {
                 "k6_binary": str(k6_bin) if k6_bin else None,
@@ -878,12 +911,15 @@ def run_tier(args: argparse.Namespace) -> dict[str, Any]:
                 "sqlite_and_files_disk_bytes": disk_bytes,
             },
             "notes": [
+                note for note in [
                 "Isolated disposable local SQLite + local Qdrant collections; no production data or secrets.",
                 "1K/10K tiers use the production SDK batch ingestion path before starting the API server; 100K uses deterministic synthetic Qdrant vectors (scale/read only, not ingestion certification).",
                 "Cache hit/miss deltas come from Prometheus query-cache counters scraped before/after each scenario; unavailable counters are reported honestly.",
                 "k6 cold uses unique queries per iteration; warm repeats a stable query per tenant.",
+                sqlite_multi_worker_write_note,
                 "1M/10M tiers are blocked by local machine capacity and are not fabricated.",
                 "Server CPU/RSS are sampled child-process ps values; they include API server processes only, not load generators.",
+                ] if note
             ],
         }
         return artifact
