@@ -209,7 +209,9 @@ class ControlStore:
         self._ensure_schema()
 
     @classmethod
-    def for_config(cls, config: Any) -> "ControlStore":
+    def for_config(cls, config: Any) -> Any:
+        if resolve_db_type(config) == "sqlite" and resolve_control_db_path(config=config) is None:
+            return _NullControlStore()
         return cls(config=config)
 
     @classmethod
