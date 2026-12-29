@@ -421,7 +421,7 @@ def test_tiered_storage_manager_tiers_demotion_promotion_stats_and_errors():
     assert sum(item.memory_count for item in tier_stats.values()) == 4
     assert any(item.storage_bytes > 0 for item in tier_stats.values())
     compressed = manager._compressed_store["long"]
-    assert compressed.tier == StorageTier.COLD
+    assert compressed.tier == StorageTier.FROZEN
     assert compressed.compressed_length < compressed.original_length
     assert manager._compress_warm(_memory(id="short", text="short text")) == "short text"
     assert manager._compress_warm(_memory(id="long", text="x" * 700)).endswith("...")
@@ -433,7 +433,9 @@ def test_tiered_storage_manager_tiers_demotion_promotion_stats_and_errors():
     client.llm = _BrokenLLM()
     compressed_cold = manager._compress_cold(_memory(id="c", text="one. two. three. four."))
     assert compressed_cold.startswith("one. two.")
-    assert manager._compress_frozen(_memory(id="f", text="hello world")) == "[fact] hello world..."
+    assert manager._compress_frozen(_memory(id="f", text="hello world")) == (
+        "[MemoryType.FACT] hello world..."
+    )
 
     client.fail = True
     failed = manager.migrate_tiers("alice")
@@ -569,7 +571,14 @@ def test_memory_operations_clone_templates_filters_updates_archival_and_gc():
     assert source["archived"] is True and source["archive_reason"] == "manual"
     adjusted = ops.batch_update(
         [source],
-        criteria,
+        criteria.model_copy(
+            update={
+                "tags_include": ["updated"],
+                "importance_max": 10.0,
+                "confidence_max": 1.0,
+                "updated_before": now + timedelta(minutes=5),
+            }
+        ),
         BatchUpdateOperation(adjust_importance=-2.0, adjust_confidence=-0.2),
     )
     assert adjusted.total_updated == 1
@@ -654,7 +663,7 @@ def test_memory_operations_clone_templates_filters_updates_archival_and_gc():
     assert "gc3" not in gc_result.collected_memory_ids
     assert any(item.get("deleted") for item in gc_memories)
     dry_gc = ops.garbage_collect(
-        [dict(candidate, id="gcd", text="x")],
+        [dict(candidate, id="gcd", text="x", importance=1.5)],
         GarbageCollectionConfig(
             policy=GarbageCollectionPolicy.CONSERVATIVE,
             min_age_days=30,

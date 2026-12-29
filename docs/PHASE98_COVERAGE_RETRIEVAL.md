@@ -82,9 +82,17 @@ modules:
   confidence/importance, incomplete, orphaned), clarity/freshness helpers,
   duplicate-cluster actions/canonical selection, topic coverage, store health
   statuses/recommendations and empty-store critical path.
+- `pipeline/memory_operations.py`: clone options/templates/instantiation,
+  identity/tag/numeric/timestamp/metadata filter matching, batch updates and
+  archival, maintenance schedules, archival policy dry-run/live application and
+  garbage-collection policies/preservation/dry-run paths.
 - `tiered/manager.py`: hot/warm/cold/frozen classification, tier configuration,
   demotion/promotion/compression (LLM-failure fallback), compressed-store
   retention, restore unavailability, tier stats and backend-error accounting.
+  The test uncovered and fixed a real correctness bug: tier migration compared
+  enum string values lexicographically (`"frozen" < "hot"`), so demotions to
+  frozen were misclassified as promotions; migration now compares explicit tier
+  lifecycle order and covers demotion/promotion counts accordingly.
 
 ### Coverage status
 
