@@ -292,3 +292,29 @@ def test_prompt_injection_prefilter_preserves_full_pattern_matches():
             if pattern.search(text)
         ]
         assert quality_module.detect_prompt_injection(text) == expected
+
+
+def test_cached_read_connections_observe_cross_worker_commits(tmp_path):
+    from hippocampai.consistency.control_store import ControlStore
+    from hippocampai.consistency.store import MutationStore
+
+    db_path = tmp_path / "mutations.db"
+    control_path = tmp_path / "control.db"
+    store = MutationStore(str(db_path))
+    assert store.get_user_write_version("alice") == 0.0
+    # Reused thread-local read connection must still see a committed write from
+    # another connection/worker on the next query.
+    with store._connect(write=True) as conn:
+        conn.execute(
+            "INSERT INTO memory_tenant_versions (user_id, version, updated_at) VALUES (?, ?, ?)",
+            ("alice", 7, "2026-01-01T00:00:00+00:00"),
+        )
+    assert store.get_user_write_version("alice") == 7.0
+
+    control = ControlStore(sqlite_path=control_path, db_type="sqlite")
+    assert control.get_cache_generation("query") == 0
+    other = ControlStore(sqlite_path=control_path, db_type="sqlite")
+    assert other.bump_cache_generation("query") == 1
+    assert control.get_cache_generation("query") == 1
+    assert other.bump_cache_generation("query") == 2
+    assert control.get_cache_generation("query") == 2

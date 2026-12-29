@@ -224,6 +224,7 @@ class ControlStore:
                 raise ValueError("SQLite ControlStore requires a file-backed control path")
         self._schema_lock = threading.Lock()
         self._schema_ready = False
+        self._read_state = threading.local()
         self._ensure_schema()
 
     @classmethod
@@ -314,6 +315,18 @@ class ControlStore:
     @contextmanager
     def _sqlite_connect(self, *, write: bool = True) -> Iterator[sqlite3.Connection]:
         assert self.sqlite_path is not None
+        if not write:
+            # Query-time cache generation/deletion lookups reuse a per-thread
+            # autocommit connection but still observe newly committed WAL state
+            # from other workers/processes.
+            conn = getattr(self._read_state, "connection", None)
+            if conn is None:
+                conn = sqlite3.connect(str(self.sqlite_path), timeout=5.0)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout=5000")
+                self._read_state.connection = conn
+            yield conn
+            return
         conn = sqlite3.connect(str(self.sqlite_path), timeout=5.0)
         conn.row_factory = sqlite3.Row
         try:
