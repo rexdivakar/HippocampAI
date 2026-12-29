@@ -12,9 +12,10 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sys
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from hippocampai.config import Config
 from hippocampai.deployment.metadata import (
@@ -104,6 +105,36 @@ def _build_qdrant_store(config: Config) -> Any:
     )
 
 
+def _clear_configured_cache(config: Config) -> None:
+    """Clear the configured durable cache backend after a restore/rollback."""
+    from hippocampai.storage.local_store import create_memory_kv_store
+
+    async def _run() -> None:
+        store = await create_memory_kv_store(
+            redis_url=config.redis_url,
+            cache_ttl=config.redis_cache_ttl,
+            max_connections=config.redis_max_connections,
+            min_idle=config.redis_min_idle,
+            backend=config.cache_backend,
+            max_entries=config.local_cache_max_entries,
+            max_bytes=config.local_cache_max_bytes,
+        )
+        try:
+            await store.clear()
+        finally:
+            await store.close()
+
+    asyncio.run(_run())
+
+
+def _cache_invalidator(config: Config) -> Optional[Callable[[], Any]]:
+    """Cache invalidation is attempted for local/Redis stores; errors fail closed."""
+    backend = str(getattr(config, "cache_backend", "local") or "local").lower()
+    if backend not in {"local", "auto", "redis"}:
+        return None
+    return lambda: _clear_configured_cache(config)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="hippocampai-metadata",
@@ -169,6 +200,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Roll back a staged restore using persisted safety captures",
     )
     rollback_restore.add_argument("staging_dir")
+    rollback_restore.add_argument("--force", action="store_true")
 
     cleanup = sub.add_parser("cleanup-backups", help="Prune expired/excess metadata backups")
     cleanup.add_argument("backup_root", help="Directory containing backup subdirectories")
@@ -243,6 +275,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 staging_dir=args.staging_dir,
                 auto_rollback=not args.no_auto_rollback,
                 resume=args.resume,
+                cache_invalidator=_cache_invalidator(config),
             )
             _print(result, as_json=args.as_json)
             return 0
@@ -252,6 +285,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 args.staging_dir,
                 qdrant_store=qdrant_store,
                 config=config,
+                force=args.force,
+                cache_invalidator=_cache_invalidator(config),
             )
             _print(result, as_json=args.as_json)
             return 0

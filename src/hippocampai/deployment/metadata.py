@@ -856,6 +856,85 @@ def _resolve_pg_tool(name: str) -> str:
     raise BackupError(f"Required PostgreSQL tool {name!r} was not found in PATH")
 
 
+def _postgres_table_digest(cur: Any, table: str) -> dict[str, Any]:
+    quoted = table.replace('"', '""')
+    cur.execute(
+        f'SELECT COUNT(*) AS row_count, '
+        f"md5(COALESCE(string_agg(row_to_json(t)::text, E'\\n' "
+        f'ORDER BY row_to_json(t)::text), \'\')) AS content_sha256 '
+        f'FROM public."{quoted}" AS t'
+    )
+    row = cur.fetchone()
+    if row is None:
+        raise BackupError(f"Could not read PostgreSQL metadata table {table!r}")
+    count, digest = row[0], row[1]
+    digest_text = str(digest or "")
+    if len(digest_text) != 32:
+        raise BackupError(
+            f"Could not compute logical digest for PostgreSQL table {table!r}"
+        )
+    return {"row_count": int(count), "content_sha256": digest_text}
+
+
+def postgres_metadata_logical_state(config: Any) -> dict[str, Any]:
+    """Full logical state (all public tables, counts + row digests) for mutation fencing.
+
+    Count/max-timestamp checks miss same-timestamp updates and delete+insert swaps.
+    Hashing every row of every public base table detects any durable metadata mutation
+    during pg_dump or multi-store backup stages; connection/query failures fail closed.
+    """
+    try:
+        import psycopg2
+    except ImportError as exc:  # pragma: no cover - optional dependency
+        raise BackupError("psycopg2 is required to verify PostgreSQL backup consistency") from exc
+    try:
+        conn = psycopg2.connect(
+            host=str(_config_value(config, "postgres_host", "localhost")),
+            port=int(_config_value(config, "postgres_port", 5432)),
+            dbname=str(_config_value(config, "postgres_db", "hippocampai")),
+            user=str(_config_value(config, "postgres_user", "hippocampai")),
+            password=str(_config_value(config, "postgres_password", "")),
+            connect_timeout=5,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise BackupError(
+            f"Cannot connect to PostgreSQL to verify backup consistency: {type(exc).__name__}"
+        ) from exc
+    try:
+        conn.autocommit = True
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
+                "ORDER BY table_name"
+            )
+            tables: dict[str, Any] = {}
+            for row in cur.fetchall():
+                name = str(row[0])
+                tables[name] = _postgres_table_digest(cur, name)
+        finally:
+            cur.close()
+    except BackupError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise BackupError(
+            f"PostgreSQL metadata consistency verification failed: {type(exc).__name__}: {exc}"
+        ) from exc
+    finally:
+        conn.close()
+    encoded = json.dumps(
+        {"dialect": "postgres", "tables": tables},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return {
+        "dialect": "postgres",
+        "tables": tables,
+        "state_sha256": hashlib.sha256(encoded).hexdigest(),
+    }
+
+
 def _redacted_stderr(result: subprocess.CompletedProcess[str]) -> str:
     from hippocampai.utils.redaction import redact_secrets
 
@@ -863,55 +942,78 @@ def _redacted_stderr(result: subprocess.CompletedProcess[str]) -> str:
 
 
 def backup_postgres_metadata(config: Any, output_dir: str | Path) -> dict[str, Any]:
-    """Create a pg_dump custom-format backup with a checksum manifest."""
+    """Create a pg_dump custom-format backup with comprehensive mutation fencing."""
     out = Path(output_dir).expanduser()
     if out.exists() and any(out.iterdir()):
         raise BackupError(f"Backup output directory already exists and is not empty: {out}")
     out.mkdir(parents=True, exist_ok=True)
     dump_path = out / "metadata.dump"
-    pg_dump = _resolve_pg_tool("pg_dump")
-    command = [
-        pg_dump,
-        "--format=custom",
-        "--no-owner",
-        "--no-privileges",
-        "--file",
-        str(dump_path),
-    ]
     try:
-        result = subprocess.run(
-            command,
-            env=_postgres_env(config),
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise BackupError("pg_dump timed out after 300 seconds") from exc
-    if result.returncode != 0:
+        before_state = postgres_metadata_logical_state(config)
+        pg_dump = _resolve_pg_tool("pg_dump")
+        command = [
+            pg_dump,
+            "--format=custom",
+            "--no-owner",
+            "--no-privileges",
+            "--file",
+            str(dump_path),
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                env=_postgres_env(config),
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise BackupError("pg_dump timed out after 300 seconds") from exc
+        if result.returncode != 0:
+            raise BackupError(f"pg_dump failed: {_redacted_stderr(result)}")
+        after_state = postgres_metadata_logical_state(config)
+        if before_state["state_sha256"] != after_state["state_sha256"]:
+            before_tables = before_state["tables"]
+            after_tables = after_state["tables"]
+            changed = sorted(
+                table
+                for table in set(before_tables) | set(after_tables)
+                if before_tables.get(table) != after_tables.get(table)
+            )
+            raise BackupError(
+                "PostgreSQL metadata changed during pg_dump (logical state mismatch: "
+                f"{changed}); quiesce writes or retry"
+            )
+        os.chmod(dump_path, 0o600)
+        manifest = {
+            "format": 1,
+            "kind": "hippocampai-metadata-backup",
+            "dialect": "postgres",
+            "created_at": _iso(_utcnow()),
+            "consistency": {
+                "method": "postgres_full_logical_state_digest",
+                "quiescent": True,
+                "table_count": len(before_state["tables"]),
+                "state_sha256": before_state["state_sha256"],
+            },
+            "files": [
+                {
+                    "kind": "postgres",
+                    "file": dump_path.name,
+                    "sha256": _sha256(dump_path),
+                    "size_bytes": dump_path.stat().st_size,
+                    "schema_version": migration_status(config).get("current"),
+                }
+            ],
+        }
+        manifest_path = out / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        os.chmod(manifest_path, 0o600)
+        return {**manifest, "backup_dir": str(out), "manifest": str(manifest_path)}
+    except Exception:
         shutil.rmtree(out, ignore_errors=True)
-        raise BackupError(f"pg_dump failed: {_redacted_stderr(result)}")
-    os.chmod(dump_path, 0o600)
-    manifest = {
-        "format": 1,
-        "kind": "hippocampai-metadata-backup",
-        "dialect": "postgres",
-        "created_at": _iso(_utcnow()),
-        "files": [
-            {
-                "kind": "postgres",
-                "file": dump_path.name,
-                "sha256": _sha256(dump_path),
-                "size_bytes": dump_path.stat().st_size,
-                "schema_version": migration_status(config).get("current"),
-            }
-        ],
-    }
-    manifest_path = out / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    os.chmod(manifest_path, 0o600)
-    return {**manifest, "backup_dir": str(out), "manifest": str(manifest_path)}
+        raise
 
 
 def restore_postgres_metadata(
@@ -1126,8 +1228,8 @@ def restore_metadata(
 
     existing = [
         str(target)
-        for entry, _source, target in verified
-        if target.exists() and entry.get("kind") not in _EXTRA_SQLITE_KINDS
+        for _entry, _source, target in verified
+        if target.exists()
     ]
     if existing and not force:
         raise RestoreError(

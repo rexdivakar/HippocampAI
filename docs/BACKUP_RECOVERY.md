@@ -45,27 +45,44 @@ restored point count when recorded. Missing base collections are listed in
 restore explicitly purges any newer live stale span collection before marking
 index rebuild required.
 
-**Snapshot consistency:** backups capture logical watermarks before and after
-metadata, Qdrant and graph reads (SQLite `PRAGMA data_version` + per-table
-counts/timestamps/versions, PostgreSQL mutation/lifecycle table statistics,
-Qdrant point counts and graph SHA-256) and publish `consistency.quiescent=true`
-only when no write occurred; any concurrent write fails the backup and cleans
-the partial output. Quiesce writers (or schedule a maintenance window) for
-production backups; the watermark catches torn backups rather than silently
-accepting them.
+**Snapshot consistency (cross-store state-digest protocol):** backups capture
+full logical state digests before metadata/Qdrant/graph reads, verify them after
+every stage boundary and again at the end, and publish `consistency.quiescent=true`
+only when every store matches the initial durable state. SQLite uses
+`PRAGMA data_version` plus SHA-256 hashes of every row in every table (catching
+same-timestamp updates); PostgreSQL hashes every public base table (catching
+same-count/same-timestamp mutation and delete+insert swaps); Qdrant records
+SHA-256 digests of every point id, payload and vector before, during and after
+each snapshot (point counts alone are never used as proof); graph persistence and
+per-table metadata are hashed. Any concurrent write, same-count update,
+delete/insert swap, write between stages or unreadable/unsupported consistency
+check fails closed, cleans partial output and never publishes a torn bundle.
+Quiesce writers (or schedule a maintenance window) for production backups. Backups
+created before the cross-store digest protocol are rejected on restore; take a
+fresh coordinated backup before upgrading restore workflows.
 
-**Staged, resumable, rollback-safe restore:** restores write a persistent
-journal under a staging directory (default hidden sibling
-`.<backup-name>.restore-staging`; override with `--staging-dir`). The restore
-captures safety snapshots/copies of touched Qdrant collections, metadata files
-and graph state first, then executes purge/Qdrant/metadata/graph stages through
-the journal. On failure, completed live mutations are rolled back automatically
-by default (`--no-auto-rollback` keeps the journal for `--resume` or explicit
-`rollback-restore STAGING_DIR`). Restored derived span collections are included
-when present or purged when absent, and derived SQLite lexical/span checkpoints
-and outbox rows are invalidated so stale memory/span state cannot survive a
-restore. Staging directories retain rollback captures after success for
-post-restore rollback; remove them only when no longer needed.
+**Staged, destination-bound, resumable, rollback-safe restore:** restores write a
+persistent journal under a staging directory (default hidden sibling
+`.<backup-name>.restore-staging`; override with `--staging-dir`). Every
+destructive multi-store restore requires explicit `--force`; the journal binds
+the restore to destination infrastructure (platform/endpoint), database identity
+(SQLite target paths or PostgreSQL host/port/dbname/user/oid), collection names,
+and metadata/graph file paths. Resume and rollback fail closed if the destination
+binding, backup manifest, resumed stage actions or staged rollback capture
+checksums no longer match. The journal captures safety snapshots/copies of
+touched Qdrant collections (with state digests), metadata files and graph state
+before mutation, then executes purge/Qdrant/metadata/graph/cache-invalidation and
+post-restore-verification stages. On failure, completed live mutations roll back
+automatically by default (`--no-auto-rollback` keeps the journal for `--resume`
+or explicit `rollback-restore STAGING_DIR --force`; rollback is also a
+destructive restore and requires `--force`). Restored derived span collections
+are included when present or purged when absent; included stale span points and
+Qdrant points referencing restored metadata tombstones are scrubbed and verified
+absent (hard-deleted memory non-resurrection), derived SQLite lexical/span
+checkpoints and outbox rows are invalidated and verified, Qdrant lookup caches
+are cleared, and a configured cache backend is cleared (failure rolls back).
+Staging directories retain rollback captures after success for post-restore
+rollback; remove them only when no longer needed.
 
 The single-store metadata commands remain available for lighter operations:
 

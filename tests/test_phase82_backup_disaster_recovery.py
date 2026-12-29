@@ -31,16 +31,67 @@ class _FakeQdrant:
         self.snapshot_counter = 0
         self.uploads: list[tuple[str, str]] = []
         self.deletes: list[str] = []
+        self.deleted_points: list[tuple[str, list[str]]] = []
         self.on_create: object | None = None
         self.on_download: object | None = None
         self.fail_create: set[str] = set()
         self.fail_download: set[str] = set()
+        self._search_filter_cache: dict = {}
+        self._collection_nonempty_cache: dict = {}
+        self.invalidate_calls = 0
 
     def collection_exists(self, name: str) -> bool:
         return name in self.collections
 
     def count_points(self, name: str) -> int:
         return len(self.collections.get(name, []))
+
+    def collection_consistency_state(self, name: str) -> dict:
+        if name not in self.collections:
+            body = json.dumps(
+                {"collection": name, "exists": False},
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            return {
+                "collection": name,
+                "exists": False,
+                "points": 0,
+                "state_sha256": hashlib.sha256(body).hexdigest(),
+            }
+        records = sorted(
+            json.dumps(point, sort_keys=True, separators=(",", ":"), default=str)
+            for point in self.collections.get(name, [])
+        )
+        body = json.dumps(
+            {"collection": name, "exists": True, "records": records},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return {
+            "collection": name,
+            "exists": True,
+            "points": len(records),
+            "state_sha256": hashlib.sha256(body).hexdigest(),
+        }
+
+    def scroll_all(self, name: str, *args, **kwargs) -> list[dict]:
+        return [
+            {"id": str(point.get("id")), "payload": dict(point)}
+            for point in copy.deepcopy(self.collections.get(name, []))
+        ]
+
+    def delete(self, name: str, ids: list[str]) -> None:
+        wanted = {str(item) for item in ids}
+        self.collections[name] = [
+            point for point in self.collections.get(name, []) if str(point.get("id")) not in wanted
+        ]
+        self.deleted_points.append((name, sorted(wanted)))
+
+    def invalidate_caches(self) -> None:
+        self.invalidate_calls += 1
+        self._search_filter_cache.clear()
+        self._collection_nonempty_cache.clear()
 
     def create_snapshot(self, name: str) -> str:
         if name in self.fail_create:
@@ -260,8 +311,9 @@ def test_backup_records_verified_logical_watermarks_and_derived_span_collections
     backup_dir, manifest = rest[-2], rest[-1]
     consistency = manifest["consistency"]
     assert consistency["quiescent"] is True
-    assert consistency["method"] == "verified_logical_watermarks"
+    assert consistency["method"] == store_backup.CONSISTENCY_METHOD
     assert consistency["metadata_watermark_sha256"]
+    assert consistency["qdrant_collection_states"]["facts"]["state_sha256"]
     assert consistency["qdrant_point_counts"]["facts__span_vectors"] == 1
     assert consistency["graph_sha256"] == manifest["graph"]["sha256"]
     derived = {item["collection"]: item for item in manifest["derived_collections"]}
@@ -682,6 +734,7 @@ def test_restore_explicit_rollback_after_completed_kept_failure_restores_live_st
         tmp_path / "manual-staging",
         qdrant_store=f["qdrant"],
         config=f["config"],
+        force=True,
     )
     assert rollback["qdrant"]
     _assert_restored_live(f)
@@ -699,7 +752,7 @@ def test_restore_success_then_explicit_rollback_restores_pre_restore_state(tmp_p
     )
     assert f["qdrant"].collections["facts"][0]["id"] == "backup-fact"
     rollback_restore_staging(
-        result["staging_dir"], qdrant_store=f["qdrant"], config=f["config"]
+        result["staging_dir"], qdrant_store=f["qdrant"], config=f["config"], force=True
     )
     _assert_restored_live(f)
 
@@ -734,7 +787,7 @@ def test_restore_all_cli_staging_and_rollback_restore_commands(tmp_path, monkeyp
     assert payload["resumed"] is False
     assert f["qdrant"].collections["facts"][0]["id"] == "backup-fact"
     assert (
-        deployment_cli.main(["--json", "rollback-restore", str(staging)])
+        deployment_cli.main(["--json", "rollback-restore", str(staging), "--force"])
         == 0
     )
     rollback = json.loads(capsys.readouterr().out)

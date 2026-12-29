@@ -94,6 +94,15 @@ def test_metadata_postgres_env_tool_resolution_and_backup(tmp_path, monkeypatch)
     out = tmp_path / "pg-backup"
     monkeypatch.setattr(metadata, "_resolve_pg_tool", lambda name: "pg_dump")
     monkeypatch.setattr(metadata, "migration_status", lambda config: {"current": "0005"})
+    monkeypatch.setattr(
+        metadata,
+        "postgres_metadata_logical_state",
+        lambda config: {
+            "dialect": "postgres",
+            "tables": {"users": {"row_count": 1, "content_sha256": "b" * 32}},
+            "state_sha256": "a" * 64,
+        },
+    )
 
     def fake_pg_dump(command, **kwargs):
         target = Path(command[command.index("--file") + 1])

@@ -442,6 +442,24 @@ def test_metadata_targets_and_sqlite_online_copy_errors(tmp_path: Path):
         store_backup._sqlite_online_copy(corrupt, tmp_path / "out2.db")
 
 
+def _test_manifest_with_consistency(metadata_dialect: str) -> dict:
+    empty_state_sha = store_backup._json_sha256({})
+    return {
+        "kind": store_backup.BUNDLE_KIND,
+        "format": store_backup.BUNDLE_FORMAT,
+        "metadata": {"manifest": "metadata/manifest.json", "dialect": metadata_dialect},
+        "consistency": {
+            "method": store_backup.CONSISTENCY_METHOD,
+            "quiescent": True,
+            "metadata_watermark": {},
+            "metadata_watermark_sha256": empty_state_sha,
+            "qdrant_collection_states": {},
+            "qdrant_state_sha256": empty_state_sha,
+            "graph_sha256": None,
+        },
+    }
+
+
 def test_preflight_restore_rejects_invalid_manifest_and_dialects(tmp_path: Path):
     backup = tmp_path / "bundle"
     backup.mkdir()
@@ -502,11 +520,7 @@ def test_preflight_restore_postgres_force_and_existing_targets(tmp_path: Path):
     )
     (backup / "manifest.json").write_text(
         json.dumps(
-            {
-                "kind": store_backup.BUNDLE_KIND,
-                "format": store_backup.BUNDLE_FORMAT,
-                "metadata": {"manifest": "metadata/manifest.json", "dialect": "postgres"},
-            }
+            _test_manifest_with_consistency("postgres")
         ),
         encoding="utf-8",
     )
@@ -538,11 +552,7 @@ def test_preflight_restore_postgres_force_and_existing_targets(tmp_path: Path):
     # sqlite existing-file overwrite guard
     (backup / "manifest.json").write_text(
         json.dumps(
-            {
-                "kind": store_backup.BUNDLE_KIND,
-                "format": store_backup.BUNDLE_FORMAT,
-                "metadata": {"manifest": "metadata/manifest.json", "dialect": "sqlite"},
-            }
+            _test_manifest_with_consistency("sqlite")
         ),
         encoding="utf-8",
     )

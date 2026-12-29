@@ -1,5 +1,7 @@
 """Qdrant vector store with HNSW tuning."""
 
+import hashlib
+import json
 import logging
 import threading
 import time
@@ -48,6 +50,28 @@ _EXACT_FILTER_KEYS = (
     "run_id",
     "visibility",
 )
+
+
+def _canonical_state_value(value: Any) -> Any:
+    """Normalize vectors/payloads into deterministic JSON-compatible values."""
+    tolist = getattr(value, "tolist", None)
+    if callable(tolist):
+        value = tolist()
+    if isinstance(value, dict):
+        return {
+            str(key): _canonical_state_value(item)
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        }
+    if isinstance(value, (list, tuple, set)):
+        items = [_canonical_state_value(item) for item in value]
+        return sorted(items, key=lambda item: json.dumps(item, sort_keys=True, default=str)) if isinstance(value, set) else items
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).hex()
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, (str, int, bool)) or value is None:
+        return value
+    return str(value)
 
 
 class QdrantStore:
@@ -818,6 +842,71 @@ class QdrantStore:
             return 0
         result = self.client.count(collection_name=collection_name, exact=True)
         return int(getattr(result, "count", 0) or 0)
+
+    @get_qdrant_retry_decorator(max_attempts=3, min_wait=1, max_wait=5)
+    def collection_consistency_state(self, collection_name: str) -> dict[str, Any]:
+        """Compute a full logical digest (ids + payloads + vectors) for backup fencing.
+
+        Point counts alone cannot detect same-count updates, delete+insert swaps or
+        payload/vector rewrites. Backup consistency uses this digest before and after
+        each snapshot and between stages; failure to read any point fails closed.
+        """
+        if not self.collection_exists(collection_name):
+            empty = json.dumps(
+                {"collection": collection_name, "exists": False},
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            return {
+                "collection": collection_name,
+                "exists": False,
+                "points": 0,
+                "state_sha256": hashlib.sha256(empty).hexdigest(),
+            }
+        records: list[str] = []
+        offset: Any = None
+        while True:
+            results, next_offset = self.client.scroll(
+                collection_name=collection_name,
+                limit=512,
+                offset=offset,
+                with_payload=True,
+                with_vectors=True,
+            )
+            for record in results:
+                canonical = {
+                    "id": str(record.id),
+                    "payload": _canonical_state_value(record.payload or {}),
+                    "vector": _canonical_state_value(record.vector),
+                }
+                records.append(
+                    json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str)
+                )
+            if next_offset is None or not results:
+                break
+            offset = next_offset
+        records.sort()
+        body = json.dumps(
+            {
+                "collection": collection_name,
+                "exists": True,
+                "records": records,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return {
+            "collection": collection_name,
+            "exists": True,
+            "points": len(records),
+            "state_sha256": hashlib.sha256(body).hexdigest(),
+        }
+
+    def invalidate_caches(self) -> None:
+        """Drop process-local Qdrant lookup caches after restore/collection changes."""
+        with self._search_filter_lock:
+            self._search_filter_cache.clear()
+        self._collection_nonempty_cache.clear()
 
     def _snapshot_headers(self) -> dict[str, str]:
         return {"api-key": self._api_key} if self._api_key else {}
