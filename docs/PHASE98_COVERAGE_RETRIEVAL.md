@@ -92,7 +92,13 @@ modules:
   The test uncovered and fixed a real correctness bug: tier migration compared
   enum string values lexicographically (`"frozen" < "hot"`), so demotions to
   frozen were misclassified as promotions; migration now compares explicit tier
-  lifecycle order and covers demotion/promotion counts accordingly.
+  lifecycle order and covers demotion/promotion counts accordingly. A Semgrep
+  high-severity review finding then identified that activating the COLD/FROZEN
+  demotion path would overwrite stored text with a lossy summary while the
+  compressed store is process-local and restore is unavailable; demotion is now
+  metadata-only (compressed preview kept in memory) so original memory text is
+  never irreversibly discarded before a durable archive/restore implementation
+  exists, with a regression assertion added.
 
 ### Coverage status
 

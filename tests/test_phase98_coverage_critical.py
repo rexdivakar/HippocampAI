@@ -423,6 +423,9 @@ def test_tiered_storage_manager_tiers_demotion_promotion_stats_and_errors():
     compressed = manager._compressed_store["long"]
     assert compressed.tier == StorageTier.FROZEN
     assert compressed.compressed_length < compressed.original_length
+    # Demotion must not destroy stored source text before durable restore exists.
+    assert all("text" not in call or call.get("text") is None for call in calls)
+    assert long_memory.text == long_text
     assert manager._compress_warm(_memory(id="short", text="short text")) == "short text"
     assert manager._compress_warm(_memory(id="long", text="x" * 700)).endswith("...")
 
