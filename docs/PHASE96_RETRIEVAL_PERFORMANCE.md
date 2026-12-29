@@ -93,9 +93,9 @@ span vectors disabled, MPS embedding/reranking.
 | P50 / P95 / P99 ms | 87.1 / 153.0 / 197.4 | 75.7 / 131.5 / 186.3 | P95 <= 100 | FAIL (latency improved but target unmet) |
 | Ingestion rec/s | 79.6 | 100.2 | >= 200 | FAIL (improved +25.9%) |
 
-Final default-configuration clean run (`db2cfe0`, fast ceiling unset):
+Final default-configuration clean run (`a0fb14e`, fast ceiling unset):
 
-| Metric | Phase 92 certified baseline | Phase 96 default clean run (`db2cfe0`) | Target | Outcome |
+| Metric | Phase 92 certified baseline | Phase 96 default clean run (`a0fb14e`) | Target | Outcome |
 | --- | ---: | ---: | ---: | --- |
 | Recall@5 | 0.9533 | **0.9533** | >= 0.95 (full) / >= 0.97 (eng) | PASS full target / FAIL engineering target (unchanged) |
 | Recall@20 | 0.9935 | **0.9935** | >= 0.99 | PASS |
@@ -117,8 +117,33 @@ full R@5/complete-evidence/returned-evidence gates pass at the unchanged
 thresholds while engineering R@5/complete-session/P95/ingestion targets remain
 FAIL/UNMET.
 
-LoCoMo full clean regression run (`db2cfe0`, 10 samples / 1,986 questions) is
-recorded in the addendum below after completion.
+### LoCoMo full clean regression run (final code `76e4c1c`, 10 samples / 1,986 questions)
+
+Run with `--ingest-mode turn --ingest-batch-size 128`, fresh disposable state,
+no QA, `dirty=False` in provenance. The thread-local read-connection reuse
+(`store.py`/`control_store.py`) was added after identifying query-time SQLite
+connection-open overhead; the full LME run above was measured before that
+timing-only optimization (ranking/quality behavior unchanged and covered by
+cross-worker visibility tests). Final LoCoMo run:
+
+| Metric | Phase 92 certified baseline | Phase 96 final clean run (`76e4c1c`) | Target | Outcome |
+| --- | ---: | ---: | ---: | --- |
+| Recall@5 | 0.6178 | 0.6120 | >= 0.85 (eng) / >= 0.75 | FAIL (within prior run spread; quality target unmet) |
+| Recall@20 | 0.6920 | 0.6882 | — | slightly lower; target unmet |
+| nDCG@10 | 0.5632 | 0.5570 | — | slightly lower |
+| Multi-hop Recall@5 | 0.3705 | 0.3651 | >= 0.75 / >= 0.50 | FAIL |
+| Complete evidence@5 | 0.5743 | 0.5682 | >= 0.80 | FAIL |
+| Complete session@5 | 0.7988 | 0.7962 | >= 0.85 | FAIL |
+| Mean context tokens | 496.2 | 495.2 | — | stable |
+| P50 / P95 / P99 ms | 33.9 / 48.1 / 80.0 | 35.1 / 48.3 / 87.0 | P95 <= 50 | **PASS** (preserved; Phase 88/92 clean runs 48.3/48.1) |
+| Ingestion rec/s | 259.6 | 257.2 | >= 250 | **PASS** (preserved; 257.2 vs repeat 262.2) |
+| Failed samples/queries | 0 / 0 | 0 / 0 | 0 | PASS |
+
+LoCoMo quality metrics remain **FAIL** against unchanged thresholds (and show
+small run-to-run/allocation variance versus Phase 92 baseline; no quality
+regression guard threshold was weakened). P95 <= 50 ms and ingestion >= 250
+rec/s remain PASS in this clean run. Exact clean full-run reports are copied
+under `docs/benchmarks/phase96/`.
 
 ### Ablations rejected/blocked
 
