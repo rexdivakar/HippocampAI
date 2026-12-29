@@ -228,6 +228,12 @@ class Config(BaseSettings):
     adaptive_rerank_escalation: bool = Field(
         default=True, validation_alias="ADAPTIVE_RERANK_ESCALATION"
     )
+    multi_hop_temporal_expansion: bool = Field(
+        default=False, validation_alias="MULTI_HOP_TEMPORAL_EXPANSION"
+    )
+    retrieval_session_neighbor_candidates: bool = Field(
+        default=False, validation_alias="RETRIEVAL_SESSION_NEIGHBOR_CANDIDATES"
+    )
     rerank_escalation_candidates: int = Field(
         default=12, ge=1, le=64, validation_alias="RERANK_ESCALATION_CANDIDATES"
     )

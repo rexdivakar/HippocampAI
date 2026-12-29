@@ -212,6 +212,7 @@ class HybridRetriever:
         query_max_tokens: int = 512,
         multi_hop_max_subqueries: int = 3,
         multi_hop_entity_hop: bool = True,
+        multi_hop_temporal_expansion: bool = False,
         evidence_diversity_threshold: float = 0.98,
         candidate_prune_limit: int = 0,
         facts_collection_weight: float = 1.0,
@@ -272,6 +273,7 @@ class HybridRetriever:
         self.query_max_tokens = max(16, int(query_max_tokens))
         self.multi_hop_max_subqueries = max(1, min(6, int(multi_hop_max_subqueries)))
         self.multi_hop_entity_hop = bool(multi_hop_entity_hop)
+        self.multi_hop_temporal_expansion = bool(multi_hop_temporal_expansion)
         self.evidence_diversity_threshold = max(
             0.5, min(1.0, float(evidence_diversity_threshold))
         )
@@ -2409,10 +2411,31 @@ class HybridRetriever:
         for index, subquery in enumerate(subqueries[:max_variants]):
             if len(variants) >= max_variants:
                 break
-            _add_variant(f"subquery:{index + 1}", subquery)
+            variant_text = subquery
+            if (
+                self.multi_hop_entity_hop
+                and self.multi_hop_temporal_expansion
+                and plan.entities
+                and getattr(plan, "has_pronouns", False)
+                and re.search(
+                    r"\b(?:she|he|they|her|his|their|them|him)\b",
+                    subquery,
+                    re.IGNORECASE,
+                )
+            ):
+                entity = str(plan.entities[0])
+                substituted = re.sub(
+                    r"\b(?:she|he|they|her|his|their|them|him)\b",
+                    entity,
+                    subquery,
+                    flags=re.IGNORECASE,
+                )
+                if substituted != subquery:
+                    variant_text = substituted
+            _add_variant(f"subquery:{index + 1}", variant_text)
             if not self.multi_hop_entity_hop or not plan.entities:
                 continue
-            lowered = subquery.casefold()
+            lowered = variant_text.casefold()
             matched_entities = [
                 entity for entity in plan.entities if entity.casefold() in lowered
             ]
@@ -2420,7 +2443,7 @@ class HybridRetriever:
                 for entity in plan.entities[:2]:
                     _add_variant(
                         f"subquery:{index + 1}+entity:{entity}",
-                        f"{subquery} {entity}",
+                        f"{variant_text} {entity}",
                     )
                     if len(variants) >= max_variants:
                         break
@@ -2903,6 +2926,7 @@ class HybridRetriever:
             query,
             max_chars=self.query_max_chars,
             max_tokens=self.query_max_tokens,
+            include_temporal_chain=self.multi_hop_temporal_expansion,
         )
         query = plan.original
         if not query:
@@ -2991,7 +3015,10 @@ class HybridRetriever:
             embedding_stage_start = time.perf_counter()
             embedding_text = (
                 plan.lexical_query
-                if plan.multi_hop and plan.lexical_query and plan.lexical_query != query
+                if plan.multi_hop
+                and not getattr(plan, "temporal_chain", False)
+                and plan.lexical_query
+                and plan.lexical_query != query
                 else query
             )
             # Overlap query encoding with lexical sync/ranking work below; the
@@ -3112,7 +3139,7 @@ class HybridRetriever:
                 search_mode,
                 candidate_limit=candidate_limit,
                 identifiers=identifiers,
-                lexical_query=(plan.lexical_query if plan.multi_hop else None),
+                lexical_query=(plan.lexical_query if plan.multi_hop and not getattr(plan, "temporal_chain", False) else None),
                 hydrate_limit=round_hydrate_limit,
                 deferred_lexical_by_collection=(
                     lexical_precomputed if replenish_rounds == 0 else None
@@ -3146,7 +3173,7 @@ class HybridRetriever:
                     search_mode,
                     candidate_limit=max(candidate_limit, k),
                     identifiers=identifiers,
-                    lexical_query=(plan.lexical_query if plan.multi_hop else None),
+                    lexical_query=(plan.lexical_query if plan.multi_hop and not getattr(plan, "temporal_chain", False) else None),
                     hydrate_limit=max(hydrate_limit, min(max(candidate_limit, k), base_hydrate_limit)),
                 )
                 self._apply_collection_weights(fallback_results, fallback_collections)
@@ -3197,6 +3224,7 @@ class HybridRetriever:
                     all_candidates,
                     final_filters,
                     searched_collections,
+                    anchor_limit=4 if getattr(plan, "multi_hop", False) else 3,
                 )
                 _observe_retrieval_stage("session_neighbor_expand", stage_start)
 

@@ -137,6 +137,22 @@ _MULTI_HOP_CUES = (
     "how many sessions",
     "which session",
 )
+# Generic temporal/relational chain cues that often join two retrieval
+# hops (e.g. an event and what followed/preceded it). Splitting is bounded and
+# only applied when both sides carry substantive query content.
+_TEMPORAL_CHAIN_CUES = frozenset(
+    {
+        "before",
+        "after",
+        "when",
+        "while",
+        "then",
+        "until",
+        "since",
+        "during",
+        "following",
+    }
+)
 _PRONOUNS = frozenset(
     {"she", "he", "they", "her", "his", "their", "hers", "theirs", "them", "him"}
 )
@@ -310,6 +326,7 @@ class QueryPlan:
     has_pronouns: bool = False
     aggregation: bool = False
     facet_queries: list[str] = field(default_factory=list)
+    temporal_chain: bool = False
 
     @property
     def scoring_temporal_terms(self) -> list[str]:
@@ -541,6 +558,28 @@ def _split_simple_and(original: str, tokens: list[tuple[str, int, int]]) -> list
         cursor = end
     pieces.append(original[cursor:])
     return pieces
+
+
+def _temporal_chain_parts(
+    original: str, tokens: list[tuple[str, int, int]]
+) -> list[str]:
+    """Split a relational/temporal chain into bounded aspect clauses."""
+    parts: list[str] = []
+    for index, (word, start, end) in enumerate(tokens):
+        if word not in _TEMPORAL_CHAIN_CUES:
+            continue
+        if index == 0 or index + 1 >= len(tokens):
+            continue
+        prefix = _clean_clause(original[:start]).rstrip("?.!")
+        suffix = _clean_clause(original[end:]).strip(" ?.!")
+        if len(prefix.split()) < 3 or len(suffix.split()) < 2:
+            continue
+        for part in (prefix, suffix):
+            if part and part.casefold() != original.casefold():
+                parts.append(part)
+        if len(parts) >= MAX_CLAUSES - 1:
+            break
+    return parts
 
 
 def _decompose(query: str) -> list[str]:
@@ -782,6 +821,7 @@ def analyze_query(
     *,
     max_chars: int = DEFAULT_QUERY_MAX_CHARS,
     max_tokens: int = DEFAULT_QUERY_MAX_TOKENS,
+    include_temporal_chain: bool = False,
 ) -> QueryPlan:
     """Analyze *query* for decomposition, entities, temporal/update cues."""
     original = _clip_query(
@@ -789,6 +829,18 @@ def analyze_query(
     )
     tokens = _word_tokens(original)
     subqueries = _decompose(original)
+    temporal_chain = False
+    if include_temporal_chain:
+        temporal_parts = _temporal_chain_parts(original, tokens)
+        if temporal_parts:
+            seen = {clause.casefold() for clause in subqueries}
+            for part in temporal_parts:
+                folded = part.casefold()
+                if folded in seen or len(subqueries) >= MAX_CLAUSES:
+                    continue
+                seen.add(folded)
+                subqueries.append(part)
+            temporal_chain = any(part in subqueries[1:] for part in temporal_parts)
     comparison = _mentions_any(tokens, _MULTI_HOP_CUES) or _find_token_phrase(
         tokens, ("vs",)
     )
@@ -821,6 +873,7 @@ def analyze_query(
         has_pronouns=pronouns,
         aggregation=aggregation,
         facet_queries=facets,
+        temporal_chain=temporal_chain,
     )
 
 

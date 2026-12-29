@@ -352,6 +352,12 @@ class MemoryClient:
             multi_hop_entity_hop=bool(
                 getattr(self.config, "multi_hop_entity_hop", True)
             ),
+            multi_hop_temporal_expansion=bool(
+                getattr(self.config, "multi_hop_temporal_expansion", False)
+            ),
+            session_neighbor_candidates=bool(
+                getattr(self.config, "retrieval_session_neighbor_candidates", False)
+            ),
             evidence_diversity_threshold=float(
                 getattr(self.config, "evidence_diversity_threshold", 0.98)
             ),
