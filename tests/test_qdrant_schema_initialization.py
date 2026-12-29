@@ -19,7 +19,7 @@ def store(monkeypatch):
     api.get_collection.return_value = SimpleNamespace(status="green")
     monkeypatch.setattr("hippocampai.vector.qdrant_store.QdrantClient", lambda **kwargs: api)
     instance = QdrantStore(collection_facts="test_facts", collection_prefs="test_prefs", dimension=2)
-    assert api.create_payload_index.call_count == 18
+    assert api.create_payload_index.call_count == 28
     api.reset_mock()
     return instance, api
 
@@ -44,7 +44,7 @@ def test_concurrent_first_writes_ensure_custom_collection_once(store):
     with ThreadPoolExecutor(max_workers=4) as executor:
         list(executor.map(write, range(8)))
     api.create_collection.assert_called_once()
-    assert api.create_payload_index.call_count == 9
+    assert api.create_payload_index.call_count == 14
     assert api.upsert.call_count == 8
 
 
@@ -56,7 +56,7 @@ def test_partial_setup_is_not_cached(store):
     api.upsert.assert_not_called()
     api.create_payload_index.side_effect = None
     instance.upsert("new_collection", str(uuid4()), np.array([1.0, 0.0]), {})
-    assert api.create_payload_index.call_count == 10
+    assert api.create_payload_index.call_count == 15
     api.upsert.assert_called_once()
 
 
@@ -69,4 +69,4 @@ def test_explicit_schema_refresh_works_but_missing_hot_collection_fails(store):
     api.create_payload_index.assert_not_called()
     instance.ensure_collection("test_facts")
     api.create_collection.assert_called_once()
-    assert api.create_payload_index.call_count == 9
+    assert api.create_payload_index.call_count == 14

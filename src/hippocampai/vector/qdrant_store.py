@@ -212,6 +212,11 @@ class QdrantStore:
             "is_deleted": PayloadSchemaType.BOOL,
             "is_archived": PayloadSchemaType.BOOL,
             "session_id": PayloadSchemaType.KEYWORD,
+            "metadata.retracted": PayloadSchemaType.BOOL,
+            "metadata.quarantined": PayloadSchemaType.BOOL,
+            "metadata.trust.quarantined": PayloadSchemaType.BOOL,
+            "metadata.lineage_invalid": PayloadSchemaType.BOOL,
+            "metadata.lineage_status": PayloadSchemaType.KEYWORD,
         }
         for field, schema in schemas.items():
             self.client.create_payload_index(
