@@ -13,6 +13,7 @@ Canonical current scope for SDK (`MemoryClient` / `AsyncMemoryClient`), REST
 | Get one memory | `get_memory` | `GET /v1/memories/{id}`, legacy `POST /v1/memories/{id}` | `get_memory` | MCP returns indistinguishable not-found errors for foreign/missing ids. |
 | Update memory | `update_memory` | `PATCH /v1/memories/{id}`, legacy `PATCH /v1/memories/{id}` | `update_memory` | MCP checks ownership and holds the per-user Qdrant write lock. |
 | Delete memory | `delete_memory` | `DELETE /v1/memories/{id}`, batch routes | `delete_memory` | MCP deletes only owned memories and reports already-deleted state honestly. |
+| Context assembly | yes | `POST /v1/context:assemble`, `POST /v1/context/:assemble/text` | `assemble_context` | Read-only MCP context assembly enforces a hard token budget and is scoped to the configured user. |
 | Batch operations | yes | `/v1/memories/batch*`, `/v1/memories/get` | no | Model-facing MCP surface stays single-operation and bounded. |
 | Context/feedback/retention/lifecycle/admin | yes | feature routers + admin routes | no | Operational and multi-step workflows are REST/SDK features. Durable job admin endpoints (`/v1/background/jobs*`) are admin-only REST routes; MCP stdio is a single-user memory interface without admin credentials. |
 

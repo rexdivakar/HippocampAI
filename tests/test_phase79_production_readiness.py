@@ -617,8 +617,14 @@ def test_parity_docs_and_mcp_core_tool_surface():
         "get_memory",
         "update_memory",
         "delete_memory",
+        "assemble_context",
     }
-    assert READ_ONLY_TOOLS == {"recall", "get_memories", "get_memory"}
+    assert READ_ONLY_TOOLS == {
+        "recall",
+        "get_memories",
+        "get_memory",
+        "assemble_context",
+    }
     parity = (ROOT / "docs/API_PARITY.md").read_text(encoding="utf-8")
     for operation in (
         "remember",

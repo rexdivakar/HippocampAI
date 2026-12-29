@@ -546,6 +546,7 @@ class MemoryManagementService:
         filters: Optional[dict[str, Any]],
         custom_weights: Optional[dict[str, float]],
         write_version: str = "0",
+        cache_generation: int = 0,
     ) -> str:
         """Generate a cache key for query results."""
         cache_data = {
@@ -556,7 +557,8 @@ class MemoryManagementService:
             "filters": filters,
             "weights": custom_weights,
             "write_version": write_version,
-            "schema": 2,
+            "cache_generation": int(cache_generation),
+            "schema": 3,
         }
         cache_str = json.dumps(cache_data, sort_keys=True)
         cache_hash = hashlib.sha256(cache_str.encode()).hexdigest()
@@ -802,6 +804,130 @@ class MemoryManagementService:
             self._note_cache_success()
         except Exception as exc:  # noqa: BLE001 - cache is disposable
             self._note_cache_failure("memory cache delete", exc)
+
+    def _durable_cache_generation(self) -> int:
+        coordinator = getattr(self, "mutation_coordinator", None)
+        control = getattr(coordinator, "control_store", None) if coordinator is not None else None
+        if control is None:
+            return 0
+        try:
+            return int(control.get_cache_generation("query"))
+        except Exception:  # noqa: BLE001
+            return 0
+
+    @staticmethod
+    def _cache_content_matches(payload: dict[str, Any], cached: dict[str, Any]) -> bool:
+        if not isinstance(payload, dict) or not isinstance(cached, dict):
+            return False
+        if "text" in payload and payload.get("text") != cached.get("text"):
+            return False
+        try:
+            from hippocampai.client import _CACHE_CONTENT_FIELDS, _cache_content_version
+        except Exception:  # noqa: BLE001
+            return False
+        fields = tuple(field for field in _CACHE_CONTENT_FIELDS if field in payload)
+        if fields and _cache_content_version(payload, fields) != _cache_content_version(
+            cached, fields
+        ):
+            return False
+        return True
+
+    def _cached_payload_matches_live(self, cached: dict[str, Any]) -> bool:
+        qdrant = getattr(self, "qdrant", None)
+        if qdrant is None:
+            return True
+        getter = getattr(qdrant, "get", None)
+        if not callable(getter):
+            return True
+        memory_id = str(cached.get("id") or "")
+        if not memory_id:
+            return False
+        for collection in [qdrant.collection_facts, qdrant.collection_prefs]:
+            try:
+                try:
+                    point = getter(collection_name=collection, id=memory_id)
+                except TypeError:
+                    point = getter(collection, memory_id)
+            except Exception:  # noqa: BLE001 - storage outage fails closed to durable lookup
+                return False
+            if not point:
+                continue
+            payload = point.get("payload") if isinstance(point, dict) else None
+            if not isinstance(payload, dict):
+                return False
+            if not is_active_payload(payload):
+                return False
+            return self._cache_content_matches(payload, cached)
+        return False
+
+    def _cached_recall_matches_live(
+        self, results: list[RetrievalResult], user_id: str
+    ) -> bool:
+        if not results:
+            return True
+        qdrant = getattr(self, "qdrant", None)
+        if qdrant is None:
+            return True
+        get_many = getattr(qdrant, "get_many", None)
+        getter = getattr(qdrant, "get", None)
+        if not callable(get_many) and not callable(getter):
+            return True
+        grouped: dict[str, list[str]] = {}
+        for result in results:
+            try:
+                collection = result.memory.collection_name(
+                    qdrant.collection_facts, qdrant.collection_prefs
+                )
+            except Exception:  # noqa: BLE001
+                return False
+            grouped.setdefault(collection, []).append(result.memory.id)
+        live_payloads: dict[str, dict[str, Any]] = {}
+        try:
+            for collection, ids in grouped.items():
+                if callable(get_many):
+                    points = cast(Any, get_many)(collection, ids)
+                else:
+                    points = []
+                    if not callable(getter):
+                        return True
+                    resolved_getter = cast(Any, getter)
+                    for point_id in ids:
+                        try:
+                            point = resolved_getter(
+                                collection_name=collection, id=point_id
+                            )
+                        except TypeError:
+                            point = resolved_getter(collection, point_id)
+                        if point:
+                            points.append(point)
+                for point in points or []:
+                    if not isinstance(point, dict):
+                        continue
+                    payload = point.get("payload")
+                    point_id = str(point.get("id") or "")
+                    if point_id and isinstance(payload, dict):
+                        live_payloads[point_id] = payload
+        except Exception:  # noqa: BLE001 - outage fails closed to durable retrieval
+            return False
+        for result in results:
+            memory = result.memory
+            payload = live_payloads.get(memory.id)
+            if (
+                not isinstance(payload, dict)
+                or not is_active_payload(payload)
+                or payload.get("user_id") != user_id
+                or payload.get("user_id") != memory.user_id
+                or payload.get("session_id") != memory.session_id
+                or payload.get("text") != memory.text
+            ):
+                return False
+            try:
+                memory_dump = memory.model_dump(mode="json")
+            except Exception:  # noqa: BLE001
+                return False
+            if not self._cache_content_matches(payload, memory_dump):
+                return False
+        return True
 
     async def _cached_memory_is_current(self, memory_id: str) -> bool:
         coordinator = getattr(self, "mutation_coordinator", None)
@@ -1259,9 +1385,14 @@ class MemoryManagementService:
         coordinator = getattr(self, "mutation_coordinator", None)
         if coordinator is not None and coordinator.is_tombstoned(memory_id):
             return None
-        # Try Redis cache first, but only when the cached snapshot matches the durable generation.
+        # Try Redis cache first, but only when the cached snapshot matches the
+        # durable generation and live Qdrant content/visibility state.
         cached = await self._cache_get_memory(memory_id)
-        if cached and await self._cached_memory_is_current(memory_id):
+        if (
+            cached
+            and await self._cached_memory_is_current(memory_id)
+            and self._cached_payload_matches_live(cached)
+        ):
             memory = Memory(**cached)
             if cached.get("is_deleted") or memory.metadata.get("retracted"):
                 return None
@@ -3567,8 +3698,16 @@ class MemoryManagementService:
         durable_version = self._durable_write_version(user_id)
         local_version = float(self._local_bm25_version(user_id))
         last_write_version = max(cache_version, durable_version, local_version)
+        cache_generation = self._durable_cache_generation()
         cache_key = self._generate_query_cache_key(
-            query, user_id, session_id, k, filters, custom_weights, str(last_write_version)
+            query,
+            user_id,
+            session_id,
+            k,
+            filters,
+            custom_weights,
+            str(last_write_version),
+            cache_generation,
         )
 
         cached_results = await self._cache_get(cache_key)
@@ -3588,7 +3727,7 @@ class MemoryManagementService:
                 and result.memory.metadata.get("lineage_status") != "invalid"
                 and (session_id is None or result.memory.session_id == session_id)
                 for result in results
-            ):
+            ) and self._cached_recall_matches_live(results, user_id):
                 try:
                     from hippocampai.monitoring.prometheus_metrics import (
                         cache_hits_total,

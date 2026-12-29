@@ -1619,10 +1619,20 @@ def _perform_rollback(
         else:
             target.unlink(missing_ok=True)
             graph_result = {"removed": True, "path": str(target)}
+    cache_generation: Optional[int] = None
+    if config is not None:
+        try:
+            cache_generation = ControlStore.for_config(config).bump_cache_generation("query")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Could not bump durable cache generation after rollback: %s",
+                type(exc).__name__,
+            )
     return {
         "qdrant": restored_qdrant,
         "metadata": metadata_result,
         "graph": graph_result,
+        "cache_generation": cache_generation,
         "rolled_back_at": _iso(_utcnow()),
     }
 
@@ -2662,6 +2672,11 @@ def _restore_all_stores_impl(
                 cache_store=cache_store,
                 cache_invalidator=cache_invalidator,
             )
+            restore_control = ControlStore.for_config(config)
+            cache_generation = restore_control.bump_cache_generation("query")
+            cache_result["cache_generation"] = cache_generation
+            cache_result["durable_cache_generation_bumped"] = True
+            cache_result["cache_invalidated"] = True
             journal["actions"]["cache_invalidation"] = cache_result
             _set_stage(journal, staging, "cache_invalidation", "completed")
 

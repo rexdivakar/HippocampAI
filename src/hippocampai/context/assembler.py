@@ -30,6 +30,84 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _discover_tokenizer(client: Any) -> tuple[Any, str, Optional[str]]:
+    embedder = getattr(client, "embedder", None)
+    model = getattr(embedder, "model", None)
+    candidates = [
+        (getattr(client, "tokenizer", None), "client_tokenizer", None),
+        (
+            getattr(embedder, "tokenizer", None),
+            "engine_embedding_tokenizer",
+            getattr(embedder, "model_name", None) or getattr(model, "name_or_path", None),
+        ),
+        (
+            getattr(model, "tokenizer", None),
+            "engine_embedding_tokenizer",
+            getattr(embedder, "model_name", None) or getattr(model, "name_or_path", None),
+        ),
+    ]
+    for tokenizer, method, model_name in candidates:
+        if tokenizer is None:
+            continue
+        try:
+            ids: Any = None
+            encode = getattr(tokenizer, "encode", None)
+            if callable(encode):
+                ids = encode("tokenization probe", add_special_tokens=False)
+            elif callable(tokenizer):
+                encoded = tokenizer("tokenization probe", add_special_tokens=False)
+                ids = encoded.get("input_ids") if isinstance(encoded, dict) else encoded
+            if ids is None or hasattr(ids, "assert_called"):
+                continue
+            if isinstance(ids, (list, tuple)):
+                if ids and isinstance(ids[0], (list, tuple)):
+                    ids = ids[0]
+                if isinstance(ids, (list, tuple)) and all(
+                    isinstance(item, int) or hasattr(item, "item") for item in ids
+                ):
+                    return tokenizer, method, model_name
+        except Exception:  # noqa: BLE001 - fallback estimate if tokenizer unusable
+            continue
+    return None, "chars_div_4_estimate", None
+
+
+def count_context_tokens(
+    text: str,
+    *,
+    client: Any = None,
+    tokenizer: Any = None,
+) -> int:
+    """Count display text tokens with a real tokenizer when available.
+
+    REST/MCP/SDK hard-budget checks use this same counter. If no callable
+    tokenizer is available, the documented conservative heuristic
+    ``chars // 4 + 1`` is the fallback and is recorded in pack metadata.
+    """
+    if not text:
+        return 0
+    if tokenizer is None and client is not None:
+        tokenizer, _method, _model = _discover_tokenizer(client)
+    if tokenizer is not None:
+        try:
+            encode = getattr(tokenizer, "encode", None)
+            if callable(encode):
+                ids = encode(text, add_special_tokens=False)
+            else:
+                encoded = tokenizer(text, add_special_tokens=False)
+                ids = encoded.get("input_ids") if isinstance(encoded, dict) else encoded
+            if isinstance(ids, (list, tuple)) and ids and isinstance(ids[0], (list, tuple)):
+                ids = ids[0]
+            if hasattr(ids, "tolist"):
+                ids = ids.tolist()
+                if ids and isinstance(ids[0], list):
+                    ids = ids[0]
+            if isinstance(ids, (list, tuple)):
+                return len(ids)
+        except Exception:  # noqa: BLE001 - fall through to conservative estimate
+            pass
+    return len(text) // 4 + 1
+
+
 class ContextAssembler:
     """Assembles context packs from memories for LLM prompts.
 
@@ -50,6 +128,18 @@ class ContextAssembler:
         """
         self.client = client
         self.default_constraints = default_constraints or ContextConstraints()
+        self._tokenizer: Any = None
+        self._token_counter_method = "chars_div_4_estimate"
+        self._tokenizer_model: Optional[str] = None
+        self._tokenizer_resolved = False
+
+    def _ensure_tokenizer(self) -> None:
+        if self._tokenizer_resolved:
+            return
+        self._tokenizer_resolved = True
+        self._tokenizer, self._token_counter_method, self._tokenizer_model = (
+            _discover_tokenizer(self.client)
+        )
 
     def assemble_context(
         self,
@@ -621,12 +711,42 @@ class ContextAssembler:
         return None
 
     def _estimate_tokens(self, text: str) -> int:
-        """Estimate token count for text.
+        """Count tokens using the configured embedder tokenizer or fallback.
 
-        Uses a conservative heuristic: ~4 characters per token.
-        For production, consider using tiktoken.
+        The same counter is used for item selection, summary/excerpt fitting,
+        final formatted-context enforcement and REST/MCP route verification.
         """
-        return len(text) // 4 + 1
+        self._ensure_tokenizer()
+        if self._tokenizer is not None:
+            return count_context_tokens(text, tokenizer=self._tokenizer)
+        return count_context_tokens(text, client=None)
+
+    def _format_item_line(
+        self, item: SelectedItem, index: int, constraints: ContextConstraints
+    ) -> tuple[str, bool]:
+        prefix_parts: list[str] = []
+        if constraints.include_timestamps and item.created_at is not None:
+            prefix_parts.append(f"[{item.created_at.isoformat()}]")
+        snippet = item.text
+        if item.excerpted:
+            start = item.provenance.get("char_start")
+            end = item.provenance.get("char_end")
+            snippet = (
+                f"{snippet} "
+                f"[excerpt {start}-{end} of {item.original_text_chars} chars]"
+            )
+        conflict_flag = bool(
+            item.metadata.get("has_conflict")
+            or item.metadata.get("conflict_with")
+            or item.metadata.get("contradicts")
+            or item.metadata.get("contradiction")
+        )
+        if conflict_flag and constraints.include_conflict_notes:
+            prefix_parts.append("[conflict-flagged]")
+        if constraints.include_provenance:
+            prefix_parts.append(f"(memory:{item.memory_id})")
+        prefix = (" ".join(prefix_parts) + " ") if prefix_parts else ""
+        return f"{index}. {prefix}{snippet}", conflict_flag
 
     def _build_pack(
         self,
@@ -637,44 +757,110 @@ class ContextAssembler:
         session_id: Optional[str],
         constraints: ContextConstraints,
     ) -> ContextPack:
-        """Build the final context pack."""
-        # Build context text
-        lines = []
+        """Build the final context pack with a hard final-output token budget."""
+        # Build formatted lines and enforce the hard budget against the actual
+        # final output (numbering/prefixes/excerpt labels/newlines included).
+        kept: list[SelectedItem] = []
+        formatted_dropped: list[DroppedItem] = []
+        lines: list[str] = []
         conflict_ids: list[str] = []
-        for i, item in enumerate(selected, 1):
-            prefix_parts: list[str] = []
-            if constraints.include_timestamps and item.created_at is not None:
-                prefix_parts.append(f"[{item.created_at.isoformat()}]")
-            snippet = item.text
-            if item.excerpted:
-                start = item.provenance.get("char_start")
-                end = item.provenance.get("char_end")
-                snippet = (
-                    f"{snippet} "
-                    f"[excerpt {start}-{end} of {item.original_text_chars} chars]"
-                )
-            conflict_flag = bool(
-                item.metadata.get("has_conflict")
-                or item.metadata.get("conflict_with")
-                or item.metadata.get("contradicts")
-                or item.metadata.get("contradiction")
+        for item in selected:
+            candidate_line, conflict_flag = self._format_item_line(
+                item, len(kept) + 1, constraints
             )
+            candidate_text = "\n".join([*lines, candidate_line])
+            if self._estimate_tokens(candidate_text) > constraints.token_budget:
+                # Try bounded text prefix fitting while preserving required
+                # formatting prefixes/labels before dropping the item.
+                original_text = item.text
+                low, high = 1, len(original_text)
+                best_item: Optional[SelectedItem] = None
+                best_line: Optional[str] = None
+                while low <= high:
+                    mid = (low + high) // 2
+                    trimmed_text = original_text[:mid].rstrip()
+                    if not trimmed_text:
+                        high = mid - 1
+                        continue
+                    provenance = dict(item.provenance or {})
+                    if item.excerpted:
+                        start = provenance.get("char_start")
+                        if isinstance(start, int) and start >= 0:
+                            provenance["char_end"] = start + len(trimmed_text)
+                    candidate_item = item.model_copy(
+                        update={
+                            "text": trimmed_text,
+                            "token_count": self._estimate_tokens(trimmed_text),
+                            "provenance": provenance,
+                        }
+                    )
+                    trimmed_line, _flag = self._format_item_line(
+                        candidate_item, len(kept) + 1, constraints
+                    )
+                    trimmed_context = "\n".join([*lines, trimmed_line])
+                    if self._estimate_tokens(trimmed_context) <= constraints.token_budget:
+                        best_item = candidate_item
+                        best_line = trimmed_line
+                        low = mid + 1
+                    else:
+                        high = mid - 1
+                if best_item is not None and best_line is not None:
+                    item = best_item
+                    candidate_line = best_line
+                    candidate_text = "\n".join([*lines, candidate_line])
+                else:
+                    formatted_dropped.append(
+                        DroppedItem(
+                            memory_id=item.memory_id,
+                            text_preview=item.text[:100],
+                            reason=DropReason.TOKEN_BUDGET,
+                            relevance_score=item.relevance_score,
+                            details=(
+                                "Formatted context output would exceed hard token budget "
+                                f"{constraints.token_budget}"
+                            ),
+                        )
+                    )
+                    continue
+            kept.append(item)
+            lines = [*lines, candidate_line]
             if conflict_flag:
                 conflict_ids.append(item.memory_id)
-                if constraints.include_conflict_notes:
-                    prefix_parts.append("[conflict-flagged]")
-            if constraints.include_provenance:
-                prefix_parts.append(f"(memory:{item.memory_id})")
-            prefix = (" ".join(prefix_parts) + " ") if prefix_parts else ""
-            lines.append(f"{i}. {prefix}{snippet}")
 
+        selected = kept
+        if formatted_dropped:
+            dropped = [*dropped, *formatted_dropped]
         context_text = "\n".join(lines)
 
         # Build citations
         citations = [item.memory_id for item in selected] if constraints.include_citations else []
 
-        # Calculate total tokens
-        total_tokens = sum(item.token_count for item in selected)
+        # Calculate actual final-output token count (never exceeds budget).
+        total_tokens = self._estimate_tokens(context_text)
+        if total_tokens > constraints.token_budget:
+            # Defensive fail-closed trim for unusual tokenizer edge cases.
+            while selected and total_tokens > constraints.token_budget:
+                removed = selected.pop()
+                dropped.append(
+                    DroppedItem(
+                        memory_id=removed.memory_id,
+                        text_preview=removed.text[:100],
+                        reason=DropReason.TOKEN_BUDGET,
+                        relevance_score=removed.relevance_score,
+                        details="Final hard-budget verification trim",
+                    )
+                )
+                lines = [
+                    self._format_item_line(item, i, constraints)[0]
+                    for i, item in enumerate(selected, 1)
+                ]
+                context_text = "\n".join(lines)
+                citations = (
+                    [item.memory_id for item in selected]
+                    if constraints.include_citations
+                    else []
+                )
+                total_tokens = self._estimate_tokens(context_text)
         drop_reasons: dict[str, int] = {}
         for dropped_item in dropped:
             drop_reasons[dropped_item.reason.value] = (
@@ -699,7 +885,9 @@ class ContextAssembler:
                 "token_budget": constraints.token_budget,
                 "tokens_remaining": max(constraints.token_budget - total_tokens, 0),
                 "budget_enforced": total_tokens <= constraints.token_budget,
-                "prompt_text_tokens": self._estimate_tokens(context_text),
+                "prompt_text_tokens": total_tokens,
+                "token_counter_method": self._token_counter_method,
+                "token_counter_model": self._tokenizer_model,
                 "excerpted_items": sum(1 for item in selected if item.excerpted),
                 "conflict_flagged_memory_ids": conflict_ids,
             },

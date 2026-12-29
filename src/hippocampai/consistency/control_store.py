@@ -60,6 +60,11 @@ CREATE TABLE IF NOT EXISTS memory_write_barriers (
 );
 CREATE INDEX IF NOT EXISTS idx_write_barriers_scope_expires
     ON memory_write_barriers(scope, expires_at);
+CREATE TABLE IF NOT EXISTS memory_cache_generations (
+    scope TEXT PRIMARY KEY,
+    generation INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
 """
 
 POSTGRES_SCHEMA_SQL = (
@@ -93,6 +98,13 @@ POSTGRES_SCHEMA_SQL = (
     f"""
     CREATE INDEX IF NOT EXISTS idx_write_barriers_scope_expires
     ON {CONTROL_SCHEMA_NAME}.memory_write_barriers(scope, expires_at)
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS {CONTROL_SCHEMA_NAME}.memory_cache_generations (
+        scope TEXT PRIMARY KEY,
+        generation BIGINT NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
     """,
 )
 
@@ -181,6 +193,12 @@ class _NullControlStore:
 
     def get_active_barrier(self, scope: Optional[str] = None, **kwargs: Any) -> None:
         return None
+
+    def get_cache_generation(self, scope: str = "query") -> int:
+        return 0
+
+    def bump_cache_generation(self, scope: str = "query") -> int:
+        return 0
 
 
 class ControlStore:
@@ -726,6 +744,77 @@ class ControlStore:
                 f"{active.get('reason', 'maintenance')} barrier "
                 f"(owner={active.get('owner')}, expires_at={active.get('expires_at')})"
             )
+
+    def get_cache_generation(self, scope: str = "query") -> int:
+        """Return the durable cross-worker cache generation for *scope*."""
+        if self.db_type == "sqlite":
+            with self._sqlite_connect(write=False) as conn:
+                row = conn.execute(
+                    "SELECT generation FROM memory_cache_generations WHERE scope = ?",
+                    (str(scope),),
+                ).fetchone()
+                return int(row["generation"]) if row is not None else 0
+        conn = self._pg_connect()
+        try:
+            cur = conn.cursor()
+            try:
+                cur.execute(
+                    f"SELECT generation FROM {CONTROL_SCHEMA_NAME}.memory_cache_generations "
+                    "WHERE scope = %s",
+                    (str(scope),),
+                )
+                row = cur.fetchone()
+                return int(row[0]) if row is not None else 0
+            finally:
+                cur.close()
+        finally:
+            conn.close()
+
+    def bump_cache_generation(self, scope: str = "query") -> int:
+        """Atomically advance durable cache generation, invalidating all workers."""
+        now = _utcnow()
+        if self.db_type == "sqlite":
+            with self._sqlite_connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """
+                    INSERT INTO memory_cache_generations (scope, generation, updated_at)
+                    VALUES (?, 1, ?)
+                    ON CONFLICT(scope) DO UPDATE SET
+                        generation = memory_cache_generations.generation + 1,
+                        updated_at = excluded.updated_at
+                    """,
+                    (str(scope), _iso(now)),
+                )
+                row = conn.execute(
+                    "SELECT generation FROM memory_cache_generations WHERE scope = ?",
+                    (str(scope),),
+                ).fetchone()
+                return int(row["generation"])
+        conn = self._pg_connect()
+        try:
+            conn.autocommit = False
+            cur = conn.cursor()
+            try:
+                cur.execute(
+                    f"""
+                    INSERT INTO {CONTROL_SCHEMA_NAME}.memory_cache_generations (
+                        scope, generation, updated_at
+                    ) VALUES (%s, 1, %s)
+                    ON CONFLICT (scope) DO UPDATE SET
+                        generation = {CONTROL_SCHEMA_NAME}.memory_cache_generations.generation + 1,
+                        updated_at = EXCLUDED.updated_at
+                    RETURNING generation
+                    """,
+                    (str(scope), now),
+                )
+                generation = int(cur.fetchone()[0])
+                conn.commit()
+                return generation
+            finally:
+                cur.close()
+        finally:
+            conn.close()
 
     def acquire_write_barrier(
         self,
