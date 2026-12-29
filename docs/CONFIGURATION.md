@@ -135,6 +135,7 @@ is configured through `REDIS_URL` / `Config(redis_url=...)` and is not a
 | `RERANK_DEADLINE_MS` | `rerank_deadline_ms` | float | `150.0` | Ge(ge=1.0) |
 | `RERANK_QUEUE_TIMEOUT_MS` | `rerank_queue_timeout_ms` | float | `50.0` | Ge(ge=0.0) |
 | `RERANK_MAX_PAIR_TOKENS` | `rerank_max_pair_tokens` | int | `64` | Ge(ge=16); Le(le=2048) |
+| `RERANK_FAST_MAX_LENGTH` | `rerank_fast_max_length` | Optional[int] | `None` | Ge(ge=16); Le(le=512) |
 | `RERANK_MAX_QUERY_CHARS` | `rerank_max_query_chars` | int | `160` | Ge(ge=0); Le(le=4096) |
 | `RERANK_PRE_CONFIDENCE_THRESHOLD` | `rerank_pre_confidence_threshold` | Optional[float] | `None` | Ge(ge=0.0); Le(le=1.0) |
 | `RERANK_BACKEND` | `rerank_backend` | Literal['torch', 'onnx', 'openvino'] | `torch` |  |

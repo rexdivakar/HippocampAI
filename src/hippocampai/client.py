@@ -342,6 +342,7 @@ class MemoryClient:
             backend=getattr(self.config, "rerank_backend", "torch"),
             int8=bool(getattr(self.config, "rerank_int8", False)),
             max_query_chars=int(getattr(self.config, "rerank_max_query_chars", 160)),
+            fast_max_length=getattr(self.config, "rerank_fast_max_length", None),
         )
 
         lexical_db_path = resolve_lexical_db_path(self.config)

@@ -52,6 +52,7 @@ class Reranker:
         backend: str = "torch",
         int8: bool = False,
         max_query_chars: Optional[int] = None,
+        fast_max_length: Optional[int] = None,
     ):
         self.model_name = model_name
         self._model = None
@@ -67,6 +68,9 @@ class Reranker:
             env_query = os.getenv("RERANK_MAX_QUERY_CHARS")
             max_query_chars = int(env_query) if env_query else 160
         self.max_query_chars = max(0, int(max_query_chars))
+        self.fast_max_length = (
+            max(16, int(fast_max_length)) if fast_max_length is not None else None
+        )
         self.backend = str(backend or "torch").lower()
         self.int8 = bool(int8)
         self._semaphore = threading.BoundedSemaphore(self.concurrency)
@@ -196,6 +200,7 @@ class Reranker:
         snapshot["queue_timeout_ms"] = self.queue_timeout_ms
         snapshot["max_pair_tokens"] = self.max_pair_tokens
         snapshot["max_query_chars"] = self.max_query_chars
+        snapshot["fast_max_length"] = self.fast_max_length
         snapshot["backend"] = self.backend
         snapshot["int8"] = self.int8
         model = self._model
@@ -343,13 +348,21 @@ class Reranker:
         except Exception:
             return None
 
-    def _predict_fast(self, pairs: list[list[str]], path: dict[str, Any]) -> list[float]:
+    def _predict_fast(
+        self,
+        pairs: list[list[str]],
+        path: dict[str, Any],
+        max_length: Optional[int] = None,
+    ) -> list[float]:
         torch = path["torch"]
+        effective_max_length = int(path["max_length"])
+        if max_length is not None and int(max_length) > 0:
+            effective_max_length = min(effective_max_length, int(max_length))
         features = path["tokenizer"](
             pairs,
             padding=True,
             truncation=True,
-            max_length=path["max_length"],
+            max_length=effective_max_length,
             return_tensors="pt",
         )
         inputs = {
@@ -369,7 +382,11 @@ class Reranker:
                 scores = scores.squeeze(-1)
             return [float(value) for value in scores.detach().cpu().float().tolist()]
 
-    def _predict_in_worker(self, pairs: list[list[str]]) -> list[float]:
+    def _predict_in_worker(
+        self,
+        pairs: list[list[str]],
+        max_length: Optional[int] = None,
+    ) -> list[float]:
         model = self.model
         predict_started = time.perf_counter()
         if not self._fast_disabled:
@@ -378,7 +395,7 @@ class Reranker:
                 self._fast_checked = True
             if self._fast_path is not None:
                 try:
-                    scores = self._predict_fast(pairs, self._fast_path)
+                    scores = self._predict_fast(pairs, self._fast_path, max_length)
                     elapsed_ms = (time.perf_counter() - predict_started) * 1000
                     with self._stats_lock:
                         self._stats["predict_ms"] += elapsed_ms
@@ -407,6 +424,7 @@ class Reranker:
         *,
         deadline: Optional[float] = None,
         queue_timeout_ms: Optional[float] = None,
+        max_length: Optional[int] = None,
     ) -> list[float]:
         """Run prediction in a bounded worker with real request deadlines.
 
@@ -465,7 +483,11 @@ class Reranker:
             with self._stats_lock:
                 self._stats["inflight"] = int(self._stats["inflight"]) + 1
             try:
-                future = executor.submit(self._predict_in_worker, pairs)
+                future = executor.submit(
+                    self._predict_in_worker,
+                    pairs,
+                    max_length,
+                )
             except Exception:
                 with self._stats_lock:
                     self._stats["inflight"] = max(0, int(self._stats["inflight"]) - 1)
@@ -570,6 +592,7 @@ class Reranker:
                 uncached_pairs,
                 deadline=deadline,
                 queue_timeout_ms=queue_timeout_ms,
+                max_length=self.fast_max_length,
             )
             if len(scores) != len(uncached_indices):
                 raise RuntimeError("Reranker returned unexpected number of scores")
@@ -637,6 +660,8 @@ class Reranker:
         cached = self.cache.get(cache_key)
         if cached is not None:
             return float(cached)
-        score = float(self._predict([[text1, text2]])[0])
+        score = float(
+            self._predict([[text1, text2]], max_length=self.fast_max_length)[0]
+        )
         self.cache.set(cache_key, score)
         return score

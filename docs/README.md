@@ -100,6 +100,7 @@ not current status claims.
 - [Phase 92 benchmark evaluation and publication](PHASE92_BENCHMARK_EVALUATION.md)
 - [Phase 94 data integrity, backup barriers and deletion ledger](PHASE94_DATA_INTEGRITY.md)
 - [Phase 95 cache and context correctness](PHASE95_CACHE_CONTEXT.md)
+- [Phase 96 retrieval and ingestion performance](PHASE96_RETRIEVAL_PERFORMANCE.md)
 - [Phase 62–70 certification narrative](PHASE62_70_CERTIFICATION.md)
 - [Master implementation checklist](MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md)
 - [Historical phase reports archive](archive/README.md)

@@ -96,6 +96,12 @@ _CATEGORY_PATTERN_WORD_HINTS: dict[MemoryType, tuple[tuple[str, ...], ...]] = {
     ),
 }
 _WORD_TOKEN_RE = re.compile(r"[a-z]+")
+_CATEGORY_HINT_WORDS = frozenset(
+    word
+    for patterns in _CATEGORY_PATTERN_WORD_HINTS.values()
+    for hints in patterns
+    for word in hints
+)
 
 
 class MemoryCluster:
@@ -259,31 +265,46 @@ Tags:"""
         # Score each precompiled category pattern (same order and regex
         # semantics as the inline patterns, avoiding repeated re compilation).
         scores: dict[MemoryType, int] = defaultdict(int)
-        word_hints_present = (
-            set(token_words)
+        tokens = (
+            token_words
             if token_words is not None
-            else set(_WORD_TOKEN_RE.findall(text_lower))
+            else _WORD_TOKEN_RE.findall(text_lower)
         )
+        # Only category hint words participate in pattern gating; filtering
+        # avoids materializing a set of every unique token in a long transcript.
+        word_hints_present = {word for word in tokens if word in _CATEGORY_HINT_WORDS}
+        best_category = memory.type
+        best_score = 0
         for category, patterns in _CATEGORY_PATTERNS:
+            if len(patterns) <= best_score:
+                # Ties keep the earlier category; this category cannot win.
+                continue
             hints = _CATEGORY_PATTERN_WORD_HINTS.get(category, ())
+            category_score = 0
             for index, pattern in enumerate(patterns):
+                if category_score + (len(patterns) - index) <= best_score:
+                    break
                 pattern_hints = hints[index] if index < len(hints) else ()
                 if pattern_hints and word_hints_present.isdisjoint(pattern_hints):
                     continue
                 if pattern.search(text_lower):
-                    scores[category] += 1
+                    category_score += 1
+            if category_score > best_score:
+                best_score = category_score
+                best_category = category
+                scores[category] = category_score
+            elif category_score:
+                scores[category] = category_score
 
-        # Use LLM if available and scores are unclear (but only if LLM is working)
+        # Use LLM if available and pattern scores are unclear (but only if LLM is working)
         if self.llm and (not scores or max(scores.values()) < 2):
             llm_result = self._llm_assign_category(memory.text, fallback=None)
             if llm_result is not None:
                 return llm_result
             # If LLM fails, continue with pattern-based scores below
 
-        # Return highest scoring category, or default to current type
-        if scores:
-            return max(scores.items(), key=lambda x: x[1])[0]
-
+        if best_score:
+            return best_category
         return memory.type
 
     def _llm_assign_category(

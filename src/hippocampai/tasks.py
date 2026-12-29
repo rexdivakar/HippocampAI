@@ -48,6 +48,7 @@ def get_service() -> MemoryManagementService:
             model_name=config.reranker_model,
             max_pair_tokens=getattr(config, "rerank_max_pair_tokens", 64),
             max_query_chars=getattr(config, "rerank_max_query_chars", 160),
+            fast_max_length=getattr(config, "rerank_fast_max_length", None),
         )
 
         # Note: Redis store is required for memory service
