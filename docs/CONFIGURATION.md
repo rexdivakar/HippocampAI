@@ -116,6 +116,8 @@ is configured through `REDIS_URL` / `Config(redis_url=...)` and is not a
 | `EVIDENCE_DIVERSITY_THRESHOLD` | `evidence_diversity_threshold` | float | `0.98` | Ge(ge=0.5); Le(le=1.0) |
 | `RETRIEVAL_CANDIDATE_PRUNE_LIMIT` | `retrieval_candidate_prune_limit` | int | `40` | Ge(ge=0); Le(le=5000) |
 | `ADAPTIVE_RERANK_ESCALATION` | `adaptive_rerank_escalation` | bool | `true` |  |
+| `MULTI_HOP_TEMPORAL_EXPANSION` | `multi_hop_temporal_expansion` | bool | `false` |  |
+| `RETRIEVAL_SESSION_NEIGHBOR_CANDIDATES` | `retrieval_session_neighbor_candidates` | bool | `false` |  |
 | `RERANK_ESCALATION_CANDIDATES` | `rerank_escalation_candidates` | int | `12` | Ge(ge=1); Le(le=64) |
 | `RERANK_ESCALATION_MAX_CANDIDATES` | `rerank_escalation_max_candidates` | int | `32` | Ge(ge=1); Le(le=128) |
 | `BM25_MAX_BYTES` | `bm25_max_bytes` | int | `67108864` | Ge(ge=1024) |

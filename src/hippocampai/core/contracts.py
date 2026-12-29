@@ -44,6 +44,8 @@ class RetrievalSettings:
     query_max_tokens: int = 512
     multi_hop_max_subqueries: int = 3
     multi_hop_entity_hop: bool = True
+    multi_hop_temporal_expansion: bool = False
+    session_neighbor_candidates: bool = False
     evidence_diversity_threshold: float = 0.98
     candidate_prune_limit: int = 0
     adaptive_rerank_escalation: bool = True
@@ -91,6 +93,8 @@ class RetrievalSettings:
             "query_max_tokens": self.query_max_tokens,
             "multi_hop_max_subqueries": self.multi_hop_max_subqueries,
             "multi_hop_entity_hop": self.multi_hop_entity_hop,
+            "multi_hop_temporal_expansion": self.multi_hop_temporal_expansion,
+            "session_neighbor_candidates": self.session_neighbor_candidates,
             "evidence_diversity_threshold": self.evidence_diversity_threshold,
             "candidate_prune_limit": self.candidate_prune_limit,
             "adaptive_rerank_escalation": self.adaptive_rerank_escalation,
@@ -143,6 +147,12 @@ class RetrievalSettings:
             query_max_tokens=int(getattr(config, "query_max_tokens", 512)),
             multi_hop_max_subqueries=int(getattr(config, "multi_hop_max_subqueries", 3)),
             multi_hop_entity_hop=bool(getattr(config, "multi_hop_entity_hop", True)),
+            multi_hop_temporal_expansion=bool(
+                getattr(config, "multi_hop_temporal_expansion", False)
+            ),
+            session_neighbor_candidates=bool(
+                getattr(config, "retrieval_session_neighbor_candidates", False)
+            ),
             evidence_diversity_threshold=float(
                 getattr(config, "evidence_diversity_threshold", 0.98)
             ),
