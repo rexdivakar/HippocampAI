@@ -122,6 +122,10 @@ def test_add_memories_embeds_once_overlaps_and_persists_ordered_records(monkeypa
     assert {point["payload"]["text"] for point in points} == {
         item["text"] for item in payloads
     }
+    assert all("hierarchy" in point["payload"] for point in points)
+    committed = client.mutation_coordinator.store.get_committed_result(records[0].id)
+    assert isinstance(committed, dict) and committed["text"] == payloads[0]["text"]
+    assert "hierarchy" not in committed
     # Repeat request hits durable duplicate detection and returns existing IDs.
     repeated = client.add_memories(payloads, "alice")
     assert [record.id for record in repeated] == [record.id for record in records]

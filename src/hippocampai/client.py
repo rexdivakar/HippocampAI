@@ -4325,6 +4325,7 @@ class MemoryClient:
                         Memory,
                         dict[str, Any],
                         dict[str, Any],
+                        dict[str, Any],
                         str,
                         Optional[str],
                         str,
@@ -4368,12 +4369,23 @@ class MemoryClient:
                             "text_sha256": text_sha256,
                         }
                     )
+                    # The durable ledger stores only the canonical memory
+                    # snapshot; the regenerable hierarchy descriptor remains in
+                    # Qdrant/lexical payloads. Restore/replay rebuilds excerpts
+                    # deterministically from raw text, cutting mutation-log
+                    # write amplification for long session memories.
+                    ledger_snapshot = (
+                        {k: v for k, v in snapshot.items() if k != "hierarchy"}
+                        if "hierarchy" in snapshot
+                        else snapshot
+                    )
                     prepared.append(
                         (
                             idx,
                             memory,
                             mem_data,
                             snapshot,
+                            ledger_snapshot,
                             text_sha256,
                             identity_key,
                             collection,
@@ -4408,6 +4420,7 @@ class MemoryClient:
                 memory,
                 mem_data,
                 snapshot,
+                ledger_snapshot,
                 text_sha256,
                 identity_key,
                 collection,
@@ -4453,6 +4466,7 @@ class MemoryClient:
                         "slot": idx,
                         "memory": memory,
                         "snapshot": snapshot,
+                        "ledger_snapshot": ledger_snapshot,
                         "vector": vector_list[idx],
                         "collection": collection,
                         "owner": batch_owner,
@@ -4468,7 +4482,7 @@ class MemoryClient:
                 for item in pending:
                     memory = item["memory"]
                     payload = {
-                        "memory": item["snapshot"],
+                        "memory": item["ledger_snapshot"],
                         "collection": item["collection"],
                     }
                     batch_requests.append(
@@ -4546,7 +4560,7 @@ class MemoryClient:
                                 completions.append(
                                     {
                                         "operation_id": item["durable_id"],
-                                        "result": item["snapshot"],
+                                        "result": item["ledger_snapshot"],
                                         "mark_version": {
                                             "memory_id": memory.id,
                                             "user_id": memory.user_id,
