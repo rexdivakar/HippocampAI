@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
@@ -4292,7 +4293,7 @@ class MemoryClient:
             batch_size=len(memories),
         )
         try:
-            prepared: list[tuple[int, Memory, dict[str, Any], dict[str, Any]]] = []
+            base_items: list[tuple[int, Memory, dict[str, Any]]] = []
             for idx, mem_data in enumerate(memories):
                 item_user = str(mem_data.get("user_id") or user_id)
                 memory = self._create_initial_memory(
@@ -4309,10 +4310,77 @@ class MemoryClient:
                     metadata=mem_data.get("metadata"),
                     confidence=mem_data.get("confidence"),
                 )
-                prepared.append((idx, memory, mem_data, memory.model_dump(mode="json")))
+                base_items.append((idx, memory, mem_data))
 
-            memory_objects = [memory for _idx, memory, _data, _snapshot in prepared]
-            vectors = self.embedder.encode([memory.text for memory in memory_objects])
+            memory_objects = [memory for _idx, memory, _data in base_items]
+            # Overlap batched embedding with metadata snapshotting, identity
+            # digests and request-digest preparation (pure CPU JSON/hash work).
+            with ThreadPoolExecutor(max_workers=1) as embed_executor:
+                embed_future = embed_executor.submit(
+                    self.embedder.encode, [memory.text for memory in memory_objects]
+                )
+                prepared: list[
+                    tuple[
+                        int,
+                        Memory,
+                        dict[str, Any],
+                        dict[str, Any],
+                        str,
+                        Optional[str],
+                        str,
+                        str,
+                    ]
+                ] = []
+                for idx, memory, mem_data in base_items:
+                    snapshot = memory.model_dump(mode="json")
+                    text_sha256 = hashlib.sha256(memory.text.encode("utf-8")).hexdigest()
+                    identity_key: Optional[str] = None
+                    if memory.expires_at is None:
+                        identity_fields = {
+                            field: snapshot.get(field)
+                            for field in (
+                                "user_id",
+                                "type",
+                                "session_id",
+                                "agent_id",
+                                "run_id",
+                                "visibility",
+                                "tags",
+                                "metadata",
+                                "importance",
+                            )
+                        }
+                        identity_fields["text_sha256"] = text_sha256
+                        identity_key = hashlib.sha256(
+                            json.dumps(
+                                identity_fields, sort_keys=True, default=str
+                            ).encode()
+                        ).hexdigest()
+                    collection = memory.collection_name(
+                        self.config.collection_facts, self.config.collection_prefs
+                    )
+                    request_digest = request_hash(
+                        {
+                            "op": "create",
+                            "memory_id": memory.id,
+                            "user_id": memory.user_id,
+                            "collection": collection,
+                            "text_sha256": text_sha256,
+                        }
+                    )
+                    prepared.append(
+                        (
+                            idx,
+                            memory,
+                            mem_data,
+                            snapshot,
+                            text_sha256,
+                            identity_key,
+                            collection,
+                            request_digest,
+                        )
+                    )
+                vectors = embed_future.result()
             vector_list = [np.asarray(vector) for vector in vectors]
             if len(vector_list) != len(memory_objects):
                 raise RuntimeError("Batch embedder returned unexpected vector count")
@@ -4335,27 +4403,17 @@ class MemoryClient:
                 getattr(getattr(self, "config", None), "mutation_lease_seconds", 60.0)
             )
             batch_owner = self._mutation_owner("batch")
-            for (idx, memory, mem_data, snapshot) in prepared:
-                text_sha256 = hashlib.sha256(memory.text.encode("utf-8")).hexdigest()
-                if memory.expires_at is None:
-                    identity_fields = {
-                        field: snapshot.get(field)
-                        for field in (
-                            "user_id",
-                            "type",
-                            "session_id",
-                            "agent_id",
-                            "run_id",
-                            "visibility",
-                            "tags",
-                            "metadata",
-                            "importance",
-                        )
-                    }
-                    identity_fields["text_sha256"] = text_sha256
-                    identity_key = hashlib.sha256(
-                        json.dumps(identity_fields, sort_keys=True, default=str).encode()
-                    ).hexdigest()
+            for (
+                idx,
+                memory,
+                mem_data,
+                snapshot,
+                text_sha256,
+                identity_key,
+                collection,
+                request_digest,
+            ) in prepared:
+                if identity_key is not None:
                     existing_in_batch = seen_identity.get(identity_key)
                     if existing_in_batch is not None:
                         results[idx] = existing_in_batch
@@ -4384,7 +4442,7 @@ class MemoryClient:
                         results[idx] = duplicate_of
                         continue
 
-                collection = memory.collection_name(
+                collection = collection or memory.collection_name(
                     self.config.collection_facts, self.config.collection_prefs
                 )
                 # Coordinator batch reservation validates tombstones once for the
@@ -4401,6 +4459,7 @@ class MemoryClient:
                         "durable_id": None,
                         "fencing_token": None,
                         "importance_arg": mem_data.get("importance"),
+                        "request_digest": request_digest,
                     }
                 )
 
@@ -4417,17 +4476,7 @@ class MemoryClient:
                             "user_id": memory.user_id,
                             "memory_id": memory.id,
                             "payload": payload,
-                            "request_digest": request_hash(
-                                {
-                                    "op": "create",
-                                    "memory_id": memory.id,
-                                    "user_id": memory.user_id,
-                                    "collection": item["collection"],
-                                    "text_sha256": hashlib.sha256(
-                                        memory.text.encode("utf-8")
-                                    ).hexdigest(),
-                                }
-                            ),
+                            "request_digest": item["request_digest"],
                             "claim_owner": item["owner"],
                             "lease_seconds": lease_seconds,
                         }
@@ -4620,7 +4669,7 @@ class MemoryClient:
                             logger.warning(f"Trigger evaluation failed: {trigger_err}")
             else:
                 # Persisted duplicates are still returned to the caller.
-                for _idx, memory, _data, _snapshot in prepared:
+                for _idx, memory, _data, _snapshot, *_rest in prepared:
                     if results[_idx] is None:
                         results[_idx] = memory
                 created_memories = [memory for memory in results if memory is not None]

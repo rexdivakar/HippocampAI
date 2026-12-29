@@ -945,6 +945,31 @@ class EvalHarness:
                     raise RuntimeError(f"answer tokenizer encode failed: {exc}") from exc
         return len(context) // 4
 
+    def _count_context_tokens_batch(self, texts: Sequence[str]) -> int:
+        """Count context tokens for many texts with one tokenizer batch call."""
+        if not texts:
+            return 0
+        tokenizer, _kind, _model = self._resolve_tokenizer()
+        if tokenizer is not None:
+            try:
+                encoded = tokenizer(
+                    list(texts),
+                    add_special_tokens=False,
+                    truncation=False,
+                    padding=False,
+                )
+                input_ids = encoded.get("input_ids") if hasattr(encoded, "get") else None
+                if input_ids is not None and len(input_ids) == len(texts):
+                    total = 0
+                    for row in input_ids:
+                        if hasattr(row, "tolist"):
+                            row = row.tolist()
+                        total += len(row)
+                    return total
+            except Exception:  # noqa: BLE001 - fall back to per-text semantics
+                pass
+        return sum(self._count_context_tokens(text) for text in texts)
+
     def _ingest(
         self,
         sample: EvalSample,
@@ -985,8 +1010,8 @@ class EvalHarness:
                     f"Unknown ingest_mode '{ingest_mode}'. Choose: turn, session."
                 )
 
-        self._last_ingest_text_tokens = sum(
-            self._count_context_tokens(text) for _msg_ids, _session_id, text in units
+        self._last_ingest_text_tokens = self._count_context_tokens_batch(
+            [text for _msg_ids, _session_id, text in units]
         )
 
         def assign(memories: list[Any], chunk: list[tuple[list[str], str, str]]) -> None:
