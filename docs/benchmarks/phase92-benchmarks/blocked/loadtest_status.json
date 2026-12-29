@@ -1,0 +1,27 @@
+{
+  "suite": "loadtest",
+  "title": "k6 / Locust HTTP load testing",
+  "status": "BLOCKED",
+  "availability": {
+    "suite": "loadtest",
+    "title": "k6 / Locust HTTP load testing",
+    "available": false,
+    "k6_binary": null,
+    "locust_module": false,
+    "locust_version": null,
+    "scripts": {
+      "k6": {
+        "path": "bench/loadtest/k6_retrieval.js",
+        "exists": true
+      },
+      "locust": {
+        "path": "bench/loadtest/locustfile.py",
+        "exists": true
+      }
+    },
+    "command": "k6 run -e API_URL=http://127.0.0.1:8000 -e API_KEY=... bench/loadtest/k6_retrieval.js ; locust -f bench/loadtest/locustfile.py --host http://127.0.0.1:8000 --headless -u 8 -r 8 -t 30s",
+    "note": "Requires a running isolated API service and seeded memories; scripts never contain secrets."
+  },
+  "timestamp": "2026-12-29T15:37:04.452646+00:00",
+  "metrics": {}
+}

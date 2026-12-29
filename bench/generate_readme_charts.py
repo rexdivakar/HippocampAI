@@ -694,7 +694,7 @@ def _gate_report(gate_name: str, reports: dict[str, dict[str, Any]]) -> Optional
         return reports.get("locomo")
     if gate_name == "beir-scifact-bm25":
         return reports.get("beir_bm25")
-    if gate_name.startswith("beir-scifact"):
+    if gate_name == "beir-scifact-hippocampai-full":
         return reports.get("beir_native")
     return None
 
@@ -991,6 +991,7 @@ def generate(
             optional_json[key] = _load_json(path)
     if resolved.get("loadtest_local"):
         optional_json["loadtest_local"] = _load_json(resolved["loadtest_local"])
+    reports["variability"] = optional_json.get("variability") or {}
     historical: dict[str, dict[str, Any]] = {}
     for key, path in resolved["historical_controls"].items():
         report = _load_json(path)

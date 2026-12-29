@@ -1,0 +1,18 @@
+{
+  "suite": "mteb",
+  "title": "MTEB retrieval/embedding benchmark",
+  "status": "BLOCKED",
+  "availability": {
+    "suite": "mteb",
+    "title": "MTEB retrieval/embedding benchmark",
+    "available": false,
+    "package": "mteb",
+    "package_version": null,
+    "command": "pip install mteb && python -m bench.eval.optional_suites --suite mteb --output DIR --model-name BAAI/bge-small-en-v1.5 --tasks <task1,task2>",
+    "note": "Uses the same configured embedding model; task list must be supplied.",
+    "license": "Apache-2.0 (mteb package; tasks/datasets vary by license)",
+    "source_url": "https://github.com/embeddings-benchmark/mteb"
+  },
+  "timestamp": "2026-12-29T15:36:50.990565+00:00",
+  "metrics": {}
+}

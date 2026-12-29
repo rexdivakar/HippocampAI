@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="324" viewBox="0 0 1040 324" role="img" aria-label="HippocampAI · LoCoMo full retrieval (10 conversations / 1,986 QA)">
 <rect width="1040" height="324" rx="14" fill="#ffffff" stroke="#d0d7de"/>
 <text x="54" y="34" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="21" font-weight="700" fill="#1f2328">HippocampAI · LoCoMo full retrieval (10 conversations / 1,986 QA)</text>
-<text x="54" y="58" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">Actual dataset · adapted retrieval-only · Track B native · commit f2def73 · measured 2026-12-28</text>
+<text x="54" y="58" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#57606a">Actual dataset · adapted retrieval-only · Track B native · commit 08cf295 · measured 2026-12-29</text>
 <line x1="274.0" y1="96" x2="274.0" y2="272" stroke="#d8dee4" stroke-width="1" stroke-dasharray="3,5"/>
 <text x="274.0" y="292" text-anchor="middle" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">0%</text>
 <line x1="415.5" y1="96" x2="415.5" y2="272" stroke="#d8dee4" stroke-width="1" stroke-dasharray="3,5"/>
@@ -14,21 +14,21 @@
 <text x="840.0" y="292" text-anchor="middle" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="12" fill="#57606a">100%</text>
 <text x="262" y="127" text-anchor="end" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#1f2328">Recall@5</text>
 <rect x="274" y="113" width="566" height="21" rx="5" fill="#f6f8fa"/>
-<rect x="274" y="113" width="346.6" height="21" rx="5" fill="#cf222e"/>
+<rect x="274" y="113" width="349.7" height="21" rx="5" fill="#cf222e"/>
 <line x1="698.5" y1="107" x2="698.5" y2="141" stroke="#8250df" stroke-width="2.5"/>
-<text x="854" y="127" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">61.2% FAIL (≥ 75%)</text>
+<text x="854" y="127" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">61.8% FAIL (≥ 75%)</text>
 <text x="262" y="173" text-anchor="end" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#1f2328">Multi-hop Recall@5</text>
 <rect x="274" y="159" width="566" height="21" rx="5" fill="#f6f8fa"/>
-<rect x="274" y="159" width="210.8" height="21" rx="5" fill="#cf222e"/>
+<rect x="274" y="159" width="209.7" height="21" rx="5" fill="#cf222e"/>
 <line x1="557.0" y1="153" x2="557.0" y2="187" stroke="#8250df" stroke-width="2.5"/>
-<text x="854" y="173" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">37.2% FAIL (≥ 50%)</text>
+<text x="854" y="173" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">37.0% FAIL (≥ 50%)</text>
 <text x="262" y="219" text-anchor="end" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#1f2328">Recall@20</text>
 <rect x="274" y="205" width="566" height="21" rx="5" fill="#f6f8fa"/>
-<rect x="274" y="205" width="389.2" height="21" rx="5" fill="#0969da"/>
-<text x="854" y="219" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">68.8% measured</text>
+<rect x="274" y="205" width="391.7" height="21" rx="5" fill="#0969da"/>
+<text x="854" y="219" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">69.2% measured</text>
 <text x="262" y="265" text-anchor="end" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13.5" font-weight="600" fill="#1f2328">Complete evidence@5</text>
 <rect x="274" y="251" width="566" height="21" rx="5" fill="#f6f8fa"/>
-<rect x="274" y="251" width="321.6" height="21" rx="5" fill="#0969da"/>
-<text x="854" y="265" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">56.8% measured</text>
+<rect x="274" y="251" width="325.0" height="21" rx="5" fill="#0969da"/>
+<text x="854" y="265" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="13" fill="#1f2328">57.4% measured</text>
 <text x="54" y="310" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11.5" fill="#57606a">Purple marker = target; green = met; red = missed; blue = informational. Retrieval-only adapted protocol (not answer accuracy).</text>
 </svg>

@@ -108,7 +108,18 @@ commands are in [docs/benchmarks.md](docs/benchmarks.md),
 ![Benchmark summary](docs/assets/charts/benchmark-summary.svg)
 
 <!-- BENCHMARK_SUMMARY_TABLE_START -->
-_Generated from `bench/benchmark_manifest.json` by `python -m bench.generate_readme_charts --update-docs`._
+| Dataset / track | Engine | Recall@5 | Recall@20 | Complete evidence@5 | P50 / P95 / P99 ms | Ingestion rec/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| LongMemEval-S full 500 | HippocampAI native | 0.9533 | 0.9935 | 0.9106 | 87.1 / 153.0 / 197.4 | 79.6 |
+| LongMemEval-S full 500 | BM25 sparse control | 0.9180 | 0.9809 | 0.8511 | 8.5 / 9.2 / 10.5 | 5551.5 |
+| LoCoMo full 1,986 QA | HippocampAI native | 0.6178 | 0.6920 | 0.5743 | 33.9 / 48.1 / 80.0 | 259.6 |
+| LoCoMo full 1,986 QA | BM25 sparse control | 0.4853 | 0.6358 | 0.4541 | 4.4 / 5.3 / 5.6 | 211387.9 |
+| BEIR SciFact full (5,183 docs / 300 q) | HippocampAI native (adapted) | 0.7343 | 0.8602 | 0.7100 | 54.3 / 72.0 / 129.7 | 37.7 |
+| BEIR SciFact full (5,183 docs / 300 q) | BM25 sparse control | 0.7226 | 0.8259 | 0.7000 | 166.2 / 177.7 / 295.0 | 38395.5 |
+| BEIR NFCorpus full (3,633 docs / 323 q) | HippocampAI native (adapted) | 0.1215 | 0.1812 | 0.0372 | 40.1 / 59.5 / 142.6 | 37.9 |
+| BEIR NFCorpus full (3,633 docs / 323 q) | BM25 sparse control | 0.1204 | 0.1775 | 0.0402 | 118.5 / 123.6 / 135.8 | 37531.1 |
+| MemoryAgentBench Conflict Resolution (8 rows / 800 q; retrieval-only, QA blocked) | HippocampAI native (adapted) | unevaluated | unevaluated | unevaluated | 37.9 / 51.8 / 75.5 | 115.6 |
+| MemoryAgentBench Conflict Resolution (8 rows / 800 q; retrieval-only, QA blocked) | BM25 sparse control | unevaluated | unevaluated | unevaluated | 5.1 / 29.6 / 31.0 | 38261.0 |
 <!-- BENCHMARK_SUMMARY_TABLE_END -->
 
 **Honest status (clean commit `08cf295`, `dirty=False`):** gate outcomes are

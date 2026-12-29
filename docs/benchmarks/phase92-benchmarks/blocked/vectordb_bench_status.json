@@ -1,0 +1,18 @@
+{
+  "suite": "vectordb_bench",
+  "title": "VectorDBBench vector database benchmark",
+  "status": "BLOCKED",
+  "availability": {
+    "suite": "vectordb_bench",
+    "title": "VectorDBBench vector database benchmark",
+    "available": false,
+    "package": "vectordb_bench",
+    "package_version": null,
+    "command": "pip install vectordb-bench && vectordb_bench ... (record exact CLI invocation in status artifact)",
+    "note": "Requires a running database service and pinned workload/client config.",
+    "license": "Apache-2.0 (upstream; verify workload)",
+    "source_url": "https://github.com/zilliztech/VectorDBBench"
+  },
+  "timestamp": "2026-12-29T15:36:54.377297+00:00",
+  "metrics": {}
+}

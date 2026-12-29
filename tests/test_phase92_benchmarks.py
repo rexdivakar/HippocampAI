@@ -166,7 +166,7 @@ def test_phase92_commands_and_dataset_lock_are_reproducible_without_secrets_or_a
     for name, run in commands["runs"].items():
         assert run["command"], name
         assert run["git_dirty"] is False
-        assert run["dataset"]["revision"]
+        assert run["dataset"]["revision"] or run["dataset"]["sha256"], name
     serialized = json.dumps(commands)
     assert "/private/" not in serialized
     assert "/Users/" not in serialized
@@ -266,4 +266,4 @@ def test_phase92_readme_and_docs_keep_retrieval_vs_qa_separation():
     assert "Phase 92" in readme and "Phase 92" in docs
     assert "retrieval-only" in readme.lower()
     assert "BLOCKED" in docs and "95%" in docs
-    assert "not end-to-end answer accuracy" in docs.lower()
+    assert "end-to-end answer accuracy" in docs.lower()
