@@ -317,6 +317,8 @@ def test_qdrant_schema_indexes_nested_lifecycle_payload_fields(monkeypatch):
 
 
 def test_sync_query_cache_is_version_and_tenant_scoped():
+    from datetime import datetime, timezone
+
     from hippocampai.client import MemoryClient
 
     client = MemoryClient.__new__(MemoryClient)
@@ -324,6 +326,8 @@ def test_sync_query_cache_is_version_and_tenant_scoped():
         get_weights=lambda: {"sim": 1.0},
         enable_reranking=True,
         local_cache_max_entries=100,
+        collection_facts="facts",
+        collection_prefs="prefs",
     )
     client.retriever = SimpleNamespace(profile="balanced")
     client._query_result_cache = __import__("collections").OrderedDict()
@@ -331,6 +335,24 @@ def test_sync_query_cache_is_version_and_tenant_scoped():
     client._query_result_cache_max = 8
     client._query_result_cache_ttl = 60.0
     client._visibility_excluded_ids = lambda user_id, ids: set()
+    now = datetime.now(timezone.utc)
+    payload = {
+        "id": "m1",
+        "user_id": "alice",
+        "text": "Alice likes tea",
+        "type": "fact",
+        "session_id": None,
+        "updated_at": now.isoformat(),
+        "expires_at": None,
+        "metadata": {},
+        "is_deleted": False,
+        "is_archived": False,
+    }
+    client.qdrant = SimpleNamespace(
+        get_many=lambda collection, ids: [
+            {"id": doc_id, "payload": dict(payload)} for doc_id in ids if doc_id == "m1"
+        ]
+    )
     result = RetrievalResult(
         memory=Memory(
             id="m1",
@@ -340,8 +362,8 @@ def test_sync_query_cache_is_version_and_tenant_scoped():
             importance=5,
             confidence=0.9,
             tags=[],
-            created_at=Memory.model_fields["created_at"].default_factory(),
-            updated_at=Memory.model_fields["updated_at"].default_factory(),
+            created_at=now,
+            updated_at=now,
         ),
         score=0.9,
         breakdown={"final": 0.9},
@@ -476,6 +498,8 @@ def test_sync_query_cache_avoids_duplicate_retrieval_and_invalidates_on_write_ve
         enable_reranking=True,
         enable_prospective_memory=False,
         local_cache_max_entries=100,
+        collection_facts="facts",
+        collection_prefs="prefs",
     )
     client.retriever = SimpleNamespace(
         profile="balanced",
@@ -511,6 +535,25 @@ def test_sync_query_cache_avoids_duplicate_retrieval_and_invalidates_on_write_ve
             breakdown={"final": 0.9},
         )
     ]
+    live_payload = {
+        "id": "m1",
+        "user_id": "alice",
+        "text": "Alice likes tea",
+        "type": "fact",
+        "session_id": None,
+        "updated_at": now.isoformat(),
+        "expires_at": None,
+        "metadata": {},
+        "is_deleted": False,
+        "is_archived": False,
+    }
+    client.qdrant = SimpleNamespace(
+        get_many=lambda collection, ids: [
+            {"id": doc_id, "payload": dict(live_payload)}
+            for doc_id in ids
+            if doc_id == "m1"
+        ]
+    )
     version = {"value": 1.0}
     store = SimpleNamespace(get_user_write_version=lambda user_id: version["value"])
     client.mutation_coordinator = SimpleNamespace(store=store)

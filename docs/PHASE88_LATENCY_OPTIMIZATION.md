@@ -85,8 +85,10 @@ reranker.
    `MemoryClient.recall` caches serialized result pages keyed by tenant,
    query, session, k, filters, profile, reranking flag, scoring weights and
    the durable per-tenant write version, with TTL + bounded LRU capacity.
-   Cache hits re-validate ownership/active lifecycle state and tombstone
-   exclusion before returning; write-version changes automatically miss, and
+   Cache hits re-validate ownership/active lifecycle state, tombstone
+   exclusion and live Qdrant payload state (existence, active/expiry flags,
+   ownership, updated/expires timestamps) before returning; any mismatch fails
+   closed as a cache miss. Write-version changes automatically miss, and
    feedback updates clear the cache. Cache is disabled when the durable store
    version is unavailable/zero (no-guess/no-stale fallback).
 7. **Device portability**: fast paths move inputs to the configured

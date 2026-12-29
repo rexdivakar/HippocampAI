@@ -1583,9 +1583,7 @@ class MemoryClient:
                 return None
             self._query_result_cache.move_to_end(key)
         try:
-            results = [
-                RetrievalResult(**result) for result in serialized_results
-            ]
+            results = [RetrievalResult(**result) for result in serialized_results]
         except Exception:  # noqa: BLE001 - corrupt cache entry falls through
             with self._query_result_cache_lock:
                 self._query_result_cache.pop(key, None)
@@ -1607,7 +1605,75 @@ class MemoryClient:
             with self._query_result_cache_lock:
                 self._query_result_cache.pop(key, None)
             return None
+        if not self._sync_query_cache_live_state_matches(results, user_id=user_id):
+            with self._query_result_cache_lock:
+                self._query_result_cache.pop(key, None)
+            return None
         return results
+
+    def _sync_query_cache_live_state_matches(
+        self, results: list[RetrievalResult], *, user_id: str
+    ) -> bool:
+        """Re-validate cached hits against current durable Qdrant payload state.
+
+        Write-version keys catch API mutations; this bounded live check also
+        catches lifecycle/expiry payload changes made by maintenance paths or
+        outside the coordinator so cached results never resurrect inactive
+        memories.
+        """
+        qdrant = getattr(self, "qdrant", None)
+        if qdrant is None or not results:
+            return qdrant is not None and not results
+        grouped: dict[str, list[str]] = {}
+        for result in results:
+            try:
+                collection = result.memory.collection_name(
+                    self.config.collection_facts, self.config.collection_prefs
+                )
+            except Exception:  # noqa: BLE001 - unvalidatable hit fails closed
+                return False
+            grouped.setdefault(collection, []).append(result.memory.id)
+        live_payloads: dict[str, dict[str, Any]] = {}
+        try:
+            for collection, ids in grouped.items():
+                points = qdrant.get_many(collection, ids)
+                for point in points:
+                    payload = point.get("payload")
+                    point_id = str(point.get("id") or "")
+                    if point_id and isinstance(payload, dict):
+                        live_payloads[point_id] = payload
+        except Exception:  # noqa: BLE001 - storage unavailable fails closed
+            return False
+        for result in results:
+            memory = result.memory
+            payload = live_payloads.get(memory.id)
+            if (
+                not isinstance(payload, dict)
+                or not is_active_payload(payload)
+                or payload.get("user_id") != user_id
+                or payload.get("user_id") != memory.user_id
+                or payload.get("session_id") != memory.session_id
+            ):
+                return False
+            mem_type = memory.type.value if hasattr(memory.type, "value") else str(memory.type)
+            if str(payload.get("type") or "fact") != mem_type:
+                return False
+            from hippocampai.utils.time import parse_iso_datetime
+
+            live_updated = payload.get("updated_at")
+            if live_updated is not None and parse_iso_datetime(
+                str(live_updated)
+            ) != memory.updated_at:
+                return False
+            live_expires = payload.get("expires_at")
+            cached_expires = memory.expires_at
+            if (live_expires is None) != (cached_expires is None):
+                return False
+            if live_expires is not None and parse_iso_datetime(
+                str(live_expires)
+            ) != parse_iso_datetime(str(cached_expires)):
+                return False
+        return True
 
     def _sync_query_cache_set(
         self, key: str, results: list[RetrievalResult], *, version: float
