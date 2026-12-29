@@ -6,9 +6,12 @@ machine-readable evidence with provenance, failure accounting, confidence
 intervals and protocol labels. Synthetic fixtures exist only for unit tests and
 CI plumbing and are **not** published benchmark results.
 
-Latest measured industry-standard results and limitations:
-[`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](archive/phases/PHASE26_BENCHMARK_CERTIFICATION.md)
-and [`docs/benchmarks/phase26-certification/dashboard.md`](benchmarks/phase26-certification/dashboard.md).
+Latest measured actual-dataset results, 95% confidence intervals, repeated-run
+variability, raw artifacts and honest blocked items:
+[`docs/PHASE92_BENCHMARK_EVALUATION.md`](PHASE92_BENCHMARK_EVALUATION.md),
+[`docs/benchmarks/phase92-benchmarks/README.md`](benchmarks/phase92-benchmarks/README.md)
+and [`docs/benchmarks.md`](benchmarks.md) (Phase 86/62–70/26 artifacts remain
+historical under [`docs/benchmarks/`](benchmarks/)).
 
 ## What is measured
 
@@ -59,8 +62,8 @@ report provenance block.
 | --- | --- | --- |
 | **LongMemEval-S** (`longmemeval`) | `xiaowu0162/LongMemEval` cleaned, MIT | Full 500-question file supported. Retrieval supports turn-mode (one record per turn) and session-mode (one record per session) adaptations. Turn-level evidence uses `has_answer`; session-level uses `answer_session_ids`; abstention questions carry no retrieval gold evidence. |
 | **LoCoMo** (`locomo`) | `snap-research/locomo`, CC BY-NC 4.0 | 10 conversations / 1,986 QA supported. Image captions preserved. Retrieval evidence uses `dia_id`; session coverage maps evidence to sessions. Non-commercial use; opt-in only. |
-| **MemoryAgentBench** (`memoryagentbench`) | `ai-hyz/MemoryAgentBench`, MIT | JSON/JSONL/Parquet rows with long `context`, parallel `questions`/`answers`, JSON-encoded or native list/dict cells. No per-chunk evidence annotations; QA accuracy is the intended competency metric. |
-| **BEIR local export** (`bench.eval.run_beir`) | Dataset-specific BEIR license | Reads `corpus.jsonl`, `queries.jsonl`, `qrels/test.tsv`. Actual SciFact results are published; the runner is labelled an adaptation for memory adapters. |
+| **MemoryAgentBench** (`memoryagentbench`) | `ai-hyz/MemoryAgentBench`, MIT | JSON/JSONL/Parquet rows with long `context`, parallel `questions`/`answers`, JSON-encoded or native list/dict cells. No per-chunk evidence annotations; QA accuracy is the intended competency metric. Phase 92 runs the full Conflict Resolution competency retrieval-only as a diagnostic (`diagnostic_ablation`); retrieval evidence metrics are unevaluated and QA/other competencies remain blocked. |
+| **BEIR local export** (`bench.eval.run_beir`) | Dataset-specific BEIR license | Reads `corpus.jsonl`, `queries.jsonl`, `qrels/test.tsv`. Actual SciFact (5,183 docs/300 q) and Phase 92 additional NFCorpus (3,633 docs/323 test q) adapted memory-engine results are published with pinned zip SHA-256; the runner is labelled an adaptation for memory adapters, not an official leaderboard evaluator. |
 | **RULER-style export** (`ruler`) | `NVIDIA/RULER`, Apache-2.0 | Deterministic chunked ingestion + question evaluation adaptation; no official RULER score is claimed without a configured answer LLM and upstream task scoring. |
 | **Synthetic fixture** (`synthetic`) | Bundled test only | Unit/CI plumbing fixture, explicitly **not a published benchmark score**. |
 
@@ -90,6 +93,15 @@ protocols unless explicitly marked otherwise. Reports also include commit/branch
 state, timestamp, dataset checksum/license/source, model/package versions,
 hardware, environment knobs, engine settings, timeout/warmup policy, failure
 counts, raw measurements and bootstrap intervals.
+
+Phase 92 publication is driven by one canonical manifest
+(`bench/benchmark_manifest.json`) generating charts and marked markdown tables
+via `python -m bench.generate_readme_charts --update-docs`; CI runs
+`python -m bench.generate_readme_charts --check` and fails stale charts/tables.
+`bench/comparison-lock.json` pins LongMemEval-S, LoCoMo, embedding and BEIR
+SciFact/NFCorpus/MemoryAgentBench revisions/checksums. See
+[`PHASE92_BENCHMARK_EVALUATION.md`](PHASE92_BENCHMARK_EVALUATION.md) for
+two-run variability, CIs, commands, raw checksums and blocked items.
 
 ## Running actual benchmark evaluations
 
@@ -190,7 +202,9 @@ python -m bench.eval.optional_suites --suite mteb --status-only --output reports
   failure limits and metric thresholds; missing required artifacts fail.
 - `optional_suites.py` reports blocked status for MTEB, VectorDBBench,
   ANN-Benchmarks, SWE-bench and k6/Locust when external packages/data/tools are
-  unavailable; it never fabricates metrics. Load scripts are in `bench/loadtest/`.
+  unavailable; it never fabricates metrics. Load scripts are in `bench/loadtest/`;
+  Phase 97 records real local k6 v2.4.0/Locust 2.49.0 isolated 1K/10K/100K
+  results under `docs/benchmarks/phase97-load/` (1M/10M blocked).
 - `benchmark-gates.yml` CI runs the real BEIR SciFact controlled BM25 gate.
 
 ## Programmatic use

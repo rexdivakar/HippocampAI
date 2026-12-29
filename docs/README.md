@@ -98,6 +98,7 @@ not current status claims.
 - [Phase 90 ingestion and indexing](PHASE90_INGESTION_INDEXING.md)
 - [Phase 91 reliability, coverage and load](PHASE91_RELIABILITY_CERTIFICATION.md)
 - [Phase 92 benchmark evaluation and publication](PHASE92_BENCHMARK_EVALUATION.md)
+- [Phase 93 final certification](PHASE93_FINAL_CERTIFICATION.md)
 - [Phase 94 data integrity, backup barriers and deletion ledger](PHASE94_DATA_INTEGRITY.md)
 - [Phase 95 cache and context correctness](PHASE95_CACHE_CONTEXT.md)
 - [Phase 96 retrieval and ingestion performance](PHASE96_RETRIEVAL_PERFORMANCE.md)
