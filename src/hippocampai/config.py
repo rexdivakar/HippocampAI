@@ -149,6 +149,15 @@ class Config(BaseSettings):
     # Lexical retrieval / adaptive retrieval / reranker execution controls
     bm25_backend: str = Field(default="auto", validation_alias="BM25_BACKEND")
     lexical_db_path: Optional[str] = Field(default=None, validation_alias="LEXICAL_DB_PATH")
+    control_db_path: Optional[str] = Field(
+        default=None,
+        validation_alias="CONTROL_DB_PATH",
+        description=(
+            "Independent durable deletion-ledger/write-barrier SQLite control DB "
+            "(defaults beside SQLITE_PATH as <name>.control.db; PostgreSQL uses "
+            "the separate hippocampai_control schema)."
+        ),
+    )
     lexical_cache_kib: int = Field(
         default=32768, ge=64, le=262144, validation_alias="LEXICAL_CACHE_KIB"
     )

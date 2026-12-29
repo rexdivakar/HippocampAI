@@ -1077,16 +1077,25 @@ class PostgresMutationStore(_PostgresPoolMixin, MutationStore):
         *,
         operation_id: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None,
+        deleted_at: Optional[datetime] = None,
     ) -> TombstoneRecord:
+        timestamp = deleted_at if deleted_at is not None else _utcnow()
         with self._pg_cursor(write=True) as cur:
             cur.execute(
                 """
                 INSERT INTO memory_tombstones (
                     memory_id, user_id, reason, operation_id, metadata, deleted_at
-                ) VALUES (%s, %s, %s, %s, %s::jsonb, NOW())
+                ) VALUES (%s, %s, %s, %s, %s::jsonb, %s)
                 ON CONFLICT(memory_id) DO NOTHING
                 """,
-                (memory_id, user_id, reason, operation_id, json.dumps(metadata or {}, default=str)),
+                (
+                    memory_id,
+                    user_id,
+                    reason,
+                    operation_id,
+                    json.dumps(metadata or {}, default=str),
+                    timestamp,
+                ),
             )
             cur.execute("SELECT * FROM memory_tombstones WHERE memory_id = %s", (memory_id,))
             return self._tombstone_from_row(cur.fetchone())

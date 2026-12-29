@@ -27,6 +27,7 @@ import concurrent.futures
 import hashlib
 import inspect
 import json
+import logging
 import os
 import platform
 import shutil
@@ -35,6 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
+from hippocampai.consistency.control_store import BARRIER_SCOPE, ControlStore
 from hippocampai.deployment.metadata import (
     BackupError,
     RestoreError,
@@ -44,11 +46,13 @@ from hippocampai.deployment.metadata import (
     restore_postgres_metadata,
 )
 
+logger = logging.getLogger(__name__)
+
 BUNDLE_FORMAT = 1
 BUNDLE_KIND = "hippocampai-multi-store-backup"
 JOURNAL_KIND = "hippocampai-multi-store-restore-journal"
 JOURNAL_VERSION = 2
-CONSISTENCY_METHOD = "verified_cross_store_state_digest_v2"
+CONSISTENCY_METHOD = "verified_cross_store_state_digest_v3"
 
 
 def _utcnow() -> datetime:
@@ -695,16 +699,23 @@ def backup_all_stores(
     out_existed = out.exists()
     if out.exists() and any(out.iterdir()):
         raise BackupError(f"Backup output directory already exists and is not empty: {out}")
-    out.mkdir(parents=True, exist_ok=True)
-    db_type = str(getattr(config, "db_type", "sqlite")).lower()
-    derived = (
-        extra_sqlite
-        if extra_sqlite is not None
-        else resolve_derived_sqlite_paths(config)
+    control_store = ControlStore.for_config(config)
+    barrier = control_store.acquire_write_barrier(
+        "backup",
+        scope=BARRIER_SCOPE,
+        metadata={"operation": "backup", "output_dir": str(out.resolve())},
+        ttl_seconds=900.0,
     )
-    base_collections = [str(name) for name in (collections or ())]
-    derived_candidates = _derived_span_candidates(config, base_collections)
     try:
+        out.mkdir(parents=True, exist_ok=True)
+        db_type = str(getattr(config, "db_type", "sqlite")).lower()
+        derived = (
+            extra_sqlite
+            if extra_sqlite is not None
+            else resolve_derived_sqlite_paths(config)
+        )
+        base_collections = [str(name) for name in (collections or ())]
+        derived_candidates = _derived_span_candidates(config, base_collections)
         with _StoreWatermarkGuard(config, derived) as watermark_guard:
             qdrant_records: list[dict[str, Any]] = []
             qdrant_skipped: list[dict[str, Any]] = []
@@ -844,8 +855,13 @@ def backup_all_stores(
             consistency = {
                 "method": CONSISTENCY_METHOD,
                 "write_coordination": "validated_durable_mutation_sequences",
-                "digest_algorithm": "sha256_full_store_logical_state",
+                "digest_algorithm": "sha256_bounded_streaming_commutative_v3",
                 "quiescent": True,
+                "write_barrier": {
+                    "scope": BARRIER_SCOPE,
+                    "reason": "backup",
+                    "enforced": True,
+                },
                 "metadata_watermark": watermark_guard.initial,
                 "metadata_watermark_sha256": _json_sha256(watermark_guard.initial),
                 "qdrant_collection_states": initial_qdrant_states,
@@ -868,11 +884,28 @@ def backup_all_stores(
                 ],
             }
 
+        ledger_entries = control_store.list_deletions()
+        ledger_path = out / "deletion_ledger.json"
+        _write_json_atomic(
+            ledger_path,
+            {
+                "schema_version": 1,
+                "scope": "independent_durable_deletion_ledger",
+                "entries": ledger_entries,
+            },
+        )
+        ledger_entry = {
+            "file": "deletion_ledger.json",
+            "sha256": _sha256(ledger_path),
+            "entries": len(ledger_entries),
+            "scope": "independent_durable_deletion_ledger",
+        }
         manifest = {
             "format": BUNDLE_FORMAT,
             "kind": BUNDLE_KIND,
             "created_at": _iso(_utcnow()),
             "metadata": metadata_entry,
+            "deletion_ledger": ledger_entry,
             "qdrant": qdrant_records,
             "qdrant_skipped": qdrant_skipped,
             "derived_collections": derived_collections,
@@ -908,6 +941,11 @@ def backup_all_stores(
         if out_existed:
             out.mkdir(parents=True, exist_ok=True)
         raise
+    finally:
+        try:
+            control_store.release_write_barrier(barrier["barrier_id"], barrier["owner"])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to release backup write barrier: %s", type(exc).__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -1677,6 +1715,7 @@ def _preflight_restore(
         backup, metadata_entry.get("manifest"), label="metadata manifest"
     ).parent
     metadata_manifest = _validate_metadata_manifest(metadata_dir)
+    deletion_ledger_entries = _verify_backup_deletion_ledger(manifest, backup)
     db_type = str(getattr(config, "db_type", "sqlite")).lower()
     backup_dialect = str(metadata_entry.get("dialect", "sqlite")).lower()
     if backup_dialect != db_type:
@@ -1816,6 +1855,7 @@ def _preflight_restore(
         "manifest_sha256": _sha256(manifest_path),
         "metadata_dir": metadata_dir,
         "metadata_manifest": metadata_manifest,
+        "deletion_ledger_entries": deletion_ledger_entries,
         "db_type": db_type,
         "graph_record": graph_record,
         "graph_source": graph_source,
@@ -2218,7 +2258,155 @@ def _validate_resumed_stages(
             raise RestoreError("Completed post-restore verification stage is invalid")
 
 
+def _verify_backup_deletion_ledger(
+    manifest: dict[str, Any], backup: Path
+) -> list[dict[str, Any]]:
+    record = manifest.get("deletion_ledger")
+    if record is None:
+        return []
+    if not isinstance(record, dict):
+        raise RestoreError("Invalid deletion_ledger component in multi-store backup")
+    source = _safe_relative_path(
+        backup, record.get("file"), label="independent deletion ledger"
+    )
+    expected = str(record.get("sha256", ""))
+    actual = _sha256(source)
+    if actual != expected:
+        raise RestoreError(
+            f"Checksum mismatch for independent deletion ledger: expected {expected}, got {actual}"
+        )
+    try:
+        payload = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RestoreError(f"Independent deletion ledger JSON is invalid: {exc}") from exc
+    if not isinstance(payload, dict) or payload.get("scope") != (
+        "independent_durable_deletion_ledger"
+    ):
+        raise RestoreError("Unsupported independent deletion ledger format")
+    entries = payload.get("entries")
+    if not isinstance(entries, list):
+        raise RestoreError("Independent deletion ledger entries must be a list")
+    validated: list[dict[str, Any]] = []
+    for item in entries:
+        if not isinstance(item, dict) or not str(item.get("memory_id") or ""):
+            raise RestoreError("Independent deletion ledger contains invalid entry")
+        validated.append(dict(item))
+    return validated
+
+
+def _reconcile_restore_deletion_ledger(
+    config: Any,
+    db_type: str,
+    metadata_targets: dict[str, str],
+    control_store: ControlStore,
+    backup_entries: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Union backup ledger + current control ledger + restored tombstones.
+
+    The control ledger is independent from restored metadata, so deletions
+    performed after an older backup remain authoritative and are replayed back
+    into the restored metadata store (and later used to scrub Qdrant).
+    """
+    backup_added = control_store.merge_entries(list(backup_entries))
+    try:
+        if db_type == "sqlite":
+            auth = metadata_targets.get("auth")
+            if not auth:
+                raise RestoreError("Restored SQLite metadata target missing for deletion ledger")
+            from hippocampai.consistency.store import MutationStore
+
+            store: Any = MutationStore(auth)
+        else:
+            from hippocampai.consistency.postgres_store import PostgresMutationStore
+
+            store = PostgresMutationStore(config)
+        synced = control_store.sync_from_store(store)
+        reapplied = control_store.merge_into_store(store)
+    except RestoreError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise RestoreError(
+            "Deletion ledger replay after restore failed: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
+    ledger_entries = control_store.list_deletions()
+    return {
+        "backup_entries": len(backup_entries),
+        "backup_entries_added": backup_added,
+        "synced_from_restored_metadata": synced,
+        "reapplied_to_restored_metadata": reapplied,
+        "ledger_entries": len(ledger_entries),
+    }
+
+
 def restore_all_stores(
+    backup_dir: str | Path,
+    config: Any,
+    *,
+    qdrant_store: Any = None,
+    force: bool = False,
+    extra_sqlite: Optional[dict[str, str]] = None,
+    auth_path: Optional[str | Path] = None,
+    jobs_path: Optional[str | Path] = None,
+    graph_path: Optional[str | Path] = None,
+    staging_dir: Optional[str | Path] = None,
+    auto_rollback: bool = True,
+    resume: bool = False,
+    cache_store: Any = None,
+    cache_invalidator: Optional[Callable[[], Any]] = None,
+) -> dict[str, Any]:
+    """Acquire the cross-worker restore write barrier, then run staged restore."""
+    if not force:
+        raise RestoreError(
+            "Restoring multi-store durable state is destructive and requires explicit "
+            "force authorization; pass force=True (CLI: --force) after verifying the backup"
+        )
+    backup = Path(backup_dir).expanduser()
+    staging = (
+        Path(staging_dir).expanduser()
+        if staging_dir is not None
+        else _default_staging_dir(backup)
+    )
+    control_store = ControlStore.for_config(config)
+    adopt_key = str(staging.resolve())
+    barrier = control_store.acquire_write_barrier(
+        "restore",
+        scope=BARRIER_SCOPE,
+        metadata={
+            "operation": "restore",
+            "staging_dir": adopt_key,
+            "adopt_key": adopt_key,
+        },
+        ttl_seconds=900.0,
+        adopt=bool(resume),
+        adopt_key=adopt_key,
+    )
+    try:
+        return _restore_all_stores_impl(
+            backup_dir,
+            config,
+            qdrant_store=qdrant_store,
+            force=force,
+            extra_sqlite=extra_sqlite,
+            auth_path=auth_path,
+            jobs_path=jobs_path,
+            graph_path=graph_path,
+            staging_dir=staging_dir,
+            auto_rollback=auto_rollback,
+            resume=resume,
+            cache_store=cache_store,
+            cache_invalidator=cache_invalidator,
+        )
+    finally:
+        try:
+            control_store.release_write_barrier(barrier["barrier_id"], barrier["owner"])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Failed to release restore write barrier: %s", type(exc).__name__
+            )
+
+
+def _restore_all_stores_impl(
     backup_dir: str | Path,
     config: Any,
     *,
@@ -2482,9 +2670,17 @@ def restore_all_stores(
         else:
             current_stage = "post_restore_verify"
             _set_stage(journal, staging, "post_restore_verify", "running")
+            restore_control = ControlStore.for_config(config)
+            ledger_reconciliation = _reconcile_restore_deletion_ledger(
+                config,
+                preflight["db_type"],
+                metadata_targets,
+                restore_control,
+                preflight.get("deletion_ledger_entries", []),
+            )
             tombstone_ids = _restored_tombstone_ids(
                 config, preflight["db_type"], metadata_targets
-            )
+            ) | restore_control.deletion_ids()
             restored_collection_names = [
                 str(record["collection"]) for record, _source in qdrant_records
             ]
@@ -2543,6 +2739,7 @@ def restore_all_stores(
             verification = {
                 "verified": True,
                 "tombstone_scrub": tombstone_scrub,
+                "deletion_ledger": ledger_reconciliation,
                 "derived_state": derived_verification,
                 "stale_span_collections_purged": list(purge_candidates),
                 "qdrant_restored_states": qdrant_post_states,
@@ -2567,6 +2764,7 @@ def restore_all_stores(
             "cache_invalidation": cache_result,
             "cache_invalidated": bool(cache_result.get("cache_invalidated")),
             "post_restore_verification": verification,
+            "deletion_ledger": verification.get("deletion_ledger"),
             "staging_dir": str(staging),
             "restore_journal": str(_journal_path(staging)),
             "stages": [

@@ -9,6 +9,10 @@ class ConsistencyError(RuntimeError):
     """Base error for mutation consistency/versioning failures."""
 
 
+class WriteBarrierError(ConsistencyError):
+    """Raised when a coordinated backup/restore write barrier blocks a write."""
+
+
 class TombstonedMemoryError(ConsistencyError):
     """Raised when a mutation would resurrect a durably tombstoned memory."""
 

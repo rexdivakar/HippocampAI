@@ -8,6 +8,7 @@ import socket
 import uuid
 from typing import Any, Callable, Optional
 
+from hippocampai.consistency.control_store import ControlStore
 from hippocampai.consistency.errors import (
     OperationLeaseError,
     StaleOperationError,
@@ -33,17 +34,50 @@ class MemoryMutationCoordinator:
 
     def __init__(self, store: MutationStore) -> None:
         self.store = store
+        self.control_store = ControlStore.for_store(store)
+        # Bootstrap pre-existing metadata tombstones into the independent
+        # durable ledger and replay any ledger-only deletions after restore.
+        try:
+            self.control_store.sync_from_store(store)
+            self.control_store.merge_into_store(store)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Deletion ledger bootstrap failed (fail-visible): %s", exc)
 
     @property
     def enabled(self) -> bool:
         return True
 
+    def _ensure_writes_allowed(self) -> None:
+        self.control_store.ensure_writes_allowed()
+
+    def _record_deletion(
+        self,
+        *,
+        memory_id: str,
+        user_id: str,
+        reason: str,
+        operation_id: Optional[str] = None,
+        metadata: Optional[dict[str, Any]] = None,
+        deleted_at: Optional[Any] = None,
+    ) -> None:
+        # A durable tombstone must also be present in the independent ledger
+        # that survives metadata restores; propagate ledger failures instead of
+        # silently accepting a deletion that backups could resurrect.
+        self.control_store.record_deletion(
+            memory_id,
+            user_id,
+            reason,
+            operation_id=operation_id,
+            metadata=metadata,
+            deleted_at=deleted_at,
+        )
+
     def ensure_not_tombstoned(self, memory_id: str) -> None:
-        if self.store.is_tombstoned(memory_id):
+        if self.store.is_tombstoned(memory_id) or self.control_store.is_deleted(memory_id):
             raise TombstonedMemoryError(f"Memory {memory_id} is durably deleted")
 
     def is_tombstoned(self, memory_id: str) -> bool:
-        return self.store.is_tombstoned(memory_id)
+        return self.store.is_tombstoned(memory_id) or self.control_store.is_deleted(memory_id)
 
     @staticmethod
     def _new_owner() -> str:
@@ -66,7 +100,8 @@ class MemoryMutationCoordinator:
         lease_seconds: Optional[float] = None,
         batch_id: Optional[str] = None,
     ) -> tuple[MutationRecord, bool]:
-        return self.store.begin_operation(
+        self._ensure_writes_allowed()
+        record, created = self.store.begin_operation(
             user_id=user_id,
             memory_id=memory_id,
             operation=operation,
@@ -81,11 +116,22 @@ class MemoryMutationCoordinator:
             lease_seconds=lease_seconds,
             batch_id=batch_id,
         )
+        if tombstone_reason is not None:
+            self._record_deletion(
+                memory_id=str(memory_id),
+                user_id=str(user_id),
+                reason=str(tombstone_reason),
+                operation_id=record.operation_id,
+                metadata=tombstone_metadata or {},
+                deleted_at=record.created_at,
+            )
+        return record, created
 
     def begin_create_many(
         self, requests: list[dict[str, Any]]
     ) -> list[MutationRecord]:
         """Reserve create operations in one batch when the store supports it."""
+        self._ensure_writes_allowed()
         memory_ids = [str(request["memory_id"]) for request in requests if request]
         tombstone_lookup = getattr(self.store, "get_tombstoned_ids_among", None)
         if memory_ids and callable(tombstone_lookup):
@@ -136,6 +182,7 @@ class MemoryMutationCoordinator:
         self, completions: list[dict[str, Any]]
     ) -> list[Optional[MutationRecord]]:
         """Complete many leased operations in one batch when supported."""
+        self._ensure_writes_allowed()
         batch_fn = getattr(self.store, "complete_operations_batch", None)
         if (
             getattr(self.store, "batch_mutations_supported", False)
@@ -160,6 +207,7 @@ class MemoryMutationCoordinator:
         owner: Optional[str] = None,
         lease_seconds: float = 60.0,
     ) -> Optional[MutationRecord]:
+        self._ensure_writes_allowed()
         return self.store.claim_operation(
             operation_id, owner or self._new_owner(), lease_seconds=lease_seconds
         )
@@ -172,6 +220,7 @@ class MemoryMutationCoordinator:
         fencing_token: int,
         lease_seconds: float = 60.0,
     ) -> Optional[MutationRecord]:
+        self._ensure_writes_allowed()
         return self.store.renew_lease(
             operation_id, owner, fencing_token, lease_seconds=lease_seconds
         )
@@ -185,6 +234,7 @@ class MemoryMutationCoordinator:
         fencing_token: Optional[int] = None,
         owner: Optional[str] = None,
     ) -> Optional[MutationRecord]:
+        self._ensure_writes_allowed()
         return self.store.complete_operation(
             operation_id,
             result,
@@ -202,6 +252,7 @@ class MemoryMutationCoordinator:
         fencing_token: Optional[int] = None,
         owner: Optional[str] = None,
     ) -> Optional[MutationRecord]:
+        self._ensure_writes_allowed()
         return self.store.fail_operation(
             operation_id,
             error,
@@ -217,6 +268,7 @@ class MemoryMutationCoordinator:
         limit: int = 100,
     ) -> dict[str, Any]:
         """Replay pending outbox operations; never resurrect tombstoned memories."""
+        self._ensure_writes_allowed()
         result: dict[str, Any] = {
             "enabled": True,
             "checked": 0,
@@ -365,7 +417,18 @@ class MemoryMutationCoordinator:
     def tombstone(
         self, memory_id: str, user_id: str, reason: str = "deleted", **kwargs: Any
     ) -> TombstoneRecord:
-        return self.store.add_tombstone(memory_id, user_id, reason, **kwargs)
+        self._ensure_writes_allowed()
+        record = self.store.add_tombstone(memory_id, user_id, reason, **kwargs)
+        metadata = kwargs.get("metadata")
+        self._record_deletion(
+            memory_id=str(memory_id),
+            user_id=str(user_id),
+            reason=str(reason),
+            operation_id=record.operation_id,
+            metadata=metadata if isinstance(metadata, dict) else {},
+            deleted_at=record.deleted_at,
+        )
+        return record
 
     def get_tombstone(self, memory_id: str) -> Optional[TombstoneRecord]:
         return self.store.get_tombstone(memory_id)

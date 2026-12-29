@@ -1528,8 +1528,9 @@ class MutationStore:
         *,
         operation_id: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None,
+        deleted_at: Optional[datetime] = None,
     ) -> TombstoneRecord:
-        now_iso = _iso(_utcnow())
+        now_iso = _iso(deleted_at) if deleted_at is not None else _iso(_utcnow())
         with self._connect() as conn:
             conn.execute(
                 """

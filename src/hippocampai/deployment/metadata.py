@@ -23,6 +23,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from hippocampai.consistency.control_store import CONTROL_SCHEMA_NAME
+
 logger = logging.getLogger(__name__)
 
 BASELINE_VERSION = "0001"
@@ -956,6 +958,7 @@ def backup_postgres_metadata(config: Any, output_dir: str | Path) -> dict[str, A
             "--format=custom",
             "--no-owner",
             "--no-privileges",
+            f"--exclude-schema={CONTROL_SCHEMA_NAME}",
             "--file",
             str(dump_path),
         ]
@@ -1166,6 +1169,75 @@ def invalidate_derived_sqlite_state(
     return result
 
 
+def _reconcile_sqlite_deletion_ledger_after_restore(auth_path: str | Path) -> dict[str, Any]:
+    """Merge restored tombstones with the independent control ledger and replay.
+
+    If no independent control DB exists for this auth path, no ledger was ever
+    recorded and reconciliation is a no-op (backward compatible with legacy
+    metadata-only backups).
+    """
+    try:
+        from hippocampai.consistency.control_store import (
+            ControlStore,
+            resolve_control_db_path,
+        )
+        from hippocampai.consistency.store import MutationStore
+    except Exception as exc:  # noqa: BLE001
+        raise RestoreError(
+            f"Cannot load independent deletion ledger support: {type(exc).__name__}: {exc}"
+        ) from exc
+    control_path = resolve_control_db_path(auth_path=auth_path)
+    if not control_path or not Path(control_path).exists():
+        return {
+            "enabled": False,
+            "control_db_path": str(control_path) if control_path else None,
+            "ledger_entries": 0,
+            "reapplied_to_restored_metadata": 0,
+        }
+    try:
+        control = ControlStore(sqlite_path=control_path, db_type="sqlite")
+        conn = sqlite3.connect(str(auth_path))
+        try:
+            table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_tombstones'"
+            ).fetchone()
+            if table is not None:
+                rows = conn.execute(
+                    "SELECT memory_id, user_id, reason, operation_id, metadata, deleted_at "
+                    "FROM memory_tombstones"
+                ).fetchall()
+                existing_entries = [
+                    {
+                        "memory_id": str(row[0]),
+                        "user_id": str(row[1]),
+                        "reason": str(row[2]),
+                        "operation_id": row[3],
+                        "metadata": json.loads(row[4]) if row[4] else {},
+                        "deleted_at": row[5],
+                    }
+                    for row in rows
+                ]
+                control.merge_entries(existing_entries)
+        finally:
+            conn.close()
+        store = MutationStore(str(auth_path))
+        reapplied = control.merge_into_store(store)
+        ledger_entries = len(control.list_deletions())
+        return {
+            "enabled": True,
+            "control_db_path": str(control_path),
+            "ledger_entries": ledger_entries,
+            "reapplied_to_restored_metadata": reapplied,
+        }
+    except RestoreError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise RestoreError(
+            "Independent deletion ledger replay after metadata restore failed: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
+
+
 def restore_metadata(
     backup_dir: str | Path,
     auth_path: str | Path,
@@ -1289,11 +1361,13 @@ def restore_metadata(
         lexical_path=extra_targets.get("lexical"),
         span_state_path=extra_targets.get("span_state"),
     )
+    deletion_ledger = _reconcile_sqlite_deletion_ledger_after_restore(auth_path)
     return {
         "restored": restored,
         "pre_restore_backups": pre_restore,
         "source_backup": str(backup),
         "derived_state_invalidated": derived_invalidation,
+        "deletion_ledger": deletion_ledger,
         "schema_version": next(
             (entry.get("schema_version") for entry in entries if entry.get("kind") == "auth"),
             None,

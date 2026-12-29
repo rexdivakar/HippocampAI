@@ -1,5 +1,10 @@
 """Durable mutation coordination for memory consistency."""
 
+from hippocampai.consistency.control_store import (
+    BARRIER_SCOPE,
+    ControlStore,
+    resolve_control_db_path,
+)
 from hippocampai.consistency.coordinator import MemoryMutationCoordinator
 from hippocampai.consistency.errors import (
     BatchPartialFailureError,
@@ -9,6 +14,7 @@ from hippocampai.consistency.errors import (
     StaleOperationError,
     TombstonedMemoryError,
     VersionConflictError,
+    WriteBarrierError,
 )
 from hippocampai.consistency.forgetting import (
     DELETION_STAGES,
@@ -33,8 +39,10 @@ from hippocampai.consistency.store import (
 )
 
 __all__ = [
+    "BARRIER_SCOPE",
     "BatchPartialFailureError",
     "ConsistencyError",
+    "ControlStore",
     "DELETION_STAGES",
     "DeletionMode",
     "DeletionWorkflowError",
@@ -53,6 +61,8 @@ __all__ = [
     "TombstoneRecord",
     "TombstonedMemoryError",
     "VersionConflictError",
+    "WriteBarrierError",
+    "resolve_control_db_path",
     "create_lifecycle_state_store",
     "create_mutation_store",
     "request_hash",

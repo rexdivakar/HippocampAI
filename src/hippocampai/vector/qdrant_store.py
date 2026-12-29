@@ -868,12 +868,14 @@ class QdrantStore:
                 "points": 0,
                 "state_sha256": hashlib.sha256(empty).hexdigest(),
             }
-        records: list[str] = []
+        page_count = 0
+        digest_sum = 0
+        modulus = 1 << 256
         offset: Any = None
         while True:
             results, next_offset = self.client.scroll(
                 collection_name=collection_name,
-                limit=512,
+                limit=256,
                 offset=offset,
                 with_payload=True,
                 with_vectors=True,
@@ -884,18 +886,29 @@ class QdrantStore:
                     "payload": _canonical_state_value(record.payload or {}),
                     "vector": _canonical_state_value(record.vector),
                 }
-                records.append(
-                    json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str)
-                )
+                encoded = json.dumps(
+                    canonical,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    default=str,
+                ).encode("utf-8")
+                digest_sum = (
+                    digest_sum + int.from_bytes(hashlib.sha256(encoded).digest(), "big")
+                ) % modulus
+                page_count += 1
+            results = []  # release page before fetching the next bounded page
             if next_offset is None or not results:
-                break
+                # ``results`` was cleared after processing; rely on next_offset
+                # to determine completion (Qdrant returns None on last page).
+                if next_offset is None:
+                    break
             offset = next_offset
-        records.sort()
         body = json.dumps(
             {
                 "collection": collection_name,
                 "exists": True,
-                "records": records,
+                "points": page_count,
+                "record_digest_sum": f"{digest_sum:064x}",
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -903,7 +916,7 @@ class QdrantStore:
         return {
             "collection": collection_name,
             "exists": True,
-            "points": len(records),
+            "points": page_count,
             "state_sha256": hashlib.sha256(body).hexdigest(),
         }
 
