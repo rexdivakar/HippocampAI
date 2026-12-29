@@ -197,8 +197,6 @@ class _SQLiteConnection:
             raise RuntimeError("SQLite connection is closed")
         cursor = await self._conn.execute(sql, params)
         row = await cursor.fetchone()
-        if self._is_mutation(sql) and not self._in_transaction:
-            await self._conn.commit()
         if row is None or cursor.description is None:
             return None
         return _SQLiteRecord(_row_to_dict(cursor.description, row))
@@ -210,8 +208,6 @@ class _SQLiteConnection:
             raise RuntimeError("SQLite connection is closed")
         cursor = await self._conn.execute(sql, params)
         rows = await cursor.fetchall()
-        if self._is_mutation(sql) and not self._in_transaction:
-            await self._conn.commit()
         if not rows or cursor.description is None:
             return []
         return [_SQLiteRecord(_row_to_dict(cursor.description, row)) for row in rows]
@@ -222,8 +218,6 @@ class _SQLiteConnection:
         if self._conn is None:
             raise RuntimeError("SQLite connection is closed")
         cursor = await self._conn.execute(sql, params)
-        if not self._in_transaction:
-            await self._conn.commit()
         rowcount = cursor.rowcount if cursor.rowcount is not None and cursor.rowcount >= 0 else 0
         first = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
         if first == "INSERT":
@@ -236,17 +230,24 @@ class _SQLiteConnection:
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
-        """Transaction context manager matching asyncpg's conn.transaction()."""
+        """Transaction context manager matching asyncpg's conn.transaction().
+
+        The underlying aiosqlite connection runs in autocommit mode so a
+        single mutation statement never leaves a write transaction open across
+        an ``await`` that could stall synchronous durable-write connections on
+        the event loop; explicit multi-statement transactions issue BEGIN here.
+        """
         if self._in_transaction:
             raise RuntimeError("Nested SQLite transactions are not supported by this adapter")
+        if self._conn is None:
+            raise RuntimeError("SQLite connection is closed")
+        await self._conn.execute("BEGIN")
         self._in_transaction = True
         try:
             yield
-            if self._conn is not None:
-                await self._conn.commit()
+            await self._conn.commit()
         except Exception:
-            if self._conn is not None:
-                await self._conn.rollback()
+            await self._conn.rollback()
             raise
         finally:
             self._in_transaction = False
@@ -271,7 +272,11 @@ class _SQLitePool:
             if db_dir:
                 os.makedirs(db_dir, mode=0o700, exist_ok=True)
 
-        conn = await aiosqlite.connect(self._db_path)
+        # Autocommit mode: individual mutation statements commit inside the
+        # aiosqlite worker thread atomically, avoiding a pending write lock
+        # held across the event loop between execute() and commit(). Explicit
+        # multi-statement transactions still issue BEGIN/COMMIT in transaction().
+        conn = await aiosqlite.connect(self._db_path, isolation_level=None)
         try:
             await conn.execute("PRAGMA journal_mode=WAL")
             await conn.execute("PRAGMA foreign_keys=ON")

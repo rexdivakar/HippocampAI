@@ -18,7 +18,6 @@ import json
 import os
 import threading
 from collections import defaultdict, deque
-from typing import Any
 
 try:
     from locust import HttpUser, between, task
@@ -28,15 +27,16 @@ except ImportError:  # pragma: no cover - optional external load-test dependency
     task = None  # type: ignore[assignment]
 
 
-def _task(function: Any = None, weight: int = 1) -> Any:
-    def decorator(fn: Any) -> Any:
-        if task is not None:
-            return task(weight)(fn)  # type: ignore[no-untyped-call]
-        return fn
-
+def _task(function=None, weight: int = 1):
+    # Locust's ``task`` is ``@task`` for weight 1 and ``@task(weight)`` for a
+    # weighted task; it returns the original function with the weight attached.
+    if task is None:
+        if function is None:
+            return lambda fn: fn
+        return function
     if function is None:
-        return decorator
-    return decorator(function)
+        return task(weight)  # type: ignore[no-untyped-call,no-any-return]
+    return task(function)  # type: ignore[no-untyped-call,no-any-return]
 
 
 class MemoryRecallUser(HttpUser):  # type: ignore[misc]
