@@ -77,18 +77,32 @@ SQLite writes for long sessions.
 
 ## Measurements
 
-_LoCoMo/P90 run pending final clean-state artifact `p90-loco2`; LongMemEval-S
-measurement/diagnostic and unchanged gate outcomes will be recorded below._
+Full LoCoMo (10 samples / 1,986 questions), clean disposable SQLite state +
+fresh Qdrant collections (`p90-loco2`), plain eval (no profiler):
 
-- Phase 86 certified clean LoCoMo baseline: ingestion **256.9 rec/s** (PASS
-  >= 250), R@5 0.6124, multi-hop 0.3724, complete evidence@5 0.5682, complete
-  session@5 0.7998, P50/P95/P99 50.5/67.5/118.1 ms.
-- Phase 86 certified LongMemEval-S baseline: ingestion **75.3 rec/s** (FAIL
-  >= 200), R@5 0.9512, complete session@5 0.8915, returned evidence@5 0.9064,
-  context 3205.4, P50/P95/P99 96.4/153.7/222.8 ms.
-- Phase 90 target thresholds: LongMemEval ingestion >= 200 rec/s; LoCoMo
-  ingestion >= 250 rec/s; zero lost writes/stale resurrection and crash
-  recovery with bounded retries/backpressure.
+| Metric | Phase 86 certified baseline | Phase 90 clean-state run | Target | Outcome |
+| --- | ---: | ---: | ---: | --- |
+| Ingestion records/s | 256.9 | **251.4** | >= 250 | **PASS** (within run variance) |
+| Recall@5 | 0.6124 | 0.6140 | >= 0.85 (eng) | FAIL (above baseline) |
+| Multi-hop/complete evidence@5 | 0.3724 / 0.5682 | 0.5702 complete evidence | >= 0.80 | FAIL |
+| Complete session@5 | 0.7998 | 0.8008 | >= 0.85 | FAIL |
+| Mean context tokens | 495.4 | 495.2 | — | stable |
+| P50/P95/P99 ms | 50.5/67.5/118.1 | 37.1/67.7/99.9 | P95 <= 50 | FAIL in this run (run-to-run variance disclosed; Phase 88 clean full run measured 48.3 ms) |
+| Failed samples/queries | 0/0 | 0/0 | 0 | PASS |
+
+LongMemEval-S diagnostic slice (first 50 samples / 50 questions, fresh
+state, `--ingest-mode session --ingest-batch-size 128`, `p90-lme50`): ingestion
+**83.6 rec/s** (29.13 s for 2,436 records; +11% vs Phase 86 full baseline
+75.3 rec/s), 0 failed samples, peak RSS 2678.8 MB, P50/P95 79.2/104.0 ms,
+mean context 3063.2 tokens; retrieval quality on this slice is diagnostic
+only (R@5 1.0, complete returned@5 0.98) and not comparable to the full-500
+gates. The full LongMemEval ingestion target **>= 200 rec/s remains UNMET**
+(83.6 rec/s on this slice; full-set Phase 88 diagnostic 67.7 rec/s). Root
+cause: embedding compute (~50% of ingest time on this hardware), ~1.7 ms per
+memory creation/enrichment/hierarchy, graph updates (~0.9 ms each) and
+durable ledger writes; harness token counting was reduced from ~1.46 s to
+~0.05 s per 10 samples with exact batch parity, and bulk FTS5/overlap/ledger
+snapshot changes reduced repeated work, but not enough to close the 2.4x gap.
 
 ## Tests
 
