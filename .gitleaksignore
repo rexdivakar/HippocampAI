@@ -97,3 +97,6 @@ f2517f36bd907481d3043f663f9e121c00624eab:docs/benchmarks/phase92-benchmarks/base
 32e034e4eced5bc9bb21659d54b7f8eacd0e5212:docs/benchmarks/phase92-benchmarks/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2657
 32e034e4eced5bc9bb21659d54b7f8eacd0e5212:docs/benchmarks/phase92-benchmarks/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:2921
 32e034e4eced5bc9bb21659d54b7f8eacd0e5212:docs/benchmarks/phase92-benchmarks/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:3074
+
+# Phase 95: verified non-secret token-counter label variable in assembler (not a credential).
+29dcf31ddb54c613f24f6d00a6c34b0e0462bd81:src/hippocampai/context/assembler.py:generic-api-key:132
