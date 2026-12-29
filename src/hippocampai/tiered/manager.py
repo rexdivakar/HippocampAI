@@ -99,7 +99,16 @@ class TieredStorageManager:
                 current_tier = self.get_tier(memory)
                 target_tier = self._calculate_target_tier(memory)
 
-                if target_tier.value > current_tier.value:
+                # StorageTier enum values are names ("hot"/"warm"/...), so
+                # lexicographic string comparison would treat "frozen" < "hot"
+                # as a promotion. Compare explicit lifecycle order instead.
+                tier_rank = {
+                    StorageTier.HOT: 0,
+                    StorageTier.WARM: 1,
+                    StorageTier.COLD: 2,
+                    StorageTier.FROZEN: 3,
+                }
+                if tier_rank[target_tier] > tier_rank[current_tier]:
                     # Demote to colder tier
                     try:
                         self._demote_memory(memory, target_tier)
@@ -112,7 +121,7 @@ class TieredStorageManager:
                     except Exception as e:
                         stats.errors.append(f"Demote {memory.id}: {e}")
 
-                elif target_tier.value < current_tier.value:
+                elif tier_rank[target_tier] < tier_rank[current_tier]:
                     # Promote to hotter tier (due to recent access)
                     try:
                         self._promote_memory(memory, target_tier)

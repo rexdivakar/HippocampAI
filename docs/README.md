@@ -102,6 +102,7 @@ not current status claims.
 - [Phase 95 cache and context correctness](PHASE95_CACHE_CONTEXT.md)
 - [Phase 96 retrieval and ingestion performance](PHASE96_RETRIEVAL_PERFORMANCE.md)
 - [Phase 97 external load generators and scale tiers](PHASE97_LOAD_TESTING.md)
+- [Phase 98 coverage additions and retrieval quality diagnosis](PHASE98_COVERAGE_RETRIEVAL.md)
 - [Phase 62–70 certification narrative](PHASE62_70_CERTIFICATION.md)
 - [Master implementation checklist](MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md)
 - [Historical phase reports archive](archive/README.md)
