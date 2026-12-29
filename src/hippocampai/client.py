@@ -868,6 +868,19 @@ class MemoryClient:
             self._deletion_workflows = workflows
         return workflows
 
+    def _ensure_write_barrier_open(self) -> None:
+        """Fail writes while a coordinated backup/restore barrier is active."""
+        coordinator = getattr(self, "mutation_coordinator", None)
+        control = getattr(coordinator, "control_store", None) if coordinator is not None else None
+        if control is None:
+            control = getattr(self, "_write_barrier_control_store", None)
+            if control is None:
+                from hippocampai.consistency.control_store import ControlStore
+
+                control = ControlStore.for_config(self.config)
+                self._write_barrier_control_store = control
+        control.ensure_writes_allowed()
+
     @staticmethod
     def _mutation_owner(prefix: str = "client") -> str:
         return f"{socket.gethostname()}:{os.getpid()}:{prefix}:{uuid4().hex[:12]}"
@@ -1391,6 +1404,7 @@ class MemoryClient:
             raise ValueError(
                 f"Memory text exceeds configured maximum of {max_text_chars} characters"
             )
+        self._ensure_write_barrier_open()
         trace_id = self.telemetry.start_trace(
             operation=OperationType.REMEMBER,
             user_id=user_id,
@@ -2273,6 +2287,7 @@ class MemoryClient:
             raise ValueError(
                 f"Memory text exceeds configured maximum of {max_text_chars} characters"
             )
+        self._ensure_write_barrier_open()
         trace_id = self.telemetry.start_trace(
             operation=OperationType.UPDATE,
             user_id="system",
@@ -2864,6 +2879,7 @@ class MemoryClient:
             memory_id=memory_id,
         )
         mode = deletion_mode or DeletionMode.from_reason(reason)
+        self._ensure_write_barrier_open()
         try:
             coordinator = getattr(self, "mutation_coordinator", None)
             if coordinator is not None and coordinator.is_tombstoned(memory_id):
@@ -3163,6 +3179,7 @@ class MemoryClient:
         """
         if not user_id:
             raise ValueError("user_id is required")
+        self._ensure_write_barrier_open()
         memory_ids: set[str] = set()
         for collection in (self.config.collection_facts, self.config.collection_prefs):
             try:
@@ -4286,6 +4303,7 @@ class MemoryClient:
         """
         if not memories:
             return []
+        self._ensure_write_barrier_open()
         trace_id = self.telemetry.start_trace(
             operation=OperationType.REMEMBER,
             user_id=user_id,

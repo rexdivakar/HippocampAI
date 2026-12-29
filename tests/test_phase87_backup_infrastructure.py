@@ -60,6 +60,7 @@ def _reset_pg(pg_config: SimpleNamespace) -> None:
         with conn.cursor() as cur:
             cur.execute("DROP SCHEMA IF EXISTS public CASCADE")
             cur.execute("CREATE SCHEMA public")
+            cur.execute("DROP SCHEMA IF EXISTS hippocampai_control CASCADE")
     finally:
         conn.close()
 

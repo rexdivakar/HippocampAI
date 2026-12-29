@@ -89,6 +89,7 @@ is configured through `REDIS_URL` / `Config(redis_url=...)` and is not a
 | `CORS_ORIGINS` | `cors_origins` | list[str] | `["http://localhost:3000", "http://localhost:81", "http://localhost:5173"]` |  |
 | `BM25_BACKEND` | `bm25_backend` | str | `auto` |  |
 | `LEXICAL_DB_PATH` | `lexical_db_path` | Optional[str] | `None` |  |
+| `CONTROL_DB_PATH` | `control_db_path` | Optional[str] | `None` |  |
 | `LEXICAL_CACHE_KIB` | `lexical_cache_kib` | int | `32768` | Ge(ge=64); Le(le=262144) |
 | `ENABLE_SPAN_VECTORS` | `enable_span_vectors` | bool | `false` |  |
 | `SPAN_VECTOR_BACKEND` | `span_vector_backend` | Literal['qdrant', 'sqlite'] | `qdrant` |  |

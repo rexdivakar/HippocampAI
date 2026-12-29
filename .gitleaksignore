@@ -85,3 +85,15 @@ f2517f36bd907481d3043f663f9e121c00624eab:docs/benchmarks/phase92-benchmarks/base
 f2517f36bd907481d3043f663f9e121c00624eab:docs/benchmarks/phase92-benchmarks/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2657
 f2517f36bd907481d3043f663f9e121c00624eab:docs/benchmarks/phase92-benchmarks/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:2921
 f2517f36bd907481d3043f663f9e121c00624eab:docs/benchmarks/phase92-benchmarks/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:3074
+
+# Phase 92 squash-merge commit 32e034e: same verified non-secret token-counting
+# provenance strings (`token_counter_method` / `context_token_counting`); no
+# credentials are present in these JSON artifacts.
+32e034e4eced5bc9bb21659d54b7f8eacd0e5212:docs/benchmarks/phase92-benchmarks/additional_beir/beir_nfcorpus_bm25_metrics.json:generic-api-key:482
+32e034e4eced5bc9bb21659d54b7f8eacd0e5212:docs/benchmarks/phase92-benchmarks/baselines/beir_scifact_bm25_metrics.json:generic-api-key:482
+32e034e4eced5bc9bb21659d54b7f8eacd0e5212:docs/benchmarks/phase92-benchmarks/memoryagentbench/mab_conflict_resolution_bm25_metrics.json:generic-api-key:1001
+32e034e4eced5bc9bb21659d54b7f8eacd0e5212:docs/benchmarks/phase92-benchmarks/memoryagentbench/mab_conflict_resolution_bm25_metrics.json:generic-api-key:1154
+32e034e4eced5bc9bb21659d54b7f8eacd0e5212:docs/benchmarks/phase92-benchmarks/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2504
+32e034e4eced5bc9bb21659d54b7f8eacd0e5212:docs/benchmarks/phase92-benchmarks/baselines/locomo_bm25_turn_metrics.json:generic-api-key:2657
+32e034e4eced5bc9bb21659d54b7f8eacd0e5212:docs/benchmarks/phase92-benchmarks/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:2921
+32e034e4eced5bc9bb21659d54b7f8eacd0e5212:docs/benchmarks/phase92-benchmarks/baselines/longmemeval_bm25_session_metrics.json:generic-api-key:3074
