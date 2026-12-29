@@ -452,8 +452,99 @@ class PersistentLexicalStore:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                for doc_id, text, payload in docs:
-                    self._upsert_locked(user_id, collection, doc_id, text, payload)
+                # Bulk fast path for fresh-append batches (common ingestion
+                # shape): avoid per-document MAX(rowid)/existing probes and
+                # group FTS5 posting/identifier inserts into executemany calls.
+                bulk_ok = True
+                if self.max_documents > 0:
+                    max_row = self._conn.execute(
+                        "SELECT MAX(rowid) AS max_rowid FROM lexical_docs"
+                    ).fetchone()
+                    max_rowid = int(max_row["max_rowid"] or 0) if max_row else 0
+                    if max_rowid + len(docs) > self.max_documents:
+                        bulk_ok = False
+                if not bulk_ok:
+                    for doc_id, text, payload in docs:
+                        self._upsert_locked(user_id, collection, doc_id, text, payload)
+                    self._conn.commit()
+                    return
+                unique_ids = list(dict.fromkeys(str(doc_id) for doc_id, _text, _payload in docs))
+                existing_ids: set[str] = set()
+                for start in range(0, len(unique_ids), 400):
+                    chunk = unique_ids[start : start + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = self._conn.execute(
+                        f"SELECT doc_id FROM lexical_docs "
+                        f"WHERE user_id = ? AND collection = ? AND doc_id IN ({placeholders})",
+                        (user_id, collection, *chunk),
+                    ).fetchall()
+                    existing_ids.update(str(row["doc_id"]) for row in rows)
+                now = self._now()
+                tenant_token = _tenant_token(user_id, collection)
+                exact_rows: list[tuple[int, str, str]] = []
+                stem_rows: list[tuple[int, str, str]] = []
+                identifier_rows: list[tuple[str, str, str, str]] = []
+                seen_new: set[str] = set()
+                for raw_doc_id, text, payload in docs:
+                    doc_id = str(raw_doc_id)
+                    if doc_id in existing_ids or doc_id in seen_new:
+                        self._upsert_locked(user_id, collection, doc_id, text, payload)
+                        if doc_id not in existing_ids:
+                            seen_new.add(doc_id)
+                        continue
+                    session_value = (
+                        payload.get("session_id") if isinstance(payload, dict) else None
+                    )
+                    session_id = (
+                        str(session_value)
+                        if isinstance(session_value, str) and session_value
+                        else None
+                    )
+                    payload_json = (
+                        json.dumps(_snapshot_payload(payload, text), default=str)
+                        if payload is not None
+                        else None
+                    )
+                    cur = self._conn.execute(
+                        "INSERT INTO lexical_docs "
+                        "(user_id, collection, doc_id, text, payload, tenant_token, session_id, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            user_id,
+                            collection,
+                            doc_id,
+                            text,
+                            payload_json,
+                            tenant_token,
+                            session_id,
+                            now,
+                        ),
+                    )
+                    rowid = int(cur.lastrowid or 0)
+                    seen_new.add(doc_id)
+                    exact_rows.append((rowid, text, tenant_token))
+                    stem_rows.append((rowid, text, tenant_token))
+                    identifiers = extract_identifiers(text)
+                    if identifiers:
+                        identifier_rows.extend(
+                            (identifier, user_id, collection, doc_id)
+                            for identifier in identifiers
+                        )
+                if exact_rows:
+                    self._conn.executemany(
+                        "INSERT INTO lexical_fts(rowid, text, tenant_token) VALUES (?, ?, ?)",
+                        exact_rows,
+                    )
+                    self._conn.executemany(
+                        "INSERT INTO lexical_fts_stem(rowid, text, tenant_token) VALUES (?, ?, ?)",
+                        stem_rows,
+                    )
+                if identifier_rows:
+                    self._conn.executemany(
+                        "INSERT OR IGNORE INTO lexical_identifiers "
+                        "(identifier, user_id, collection, doc_id) VALUES (?, ?, ?, ?)",
+                        identifier_rows,
+                    )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
