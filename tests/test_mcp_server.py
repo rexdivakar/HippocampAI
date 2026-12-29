@@ -123,6 +123,7 @@ def test_lists_core_tools_without_exposing_user_id(fake):
     assert {tool.name for tool in tools} == {
         "remember",
         "recall",
+        "assemble_context",
         "get_memories",
         "get_memory",
         "update_memory",

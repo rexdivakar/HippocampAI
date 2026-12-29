@@ -1222,12 +1222,14 @@ def _reconcile_sqlite_deletion_ledger_after_restore(auth_path: str | Path) -> di
             conn.close()
         store = MutationStore(str(auth_path))
         reapplied = control.merge_into_store(store)
+        cache_generation = control.bump_cache_generation("query")
         ledger_entries = len(control.list_deletions())
         return {
             "enabled": True,
             "control_db_path": str(control_path),
             "ledger_entries": ledger_entries,
             "reapplied_to_restored_metadata": reapplied,
+            "cache_generation": cache_generation,
         }
     except RestoreError:
         raise

@@ -93,6 +93,49 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 PresetType = Literal["local", "cloud", "production", "development"]
+_CACHE_CONTENT_FIELDS = (
+    "text",
+    "user_id",
+    "session_id",
+    "type",
+    "importance",
+    "confidence",
+    "tags",
+    "metadata",
+    "expires_at",
+)
+
+
+def _canonical_cache_content(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            str(key): _canonical_cache_content(item)
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        }
+    if isinstance(value, (list, tuple)):
+        return [_canonical_cache_content(item) for item in value]
+    if isinstance(value, set):
+        return sorted(
+            (_canonical_cache_content(item) for item in value),
+            key=lambda item: json.dumps(item, sort_keys=True, default=str),
+        )
+    if hasattr(value, "value") and not isinstance(value, (str, int, float, bool)):
+        return _canonical_cache_content(getattr(value, "value"))
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).hex()
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, (str, int, bool)) or value is None:
+        return value
+    return str(value)
+
+
+def _cache_content_version(data: dict[str, Any], fields: tuple[str, ...]) -> str:
+    selected = {field: _canonical_cache_content(data.get(field)) for field in fields}
+    encoded = json.dumps(
+        selected, sort_keys=True, separators=(",", ":"), default=str
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _apply_config_overrides(
@@ -1570,6 +1613,7 @@ class MemoryClient:
         k: int,
         filters: Optional[dict[str, Any]],
         durable_version: float,
+        cache_generation: int = 0,
     ) -> Optional[str]:
         if durable_version <= 0:
             return None
@@ -1584,6 +1628,7 @@ class MemoryClient:
             "enable_reranking": bool(getattr(self.config, "enable_reranking", True)),
             "weights": self.config.get_weights(),
             "version": durable_version,
+            "cache_generation": int(cache_generation),
         }
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode()
@@ -1674,6 +1719,8 @@ class MemoryClient:
                 or payload.get("user_id") != user_id
                 or payload.get("user_id") != memory.user_id
                 or payload.get("session_id") != memory.session_id
+                or payload.get("text") != memory.text
+                or "text" not in payload
             ):
                 return False
             mem_type = memory.type.value if hasattr(memory.type, "value") else str(memory.type)
@@ -1693,6 +1740,20 @@ class MemoryClient:
             if live_expires is not None and parse_iso_datetime(
                 str(live_expires)
             ) != parse_iso_datetime(str(cached_expires)):
+                return False
+            try:
+                memory_dump = memory.model_dump(mode="json")
+            except Exception:  # noqa: BLE001 - unvalidatable cached memory fails closed
+                return False
+            # Content version: compare all content-bearing fields present on the
+            # live payload against the cached memory snapshot (independent of
+            # updated_at timestamps, which out-of-band edits can omit/reuse).
+            live_fields = tuple(
+                field for field in _CACHE_CONTENT_FIELDS if field in payload
+            )
+            if live_fields and _cache_content_version(
+                payload, live_fields
+            ) != _cache_content_version(memory_dump, live_fields):
                 return False
         return True
 
@@ -1729,6 +1790,7 @@ class MemoryClient:
         )
 
         durable_version = 0.0
+        cache_generation = 0
         query_cache_key: Optional[str] = None
         try:
             # Rebuild BM25 if needed (sync client is single-process; no Redis
@@ -1739,8 +1801,20 @@ class MemoryClient:
                     durable_version = float(coordinator.store.get_user_write_version(user_id))
                 except Exception:  # noqa: BLE001
                     durable_version = 0.0
+                control_store = getattr(coordinator, "control_store", None)
+                if control_store is not None:
+                    try:
+                        cache_generation = int(control_store.get_cache_generation("query"))
+                    except Exception:  # noqa: BLE001
+                        cache_generation = 0
             query_cache_key = self._sync_query_cache_key(
-                query, user_id, session_id, k, filters, durable_version
+                query,
+                user_id,
+                session_id,
+                k,
+                filters,
+                durable_version,
+                cache_generation,
             )
             if query_cache_key is not None:
                 cached_results = self._sync_query_cache_get(query_cache_key, user_id=user_id)

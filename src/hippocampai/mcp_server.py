@@ -51,9 +51,17 @@ ENV_TRANSPORT = "MCP_TRANSPORT"
 ENV_HOST = "MCP_HOST"
 ENV_PORT = "MCP_PORT"
 TOOL_NAMES = frozenset(
-    {"remember", "recall", "get_memories", "get_memory", "update_memory", "delete_memory"}
+    {
+        "remember",
+        "recall",
+        "assemble_context",
+        "get_memories",
+        "get_memory",
+        "update_memory",
+        "delete_memory",
+    }
 )
-READ_ONLY_TOOLS = frozenset({"recall", "get_memories", "get_memory"})
+READ_ONLY_TOOLS = frozenset({"recall", "assemble_context", "get_memories", "get_memory"})
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -127,6 +135,15 @@ class RecallResult(BaseModel):
         description="Reminders triggered by this query. They are not stored memories, so "
         "they have no id and cannot be updated or deleted."
     )
+
+
+class ContextResult(BaseModel):
+    """Hard-budgeted ready-to-use context assembled for an LLM prompt."""
+
+    context: str
+    citations: list[str]
+    token_count: int
+    item_count: int
 
 
 class DeleteResult(BaseModel):
@@ -291,6 +308,42 @@ def build_server(
             record = MemoryRecord.from_memory(result.memory)
             memories.append(RecalledMemory(**record.model_dump(), score=result.score))
         return RecallResult(memories=memories, reminders=reminders)
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+    def assemble_context(
+        query: Annotated[str, Field(min_length=1, description="What context to assemble.")],
+        token_budget: Annotated[
+            int, Field(ge=100, le=100000, description="Hard maximum output token budget.")
+        ] = 4000,
+        max_items: Annotated[int, Field(ge=1, le=100)] = 20,
+    ) -> ContextResult:
+        """Assemble LLM-ready context within a hard token budget."""
+        with engine() as client:
+            config = getattr(client, "config", None)
+            from hippocampai.context.assembler import count_context_tokens
+            from hippocampai.retrieval.query_plan import query_within_limits
+
+            if not query_within_limits(
+                query,
+                max_chars=int(getattr(config, "query_max_chars", 4096)),
+                max_tokens=int(getattr(config, "query_max_tokens", 512)),
+            ):
+                raise ToolError("query exceeds configured size budget.")
+            pack = client.assemble_context(
+                query=query,
+                user_id=user_id,
+                token_budget=token_budget,
+                max_items=max_items,
+            )
+        actual_tokens = count_context_tokens(pack.final_context_text, client=client)
+        if actual_tokens > token_budget or int(pack.total_tokens or 0) > token_budget:
+            raise ToolError("Assembled context exceeded the hard token budget.")
+        return ContextResult(
+            context=pack.final_context_text,
+            citations=list(pack.citations),
+            token_count=actual_tokens,
+            item_count=len(pack.selected_items),
+        )
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
     def get_memories(

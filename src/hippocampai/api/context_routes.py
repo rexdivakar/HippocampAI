@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from hippocampai.api.deps import get_memory_client
 from hippocampai.api.tenant_scope import authenticated_owner, require_owner
 from hippocampai.client import MemoryClient
+from hippocampai.context.assembler import count_context_tokens
 from hippocampai.context.models import ContextPack
 
 logger = logging.getLogger(__name__)
@@ -75,7 +76,23 @@ def assemble_context(
             deduplicate=request.deduplicate,
             time_range_days=request.time_range_days,
         )
+        actual_tokens = count_context_tokens(
+            pack.final_context_text, client=client
+        )
+        if (
+            actual_tokens > request.token_budget
+            or int(pack.total_tokens or 0) > request.token_budget
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Assembled context exceeds the requested hard token budget "
+                    f"({actual_tokens} > {request.token_budget})"
+                ),
+            )
         return pack
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to assemble context: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -110,12 +127,28 @@ def assemble_context_text(
             deduplicate=request.deduplicate,
             time_range_days=request.time_range_days,
         )
+        actual_tokens = count_context_tokens(
+            pack.final_context_text, client=client
+        )
+        if (
+            actual_tokens > request.token_budget
+            or int(pack.total_tokens or 0) > request.token_budget
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Assembled context exceeds the requested hard token budget "
+                    f"({actual_tokens} > {request.token_budget})"
+                ),
+            )
         return {
             "context": pack.final_context_text,
             "citations": pack.citations,
-            "token_count": pack.total_tokens,
+            "token_count": actual_tokens,
             "item_count": len(pack.selected_items),
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to assemble context: {e}")
         raise HTTPException(status_code=500, detail=str(e))
