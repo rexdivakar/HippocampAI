@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "phase": 97,
+  "tier": 10000000,
+  "status": "BLOCKED",
+  "date_utc": "2026-12-29",
+  "reason": "10M-memory tier is far beyond local single-node capacity for durable Qdrant/SQLite state, multiprocess API workers and external load generators; no local substitute or inferred/extrapolated numbers are reported.",
+  "metrics": {},
+  "reference": "bench/loadtest/phase97_load_tiers.py intentionally rejects tiers above 100000; documented in docs/PHASE97_LOAD_TESTING.md."
+}
