@@ -16,7 +16,7 @@ locally from their maintained scripts if ever needed.
 | [`nightly-benchmarks.yml`](../.github/workflows/nightly-benchmarks.yml) | Nightly schedule + manual | Full actual LongMemEval-S (500), LoCoMo (1,986 QA) and BEIR SciFact (BM25 controlled + native HippocampAI) retrieval benchmarks with pinned model/dataset checksums and uploaded artifacts; gate failures write explicit `gate_status.json` / step summary and fail the job while artifacts still upload | Scheduled full actual-dataset evidence off the PR hot path |
 | [`qdrant-cloud.yml`](../.github/workflows/qdrant-cloud.yml) | Weekly schedule + manual | Strict-mode Qdrant Cloud compatibility tests and run-scoped collection cleanup | Validates cloud strict-mode distributed write-lock info/indices/fencing and full unit suite |
 | [`memory-comparison.yml`](../.github/workflows/memory-comparison.yml) | Weekly schedule + manual `workflow_dispatch` | Internal multi-backend comparison (`research` on schedule, `smoke` manual default) with report artifacts | Real competitor adapter comparison evidence off PRs; not published as an industry leaderboard |
-| [`sonar_scan.yml`](../.github/workflows/sonar_scan.yml) | After successful main CI + manual | Optional report-only SonarQube analysis with coverage from exact main CI run | Optional coverage visibility; quality gate not enforced |
+| [`sonar_scan.yml`](../.github/workflows/sonar_scan.yml) | After successful main CI + manual | Follows main CI via `workflow_run`, selects the exact trusted main commit/CI run, downloads and merges unit+integration coverage artifacts, and runs SonarQube scan with `sonar.qualitygate.wait=true` | Coverage/quality visibility and quality-gate reporting tied to exact main commit; not a branch-protection required context (CI/security contexts gate merges) |
 | [`large-scale.yml`](../.github/workflows/large-scale.yml) | Manual `workflow_dispatch` only | Scale tiers 1K/10K/100K/1M/10M and concurrency 1/8/32/64/128/256 benchmark runs with artifacts | Dedicated manual capacity planning; hosted runners may time out for 1M/10M |
 
 CodeQL and Dependabot are repository-managed dynamic workflows; they remain
@@ -29,9 +29,11 @@ enabled. No pull-request or scheduled copy exists in this repository.
   `publish-pypi.yml`.
 - **`sonar_scan.yml`**, **`qdrant-cloud.yml`**, **`memory-comparison.yml`**
   schedule and **`large-scale.yml`** — restored as scheduled/manual workflows
-  outside the PR hot path after Phase 28 fixed the Qdrant Cloud strict-mode
-  lock index failure and added exact provenance gates. Sonar remains optional
-  report-only (`qualitygate.wait=false`). External cloud/Sonar jobs require
+  outside the PR merge hot path after Phase 28 fixed the Qdrant Cloud strict-mode
+  lock index failure and added exact provenance gates. Sonar is a post-main-CI
+  workflow (`workflow_run`) that scans the exact trusted main commit/CI run with
+  merged unit+integration coverage and `sonar.qualitygate.wait=true`, but is not
+  listed in `main` branch-protection required contexts. External cloud/Sonar jobs require
   configured repository secrets; nightly full runs download pinned datasets
   and may fail/skip gracefully when credentials or hosted-runner capacity are
   unavailable. These jobs were syntax-validated and their underlying actual

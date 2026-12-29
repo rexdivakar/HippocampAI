@@ -99,7 +99,16 @@ class TieredStorageManager:
                 current_tier = self.get_tier(memory)
                 target_tier = self._calculate_target_tier(memory)
 
-                if target_tier.value > current_tier.value:
+                # StorageTier enum values are names ("hot"/"warm"/...), so
+                # lexicographic string comparison would treat "frozen" < "hot"
+                # as a promotion. Compare explicit lifecycle order instead.
+                tier_rank = {
+                    StorageTier.HOT: 0,
+                    StorageTier.WARM: 1,
+                    StorageTier.COLD: 2,
+                    StorageTier.FROZEN: 3,
+                }
+                if tier_rank[target_tier] > tier_rank[current_tier]:
                     # Demote to colder tier
                     try:
                         self._demote_memory(memory, target_tier)
@@ -112,7 +121,7 @@ class TieredStorageManager:
                     except Exception as e:
                         stats.errors.append(f"Demote {memory.id}: {e}")
 
-                elif target_tier.value < current_tier.value:
+                elif tier_rank[target_tier] < tier_rank[current_tier]:
                     # Promote to hotter tier (due to recent access)
                     try:
                         self._promote_memory(memory, target_tier)
@@ -193,23 +202,20 @@ class TieredStorageManager:
 
         self._compressed_store[memory.id] = compressed
 
-        # Update memory metadata
+        # Keep demotion metadata-only until a durable original-text archive /
+        # restore path exists. Overwriting stored text with a lossy summary here
+        # would irreversibly discard memory content because _compressed_store is
+        # process-local and restore_memory() is not yet backed by durable state.
         self.client.update_memory(
             memory_id=memory.id,
             metadata={
                 **memory.metadata,
                 "storage_tier": target_tier.value,
                 "compressed": True,
+                "compressed_preview_available": True,
                 "original_length": len(memory.text),
             },
         )
-
-        # For cold/frozen, replace text with summary
-        if target_tier in [StorageTier.COLD, StorageTier.FROZEN]:
-            self.client.update_memory(
-                memory_id=memory.id,
-                text=compressed_text,
-            )
 
     def _promote_memory(self, memory: "Memory", target_tier: StorageTier) -> None:
         """Promote memory to hotter tier, restoring if needed."""

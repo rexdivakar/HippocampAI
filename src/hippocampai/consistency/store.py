@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -293,10 +294,24 @@ class MutationStore:
         self.db_path = os.path.expanduser(str(db_path))
         if self.db_path == ":memory:":
             raise ValueError("MutationStore requires a file-backed SQLite path")
+        self._read_state = threading.local()
         self._ensure_schema()
 
     @contextmanager
     def _connect(self, *, write: bool = True) -> Iterator[sqlite3.Connection]:
+        if not write:
+            # Reuse a per-thread read connection so repeated query-time version
+            # and tombstone lookups avoid sqlite3.connect overhead. Each SELECT
+            # runs in autocommit mode and sees newly committed WAL state.
+            conn = getattr(self._read_state, "connection", None)
+            if conn is None:
+                conn = sqlite3.connect(self.db_path, timeout=5.0)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout=5000")
+                conn.execute("PRAGMA foreign_keys=ON")
+                self._read_state.connection = conn
+            yield conn
+            return
         conn = sqlite3.connect(self.db_path, timeout=5.0)
         conn.row_factory = sqlite3.Row
         try:

@@ -100,3 +100,6 @@ f2517f36bd907481d3043f663f9e121c00624eab:docs/benchmarks/phase92-benchmarks/base
 
 # Phase 95: verified non-secret token-counter label variable in assembler (not a credential).
 29dcf31ddb54c613f24f6d00a6c34b0e0462bd81:src/hippocampai/context/assembler.py:generic-api-key:132
+
+# Phase 95 squash merge on main: verified non-secret token-counter label variable.
+d3fa8a8b8ab05b5541e534e8bafb69496b832dc4:src/hippocampai/context/assembler.py:generic-api-key:132

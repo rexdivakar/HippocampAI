@@ -320,7 +320,8 @@ def test_concurrent_query_cache_fills_and_mutations_remain_consistent(monkeypatc
             updated = client.update_memory(
                 memory.id, text="Concurrent memory updated text"
             )
-            assert updated is not None
+            if updated is None:
+                raise RuntimeError("concurrent update returned None")
         except BaseException as exc:  # noqa: BLE001
             errors.append(exc)
 

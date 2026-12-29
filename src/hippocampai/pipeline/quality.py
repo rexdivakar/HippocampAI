@@ -98,6 +98,25 @@ _INJECTION_PREFILTER = re.compile(_INJECTION_PREFILTER_PATTERN, re.IGNORECASE)
 # retains the original IGNORECASE prefilter so all Unicode-whitespace matches
 # are preserved.
 _INJECTION_PREFILTER_ASCII = re.compile(_INJECTION_PREFILTER_PATTERN)
+# Sound necessary literal substrings for every indicator alternative. A lower/
+# casefolded haystack without any hint cannot match any full indicator pattern;
+# this avoids scanning multi-KB clean transcripts with a backtracking regex.
+_INJECTION_PREFILTER_HINTS = (
+    "ignore",
+    "reveal",
+    "print",
+    "show",
+    "leak",
+    "must",
+    "system",
+    "developer",
+    "jailbreak",
+    "do",
+    "act",
+    "exfiltrate",
+    "send",
+    "upload",
+)
 
 
 def detect_prompt_injection(text: str) -> list[str]:
@@ -114,7 +133,7 @@ def detect_prompt_injection(text: str) -> list[str]:
         return []
     if raw.isascii():
         lowered = raw.lower()
-        if _INJECTION_PREFILTER_ASCII.search(lowered) is None:
+        if not any(hint in lowered for hint in _INJECTION_PREFILTER_HINTS):
             return []
         matches: list[str] = []
         # Sound necessary ASCII hints per indicator let clean transcripts
@@ -153,6 +172,9 @@ def detect_prompt_injection(text: str) -> list[str]:
             if pattern.search(raw):
                 matches.append(name)
         return matches
+    folded = raw.casefold()
+    if not any(hint in folded for hint in _INJECTION_PREFILTER_HINTS):
+        return []
     if _INJECTION_PREFILTER.search(raw) is None:
         return []
     matches = []
