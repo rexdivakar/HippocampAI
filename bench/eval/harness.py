@@ -916,6 +916,21 @@ class EvalHarness:
         model = getattr(embedder, "model", None)
         tokenizer = getattr(model, "tokenizer", None)
         if tokenizer is not None:
+            # Use a dedicated tokenizer handle for evaluation accounting so
+            # concurrent ingestion embeddings (which share the model tokenizer)
+            # and background token counting cannot mutate shared tokenizer state.
+            clone_model = getattr(embedder, "model_name", None) or getattr(
+                model, "name_or_path", None
+            )
+            if clone_model:
+                try:
+                    from transformers import AutoTokenizer
+
+                    tokenizer = AutoTokenizer.from_pretrained(
+                        str(clone_model), local_files_only=True
+                    )
+                except Exception:  # noqa: BLE001 - fall back to engine tokenizer
+                    pass
             self._tokenizer = tokenizer
             self._context_counter_method = "engine_embedding_tokenizer"
             self._tokenizer_model = (
@@ -945,30 +960,98 @@ class EvalHarness:
                     raise RuntimeError(f"answer tokenizer encode failed: {exc}") from exc
         return len(context) // 4
 
+    def _count_context_tokens_once(self, texts: Sequence[str]) -> Optional[int]:
+        """Count tokens for one batch (or return None for fallback semantics)."""
+        if not texts:
+            return 0
+        tokenizer, _kind, _model = self._resolve_tokenizer()
+        if tokenizer is None:
+            return None
+        try:
+            encoded = tokenizer(
+                list(texts),
+                add_special_tokens=False,
+                truncation=False,
+                padding=False,
+                return_length=True,
+            )
+        except Exception:  # noqa: BLE001 - fall back to per-text semantics
+            return None
+        if not hasattr(encoded, "get"):
+            return None
+        lengths = encoded.get("length")
+        if isinstance(lengths, (list, tuple)) and len(lengths) == len(texts):
+            return sum(int(value) for value in lengths)
+        input_ids = encoded.get("input_ids")
+        if input_ids is not None and len(input_ids) == len(texts):
+            total = 0
+            for row in input_ids:
+                if hasattr(row, "tolist"):
+                    row = row.tolist()
+                total += len(row)
+            return total
+        return None
+
     def _count_context_tokens_batch(self, texts: Sequence[str]) -> int:
-        """Count context tokens for many texts with one tokenizer batch call."""
+        """Count context tokens for many texts with exact batched tokenization.
+
+        Large inputs are tokenized in bounded parallel chunks (the Rust fast
+        tokenizer releases the GIL) with ``return_length`` avoiding millions of
+        intermediate Python token objects. Counts stay identical to per-text
+        ``encode`` counts; failures fall back to existing per-text semantics.
+        """
         if not texts:
             return 0
         tokenizer, _kind, _model = self._resolve_tokenizer()
         if tokenizer is not None:
-            try:
-                encoded = tokenizer(
-                    list(texts),
-                    add_special_tokens=False,
-                    truncation=False,
-                    padding=False,
-                )
-                input_ids = encoded.get("input_ids") if hasattr(encoded, "get") else None
-                if input_ids is not None and len(input_ids) == len(texts):
-                    total = 0
-                    for row in input_ids:
-                        if hasattr(row, "tolist"):
-                            row = row.tolist()
-                        total += len(row)
-                    return total
-            except Exception:  # noqa: BLE001 - fall back to per-text semantics
-                pass
+            workers = min(8, max(1, os.cpu_count() or 1))
+            if len(texts) >= 32 and workers > 1:
+                chunk_size = max(1, (len(texts) + workers - 1) // workers)
+                chunks = [
+                    list(texts[start : start + chunk_size])
+                    for start in range(0, len(texts), chunk_size)
+                ]
+                results: list[Optional[int]] = []
+                try:
+                    with ThreadPoolExecutor(max_workers=workers) as executor:
+                        results = list(executor.map(self._count_context_tokens_once, chunks))
+                except Exception:  # noqa: BLE001 - fall back to per-text semantics
+                    results = []
+                if results and all(value is not None for value in results):
+                    return int(sum(int(value) for value in results if value is not None))
+            single = self._count_context_tokens_once(texts)
+            if single is not None:
+                return single
         return sum(self._count_context_tokens(text) for text in texts)
+
+    def _ingest_batches(
+        self,
+        units: list[tuple[list[str], str, str]],
+        batch_add: Callable[[list[dict[str, Any]], str], Any],
+        user_id: str,
+        ingest_type: str,
+        batch_size: int,
+        assign: Callable[[list[Any], list[tuple[list[str], str, str]]], None],
+    ) -> None:
+        for start in range(0, len(units), batch_size):
+            chunk = units[start : start + batch_size]
+            payload = [
+                {
+                    "text": text,
+                    "session_id": session_id,
+                    "type": ingest_type,
+                    "user_id": user_id,
+                }
+                for _msg_ids, session_id, text in chunk
+            ]
+            memories = batch_add(payload, user_id)
+            if not isinstance(memories, list) or len(memories) != len(chunk):
+                raise RuntimeError(
+                    "Batch ingestion returned unexpected result count: "
+                    f"{len(memories) if isinstance(memories, list) else type(memories)}"
+                    f" != {len(chunk)}"
+                )
+            assign(memories, chunk)
 
     def _ingest(
         self,
@@ -1010,9 +1093,7 @@ class EvalHarness:
                     f"Unknown ingest_mode '{ingest_mode}'. Choose: turn, session."
                 )
 
-        self._last_ingest_text_tokens = self._count_context_tokens_batch(
-            [text for _msg_ids, _session_id, text in units]
-        )
+        texts_for_accounting = [text for _msg_ids, _session_id, text in units]
 
         def assign(memories: list[Any], chunk: list[tuple[list[str], str, str]]) -> None:
             for (msg_ids, _session_id, _text), memory in zip(chunk, memories, strict=True):
@@ -1025,27 +1106,28 @@ class EvalHarness:
         msg_to_mem: dict[str, str] = {}
         batch_add = getattr(self.client, "add_memories", None)
         if batch_size > 1 and callable(batch_add):
-            for start in range(0, len(units), batch_size):
-                chunk = units[start : start + batch_size]
-                payload = [
-                    {
-                        "text": text,
-                        "session_id": session_id,
-                        "type": ingest_type,
-                        "user_id": user_id,
-                    }
-                    for _msg_ids, session_id, text in chunk
-                ]
-                memories = batch_add(payload, user_id)
-                if not isinstance(memories, list) or len(memories) != len(chunk):
-                    raise RuntimeError(
-                        "Batch ingestion returned unexpected result count: "
-                        f"{len(memories) if isinstance(memories, list) else type(memories)}"
-                        f" != {len(chunk)}"
+            # Exact content-token accounting overlaps the ingestion calls; both
+            # complete before _ingest returns so timed ingestion includes both.
+            with ThreadPoolExecutor(max_workers=1) as count_executor:
+                token_future = count_executor.submit(
+                    self._count_context_tokens_batch, texts_for_accounting
+                )
+                try:
+                    self._ingest_batches(
+                        units, batch_add, user_id, ingest_type, batch_size, assign
                     )
-                assign(memories, chunk)
+                finally:
+                    try:
+                        self._last_ingest_text_tokens = int(token_future.result())
+                    except Exception:
+                        if not token_future.done():
+                            token_future.cancel()
+                        raise
             return msg_to_mem
 
+        self._last_ingest_text_tokens = self._count_context_tokens_batch(
+            texts_for_accounting
+        )
         for _msg_ids, session_id, text in units:
             memory = self.client.remember(
                 text=text,

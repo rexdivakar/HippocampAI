@@ -56,22 +56,38 @@ def ensure_lock_collection(client: QdrantClient, collection_name: str) -> None:
     an existing collection is ignored and payload-index creation is verified
     against the collection schema when another writer wins the race.
     """
+    exists = False
     try:
-        client.create_collection(collection_name, vectors_config={})
-    except Exception as exc:  # noqa: BLE001 - already exists / concurrent create
+        exists = bool(client.collection_exists(collection_name))
+    except Exception:  # noqa: BLE001 - older client/fallback to create attempt
         exists = False
+    if not exists:
         try:
-            exists = bool(client.collection_exists(collection_name))
-        except Exception:  # noqa: BLE001
+            client.create_collection(collection_name, vectors_config={})
+        except Exception as exc:  # noqa: BLE001 - already exists / concurrent create
             exists = False
-        if not exists:
-            raise RuntimeError(
-                f"Could not create write-lock collection '{collection_name}': {exc}"
-            ) from exc
+            try:
+                exists = bool(client.collection_exists(collection_name))
+            except Exception:  # noqa: BLE001
+                exists = False
+            if not exists:
+                raise RuntimeError(
+                    f"Could not create write-lock collection '{collection_name}': {exc}"
+                ) from exc
+    existing_fields: set[str] = set()
+    try:
+        info = client.get_collection(collection_name)
+        schema = getattr(info, "payload_schema", None) or {}
+        if hasattr(schema, "keys"):
+            existing_fields = {str(name) for name in schema.keys()}
+    except Exception:  # noqa: BLE001 - verify/retry via create_payload_index below
+        existing_fields = set()
     for field_name, field_schema in (
         (LOCK_HOLDER_FIELD, PayloadSchemaType.KEYWORD),
         (LOCK_BEAT_FIELD, PayloadSchemaType.INTEGER),
     ):
+        if field_name in existing_fields:
+            continue
         last_error: Optional[Exception] = None
         for attempt in range(3):
             try:
@@ -110,6 +126,9 @@ def ensure_lock_collection(client: QdrantClient, collection_name: str) -> None:
 
 def validate_server_compatibility(client: QdrantClient) -> tuple[int, int]:
     """Validate that the Qdrant server supports atomic conditional updates."""
+    cached = getattr(client, "_hippocampai_write_lock_version", None)
+    if isinstance(cached, tuple) and len(cached) == 2:
+        return cached
     try:
         raw_version = str(client.info().version)
     except Exception as exc:  # noqa: BLE001
@@ -126,6 +145,10 @@ def validate_server_compatibility(client: QdrantClient) -> tuple[int, int]:
             "Distributed write locks require Qdrant server 1.16 or newer "
             f"(found {raw_version})"
         )
+    try:
+        setattr(client, "_hippocampai_write_lock_version", version)
+    except Exception:  # noqa: BLE001 - immutable/mock client
+        pass
     return version
 
 

@@ -102,7 +102,8 @@ def test_lock_collection_ensures_holder_keyword_and_beat_integer_indexes():
     ensure_lock_collection(client, "locks")  # idempotent on existing collection
     assert client.collections == {"locks"}
     assert {"holder", "beat"}.issubset(client.indexes["locks"])
-    assert len(client.index_calls) == 4
+    # Existing indexed fields are detected and not re-created on repeat calls.
+    assert len(client.index_calls) == 2
 
     lock = WriteLock(client, "locks", "alice")
     with lock:
