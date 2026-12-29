@@ -42,11 +42,28 @@ def test_chart_generation_is_deterministic_and_manifest_is_portable(tmp_path):
         assert _sha256(out1 / name) == _sha256(out2 / name), name
     manifest_data = json.loads((out1 / "manifest.json").read_text(encoding="utf-8"))
     assert "generated_at" not in manifest_data
-    assert manifest_data["measurement_timestamp"].startswith("2026-12-28")
+    from datetime import datetime
+
+    artifact_paths = [
+        manifest_payload["artifacts"][key]
+        for key in ("longmemeval", "locomo", "beir_native")
+    ]
+    for group in ("baselines", "additional_beir", "memoryagentbench"):
+        artifact_paths.extend(manifest_payload["artifacts"].get(group, {}).values())
+    timestamps = [
+        json.loads((ROOT / raw).read_text(encoding="utf-8"))["provenance"]["timestamp"]
+        for raw in artifact_paths
+    ]
+    expected_timestamp = max(
+        datetime.fromisoformat(value.replace("Z", "+00:00")) for value in timestamps
+    ).isoformat()
+    assert manifest_data["measurement_timestamp"] == expected_timestamp
     expected_commit = json.loads(
         (ROOT / manifest_payload["artifacts"]["longmemeval"]).read_text(encoding="utf-8")
     )["provenance"]["git"]["commit"]
     assert manifest_data["commit"] == expected_commit
+    assert manifest_data["tables"]
+    assert manifest_data["sources"]["quality_gates"] == "bench/eval/quality_gates.json"
     serialized = json.dumps(manifest_data)
     assert str(ROOT) not in serialized
     assert "/private/" not in serialized

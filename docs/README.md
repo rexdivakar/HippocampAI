@@ -97,6 +97,7 @@ not current status claims.
 - [Phase 89 multi-hop retrieval](PHASE89_MULTIHOP_RETRIEVAL.md)
 - [Phase 90 ingestion and indexing](PHASE90_INGESTION_INDEXING.md)
 - [Phase 91 reliability, coverage and load](PHASE91_RELIABILITY_CERTIFICATION.md)
+- [Phase 92 benchmark evaluation and publication](PHASE92_BENCHMARK_EVALUATION.md)
 - [Phase 62–70 certification narrative](PHASE62_70_CERTIFICATION.md)
 - [Master implementation checklist](MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md)
 - [Historical phase reports archive](archive/README.md)

@@ -1,0 +1,18 @@
+{
+  "suite": "swe_bench",
+  "title": "SWE-bench Verified end-to-end coding-agent experiment",
+  "status": "BLOCKED",
+  "availability": {
+    "suite": "swe_bench",
+    "title": "SWE-bench Verified end-to-end coding-agent experiment",
+    "available": false,
+    "package": "swebench",
+    "package_version": null,
+    "command": "pip install swebench && python -m bench.eval.optional_suites --suite swe_bench --output DIR --predictions PREDICTIONS.jsonl --workers 4 [--run-id ID] [--dataset-name princeton-nlp/SWE-bench_Verified]",
+    "note": "Official evaluation requires Docker images, patched SWE-bench harness, a coding agent and predictions JSONL; no local score is claimed.",
+    "license": "MIT (harness); task dataset terms per upstream",
+    "source_url": "https://github.com/SWE-bench/SWE-bench"
+  },
+  "timestamp": "2026-12-29T15:37:01.110517+00:00",
+  "metrics": {}
+}

@@ -41,13 +41,19 @@ Existing critical-path suites re-executed for regressions:
 
 Local full-suite coverage collection was attempted on this host (`pytest tests/
 -m "not integration and not benchmark" --cov=src`), but the 1,673-test suite
-takes longer than the interactive window and the run was stopped; prior
-trusted-main CI baseline (Phase 86) remains the last measured full baseline:
-unit 31,765 / 48,528 = 65.46%; combined unit+integration 32,768 / 48,528 =
-67.52% vs >= 85% target. Phase 88–91 added retrieval/cache/ingestion/harness
-tests, but the unchanged 85% target is not expected to be reached without
-broad legacy/optional service/API/Postgres coverage; the measured CI result
-for this PR is recorded below and is NOT claimed as passing if below 85%.
+takes longer than the interactive window and the run was stopped. Measured CI
+evidence for this Phase 91 PR (commit `95a5326`, CI run
+[`52551812361`](https://github.com/rexdivakar/HippocampAI/actions/runs/52551812361)):
+
+- unit coverage artifact: 32,720 / 49,738 lines = **65.78%** (prior Phase 86
+  trusted-main baseline: 31,765 / 48,528 = 65.46%);
+- integrated unit+integration coverage artifacts (union of covered line numbers
+  across both XML reports): 33,819 / 49,738 = **67.99%** (prior baseline:
+  67.52%);
+- unchanged target >= 85%: **UNMET**. Phase 88–91 added retrieval/cache/
+  ingestion/harness tests, but closing the remaining ~17-point gap requires
+  broad legacy/optional service/API/Postgres coverage; no artificial inflation
+  or test removal was performed and this is not claimed as passing.
 
 ## Local isolated HTTP API + Qdrant load test
 

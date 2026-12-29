@@ -93,6 +93,20 @@ def load_manifest(root: Path, manifest_path: Path) -> dict[str, Any]:
     resolved["historical_controls"] = {
         key: _safe_repo_path(root, value) for key, value in historical.items()
     }
+    for group in ("additional_beir", "memoryagentbench"):
+        mapping = artifacts.get(group) or {}
+        if not isinstance(mapping, dict):
+            raise ValueError(f"manifest artifacts.{group} must be an object")
+        resolved[group] = {
+            key: _safe_repo_path(root, value) for key, value in mapping.items()
+        }
+    for key in ("p99_latency", "variability", "loadtest_local"):
+        raw = artifacts.get(key)
+        resolved[key] = _safe_repo_path(root, raw) if raw else None
+    reproducibility = manifest.get("reproducibility") or {}
+    if not isinstance(reproducibility, dict):
+        raise ValueError("manifest reproducibility must be an object")
+    resolved["reproducibility"] = reproducibility
     gates_raw = manifest.get("gates", "bench/eval/quality_gates.json")
     resolved["gates"] = _safe_repo_path(root, gates_raw)
     blocked = manifest.get("blocked_comparisons", [])
@@ -114,17 +128,25 @@ def _parse_timestamp(value: Any) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def _validate_report(report: dict[str, Any], *, name: str, legacy: bool = False) -> datetime:
+def _validate_report(
+    report: dict[str, Any],
+    *,
+    name: str,
+    legacy: bool = False,
+    allowed_classes: Optional[Sequence[str]] = None,
+) -> datetime:
     provenance = report.get("provenance")
     if not isinstance(provenance, dict):
         raise ValueError(f"{name}: missing provenance")
     timestamp = _parse_timestamp(provenance.get("timestamp"))
-    git = provenance.get("git") if isinstance(provenance.get("git"), dict) else {}
+    git_value = provenance.get("git")
+    git: dict[str, Any] = git_value if isinstance(git_value, dict) else {}
     if not git.get("commit"):
         raise ValueError(f"{name}: missing provenance git commit")
     if not legacy:
-        if provenance.get("evaluation_class") != "full_certification":
-            raise ValueError(f"{name}: artifact is not full_certification")
+        allowed = tuple(allowed_classes or ("full_certification",))
+        if provenance.get("evaluation_class") not in allowed:
+            raise ValueError(f"{name}: unexpected evaluation class")
         if git.get("dirty") is not False:
             raise ValueError(f"{name}: artifact was not produced on a clean tree")
         if report.get("results") and not isinstance(report.get("overall"), dict):
@@ -589,7 +611,349 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def generate(root: Path, manifest_path: Path, output_dir: Path) -> dict[str, Any]:
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _overall_ci(report: Optional[dict[str, Any]], metric: str) -> Optional[dict[str, Any]]:
+    overall = (report or {}).get("confidence_intervals") or {}
+    ci = (overall.get("overall") or {}).get(metric) if isinstance(overall, dict) else None
+    return ci if isinstance(ci, dict) else None
+
+
+def _pct_ci(report: Optional[dict[str, Any]], metric: str) -> str:
+    value = _metric(report, metric)
+    if value is None:
+        return "unevaluated"
+    ci = _overall_ci(report, metric)
+    if ci and ci.get("low") is not None and ci.get("high") is not None:
+        return f"{value:.4f} [{float(ci['low']):.4f}, {float(ci['high']):.4f}]"
+    return f"{value:.4f}"
+
+
+def _pct_plain(report: Optional[dict[str, Any]], metric: str) -> str:
+    value = _metric(report, metric)
+    if value is None:
+        return "unevaluated"
+    return f"{value:.4f}"
+
+
+def _latency_triplet(report: Optional[dict[str, Any]]) -> str:
+    p50 = _metric(report, "latency_p50_ms")
+    p95 = _metric(report, "latency_p95_ms")
+    p99 = _metric(report, "latency_p99_ms")
+    if p50 is None and p95 is None and p99 is None:
+        return "unevaluated"
+    return " / ".join(
+        "—" if value is None else f"{value:.1f}" for value in (p50, p95, p99)
+    )
+
+
+def _context_tokens(report: Optional[dict[str, Any]]) -> str:
+    value = _metric(report, "mean_context_tokens")
+    return "—" if value is None else f"{value:.1f}"
+
+
+def _ingestion_rate(report: Optional[dict[str, Any]]) -> str:
+    value = _ingestion(report)
+    return "—" if value is None else f"{value:.1f}"
+
+
+def _failures(report: Optional[dict[str, Any]]) -> str:
+    provenance = (report or {}).get("provenance") or {}
+    queries = provenance.get("failed_query_count")
+    samples = provenance.get("failed_sample_count")
+    if queries is None and samples is None:
+        overall = (report or {}).get("overall") or {}
+        queries = overall.get("failed_queries", 0)
+        samples = overall.get("failed_samples", 0)
+    return f"{int(queries or 0)}/{int(samples or 0)}"
+
+
+def _metric_at_path(report: Optional[dict[str, Any]], path: str) -> Optional[float]:
+    if report is None:
+        return None
+    if path in {"records_per_sec", "ingestion.records_per_sec"}:
+        return _ingestion(report)
+    if path.startswith("by_category."):
+        parts = path.split(".")[1:]
+        node: Any = report.get("by_category") or {}
+        for part in parts:
+            if not isinstance(node, dict) or part not in node:
+                return None
+            node = node[part]
+        return float(node) if isinstance(node, (int, float)) else None
+    value = (report.get("overall") or {}).get(path)
+    return float(value) if isinstance(value, (int, float)) else None
+
+
+def _gate_report(gate_name: str, reports: dict[str, dict[str, Any]]) -> Optional[dict[str, Any]]:
+    if gate_name.startswith("longmemeval"):
+        return reports.get("longmemeval")
+    if gate_name.startswith("locomo"):
+        return reports.get("locomo")
+    if gate_name == "beir-scifact-bm25":
+        return reports.get("beir_bm25")
+    if gate_name == "beir-scifact-hippocampai-full":
+        return reports.get("beir_native")
+    return None
+
+
+def _target_text(rule: Optional[dict[str, Any]]) -> str:
+    if not rule:
+        return "—"
+    if "min" in rule:
+        return f">= {float(rule['min']):g}"
+    if "max" in rule:
+        return f"<= {float(rule['max']):g}"
+    return "—"
+
+
+def _metric_display(path: str, value: Optional[float]) -> str:
+    if value is None:
+        return "—"
+    if "latency_" in path:
+        return f"{value:.1f} ms"
+    if path == "mean_context_tokens":
+        return f"{value:.1f} tokens"
+    if "records_per_sec" in path:
+        return f"{value:.2f} rec/s"
+    return f"{value:.4f}"
+
+
+def _gate_rows(
+    gates: dict[str, Any], reports: dict[str, dict[str, Any]]
+) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for gate in gates.get("gates", []):
+        name = str(gate.get("name") or "")
+        report = _gate_report(name, reports)
+        if report is None:
+            continue
+        for metric, rule in (gate.get("metrics") or {}).items():
+            value = _metric_at_path(report, metric)
+            rows.append(
+                {
+                    "gate": name,
+                    "metric": metric,
+                    "target": _target_text(rule),
+                    "measured": _metric_display(metric, value),
+                    "status": _target_status(value, rule) if value is not None else "UNEVALUATED",
+                }
+            )
+    for dataset, metrics in (gates.get("performance_targets") or {}).items():
+        report = reports.get(dataset)
+        if report is None:
+            continue
+        for metric, rule in (metrics or {}).items():
+            value = _metric_at_path(report, metric)
+            rows.append(
+                {
+                    "gate": f"{dataset} performance target",
+                    "metric": metric,
+                    "target": _target_text(rule),
+                    "measured": _metric_display(metric, value),
+                    "status": _target_status(value, rule) if value is not None else "UNEVALUATED",
+                }
+            )
+    return rows
+
+
+def _benchmark_entries(
+    reports: dict[str, dict[str, Any]],
+) -> list[tuple[str, str, str, Optional[dict[str, Any]]]]:
+    entries: list[tuple[str, str, str, Optional[dict[str, Any]]]] = [
+        ("LongMemEval-S full 500", "HippocampAI native", "Track B", reports.get("longmemeval")),
+        ("LongMemEval-S full 500", "BM25 sparse control", "Track A", reports.get("longmemeval_bm25")),
+        ("LoCoMo full 1,986 QA", "HippocampAI native", "Track B", reports.get("locomo")),
+        ("LoCoMo full 1,986 QA", "BM25 sparse control", "Track A", reports.get("locomo_bm25")),
+        ("BEIR SciFact full (5,183 docs / 300 q)", "HippocampAI native (adapted)", "Track B", reports.get("beir_native")),
+        ("BEIR SciFact full (5,183 docs / 300 q)", "BM25 sparse control", "Track A", reports.get("beir_bm25")),
+    ]
+    for key, label in (
+        ("beir_nfcorpus_hippocampai", "HippocampAI native (adapted)"),
+        ("beir_nfcorpus_bm25", "BM25 sparse control"),
+    ):
+        report = (reports.get("additional_beir") or {}).get(key)
+        if report:
+            entries.append(
+                ("BEIR NFCorpus full (3,633 docs / 323 q)", label, "Track B" if "hippocampai" in key else "Track A", report)
+            )
+    for key, label in (
+        ("mab_conflict_resolution_hippocampai", "HippocampAI native (adapted)"),
+        ("mab_conflict_resolution_bm25", "BM25 sparse control"),
+    ):
+        report = (reports.get("memoryagentbench") or {}).get(key)
+        if report:
+            entries.append(
+                (
+                    "MemoryAgentBench Conflict Resolution (8 rows / 800 q; retrieval-only, QA blocked)",
+                    label,
+                    "Track B" if "hippocampai" in key else "Track A",
+                    report,
+                )
+            )
+    return entries
+
+
+def _render_markdown_tables(
+    manifest: dict[str, Any],
+    gates: dict[str, Any],
+    reports: dict[str, dict[str, Any]],
+) -> dict[str, str]:
+    entries = _benchmark_entries(reports)
+    compact_lines = [
+        "| Dataset / track | Engine | Recall@5 | Recall@20 | Complete evidence@5 | P50 / P95 / P99 ms | Ingestion rec/s |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    detailed_lines = [
+        "| Dataset / track | Engine | Recall@5 [95% CI] | Recall@10 | Recall@20 | nDCG@10 | Complete evidence@5 | Complete session@5 | Context tokens | P50 / P95 / P99 ms | Ingestion rec/s | Failed q/s |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for dataset, engine, _track, report in entries:
+        compact_lines.append(
+            f"| {dataset} | {engine} | {_pct_plain(report, 'recall_at_5')} | "
+            f"{_pct_plain(report, 'recall_at_20')} | "
+            f"{_pct_plain(report, 'complete_evidence_coverage_at_5')} | "
+            f"{_latency_triplet(report)} | {_ingestion_rate(report)} |"
+        )
+        detailed_lines.append(
+            f"| {dataset} | {engine} | {_pct_ci(report, 'recall_at_5')} | "
+            f"{_pct_plain(report, 'recall_at_10')} | {_pct_plain(report, 'recall_at_20')} | "
+            f"{_pct_ci(report, 'ndcg_at_k')} | "
+            f"{_pct_plain(report, 'complete_evidence_coverage_at_5')} | "
+            f"{_pct_plain(report, 'complete_session_coverage_at_5')} | "
+            f"{_context_tokens(report)} | {_latency_triplet(report)} | "
+            f"{_ingestion_rate(report)} | {_failures(report)} |"
+        )
+    detailed_lines.extend(
+        [
+            "",
+            "Retrieval-only adapted protocol (no answer/judge LLM). `unevaluated` in "
+            "MemoryAgentBench retrieval columns means upstream exports contain no "
+            "per-chunk gold evidence labels; QA accuracy for LongMemEval/LoCoMo/"
+            "MemoryAgentBench is BLOCKED and not claimed. Confidence intervals are 95% "
+            "percentile bootstrap intervals recorded in each artifact's provenance; "
+            "repeated-run variability is reported separately. Tracks A (controlled "
+            "retrieval controls) and B (native memory engine) are kept separate and "
+            "never merged into one leaderboard.",
+        ]
+    )
+
+    gate_lines = [
+        "| Gate / target family | Metric | Target | Measured | Outcome |",
+        "| --- | --- | ---: | ---: | --- |",
+    ]
+    for row in _gate_rows(gates, reports):
+        gate_lines.append(
+            f"| {row['gate']} | {row['metric']} | {row['target']} | "
+            f"{row['measured']} | {row['status']} |"
+        )
+
+    variability = reports.get("variability") or {}
+    variability_lines = [
+        "| Benchmark | Metric | Run 1 | Run 2 | Delta | Std dev | Range |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for benchmark, payload in (variability.get("repeats") or {}).items():
+        for metric, row in (payload.get("metrics") or {}).items():
+            is_rate = "records_per_sec" in metric
+            is_ms = "latency" in metric
+            digits = 2 if (is_rate or is_ms) else 4
+            unit = " rec/s" if is_rate else " ms" if is_ms else ""
+            variability_lines.append(
+                f"| {benchmark} | {metric} | {float(row['run_1']):.{digits}f}{unit} | "
+                f"{float(row['run_2']):.{digits}f}{unit} | {float(row['delta']):+.{digits}f}{unit} | "
+                f"{float(row['stdev']):.{digits}f} | {float(row['range']):.{digits}f} |"
+            )
+    if len(variability_lines) == 2:
+        variability_lines.append("| — | — | — | — | — | — | — |")
+
+    blocked_lines = [
+        "| Comparison / suite | Status | Reason |",
+        "| --- | --- | --- |",
+    ]
+    for item in manifest.get("blocked_comparisons", []):
+        reason = str(item.get("reason", "")).replace("|", "\\|")
+        blocked_lines.append(
+            f"| {item.get('name', 'comparison')} | {item.get('status', 'BLOCKED')} | {reason} |"
+        )
+    return {
+        "summary": "\n".join(compact_lines),
+        "detailed": "\n".join(detailed_lines),
+        "gates": "\n".join(gate_lines),
+        "variability": "\n".join(variability_lines),
+        "blocked": "\n".join(blocked_lines),
+    }
+
+
+README_MARKERS = {
+    "summary": (
+        "<!-- BENCHMARK_SUMMARY_TABLE_START -->",
+        "<!-- BENCHMARK_SUMMARY_TABLE_END -->",
+    )
+}
+DOC_MARKERS = {
+    "detailed": (
+        "<!-- BENCHMARK_DETAIL_TABLE_START -->",
+        "<!-- BENCHMARK_DETAIL_TABLE_END -->",
+    ),
+    "gates": (
+        "<!-- BENCHMARK_GATES_TABLE_START -->",
+        "<!-- BENCHMARK_GATES_TABLE_END -->",
+    ),
+    "variability": (
+        "<!-- BENCHMARK_VARIABILITY_TABLE_START -->",
+        "<!-- BENCHMARK_VARIABILITY_TABLE_END -->",
+    ),
+    "blocked": (
+        "<!-- BENCHMARK_BLOCKED_TABLE_START -->",
+        "<!-- BENCHMARK_BLOCKED_TABLE_END -->",
+    ),
+}
+
+
+def _replace_marker_block(text: str, start: str, end: str, content: str) -> str:
+    if text.count(start) != 1 or text.count(end) != 1:
+        raise ValueError(f"expected exactly one marker block {start}")
+    prefix, remainder = text.split(start, 1)
+    _old, suffix = remainder.split(end, 1)
+    return f"{prefix}{start}\n{content.strip()}\n{end}{suffix}"
+
+
+def _update_doc_tables(
+    root: Path,
+    tables: dict[str, str],
+    *,
+    write: bool,
+) -> list[str]:
+    stale: list[str] = []
+    targets = [
+        (root / "README.md", README_MARKERS),
+        (root / "docs" / "benchmarks.md", DOC_MARKERS),
+    ]
+    for path, markers in targets:
+        text = path.read_text(encoding="utf-8")
+        updated = text
+        for key, (start, end) in markers.items():
+            try:
+                updated = _replace_marker_block(updated, start, end, tables[key])
+            except ValueError as exc:
+                raise ValueError(f"{path.relative_to(root)}: {exc}") from exc
+        if updated != text:
+            stale.append(path.relative_to(root).as_posix())
+            if write:
+                path.write_text(updated, encoding="utf-8")
+    return stale
+
+
+def generate(
+    root: Path,
+    manifest_path: Path,
+    output_dir: Path,
+    *,
+    tables_out: Optional[dict[str, str]] = None,
+) -> dict[str, Any]:
     root = root.resolve()
     manifest_path = manifest_path.resolve()
     if not manifest_path.is_file():
@@ -598,7 +962,7 @@ def generate(root: Path, manifest_path: Path, output_dir: Path) -> dict[str, Any
     manifest = resolved["manifest"]
     gates = _load_json(resolved["gates"])
 
-    reports: dict[str, dict[str, Any]] = {}
+    reports: dict[str, Any] = {}
     timestamps: list[datetime] = []
     for key in ("longmemeval", "locomo", "beir_native"):
         report = _load_json(resolved[key])
@@ -608,6 +972,26 @@ def generate(root: Path, manifest_path: Path, output_dir: Path) -> dict[str, Any
         report = _load_json(path)
         timestamps.append(_validate_report(report, name=f"baseline:{key}"))
         reports[key] = report
+    for group in ("additional_beir", "memoryagentbench"):
+        reports[group] = {}
+        for key, path in resolved[group].items():
+            report = _load_json(path)
+            timestamps.append(
+                _validate_report(
+                    report,
+                    name=f"{group}:{key}",
+                    allowed_classes=("full_certification", "diagnostic_ablation", "smoke_test"),
+                )
+            )
+            reports[group][key] = report
+    optional_json: dict[str, Any] = {}
+    for key in ("p99_latency", "variability"):
+        path = resolved.get(key)
+        if path:
+            optional_json[key] = _load_json(path)
+    if resolved.get("loadtest_local"):
+        optional_json["loadtest_local"] = _load_json(resolved["loadtest_local"])
+    reports["variability"] = optional_json.get("variability") or {}
     historical: dict[str, dict[str, Any]] = {}
     for key, path in resolved["historical_controls"].items():
         report = _load_json(path)
@@ -634,6 +1018,21 @@ def generate(root: Path, manifest_path: Path, output_dir: Path) -> dict[str, Any
         raise ValueError("engine artifacts have mismatched git commits in manifest")
     if commit != str((((beir.get("provenance") or {}).get("git") or {}).get("commit") or "")):
         raise ValueError("engine artifacts have mismatched git commits in manifest")
+    for group in ("additional_beir", "memoryagentbench"):
+        for key, report in reports[group].items():
+            report_commit = str(
+                (((report.get("provenance") or {}).get("git") or {}).get("commit") or "")
+            )
+            if report_commit != commit:
+                raise ValueError(
+                    f"additional artifact {group}:{key} commit mismatch in manifest"
+                )
+    for entry_key, entry in (optional_json.get("p99_latency") or {}).get("reports", {}).items():
+        if entry.get("report_commit") != commit or entry.get("dirty") is not False:
+            raise ValueError(f"p99 latency provenance mismatch for {entry_key}")
+    variability_data = optional_json.get("variability") or {}
+    if variability_data and variability_data.get("commit") != commit:
+        raise ValueError("variability artifact commit mismatch in manifest")
 
     out = output_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -657,7 +1056,7 @@ def generate(root: Path, manifest_path: Path, output_dir: Path) -> dict[str, Any
     locomo_p95 = locomo_perf.get("latency_p95_ms")
     locomo_ing = locomo_perf.get("records_per_sec")
 
-    summary_rows = [
+    summary_rows: list[dict[str, Any]] = [
         {
             "label": "LongMemEval Recall@5",
             "actual": _metric(lme, "recall_at_5"),
@@ -771,6 +1170,43 @@ def generate(root: Path, manifest_path: Path, output_dir: Path) -> dict[str, Any
             "protocol": "retrieval",
         },
     ]
+    nf_native = (reports.get("additional_beir") or {}).get("beir_nfcorpus_hippocampai")
+    nf_bm25 = (reports.get("additional_beir") or {}).get("beir_nfcorpus_bm25")
+    if nf_native:
+        summary_rows.extend(
+            [
+                {
+                    "label": "BEIR NFCorpus Recall@5 (adapted)",
+                    "actual": _metric(nf_native, "recall_at_5"),
+                    "measured": _fmt_pct(_metric(nf_native, "recall_at_5")),
+                    "target": "—",
+                    "rule": None,
+                    "protocol": "retrieval",
+                },
+                {
+                    "label": "BEIR NFCorpus nDCG@10 (adapted)",
+                    "actual": _metric(nf_native, "ndcg_at_k"),
+                    "measured": _fmt_pct(_metric(nf_native, "ndcg_at_k")),
+                    "target": "—",
+                    "rule": None,
+                    "protocol": "retrieval",
+                },
+            ]
+        )
+    mab_native = (reports.get("memoryagentbench") or {}).get(
+        "mab_conflict_resolution_hippocampai"
+    )
+    if mab_native:
+        summary_rows.append(
+            {
+                "label": "MemoryAgentBench CR P95 (QA blocked)",
+                "actual": _metric(mab_native, "latency_p95_ms"),
+                "measured": _fmt_ms(_metric(mab_native, "latency_p95_ms")),
+                "target": "—",
+                "rule": None,
+                "protocol": "retrieval latency",
+            }
+        )
     for row in summary_rows:
         row["status"] = _target_status(row["actual"], row["rule"])
 
@@ -863,37 +1299,48 @@ def generate(root: Path, manifest_path: Path, output_dir: Path) -> dict[str, Any
         ],
     )
 
+    comparison_groups = [
+        (
+            "LongMemEval Recall@5",
+            [
+                ("HippocampAI native (current)", _metric(lme, "recall_at_5"), "neutral"),
+                ("BM25 sparse control (current)", _metric(base_lme, "recall_at_5"), "pass"),
+            ],
+        ),
+        (
+            "LoCoMo Recall@5",
+            [
+                ("HippocampAI native (current)", _metric(locomo, "recall_at_5"), "neutral"),
+                ("BM25 sparse control (current)", _metric(base_locomo, "recall_at_5"), "pass"),
+            ],
+        ),
+        (
+            "BEIR SciFact nDCG@10",
+            [
+                ("HippocampAI native (adapted)", _metric(beir, "ndcg_at_k"), "neutral"),
+                ("BM25 sparse control (current)", _metric(base_beir, "ndcg_at_k"), "pass"),
+                ("Dense Qdrant (historical P26)", _metric(base_dense, "ndcg_at_k"), "pass"),
+                ("Dense+BM25 hybrid (historical P26)", _metric(base_hybrid, "ndcg_at_k"), "pass"),
+            ],
+        ),
+    ]
+    if nf_native and nf_bm25:
+        comparison_groups.append(
+            (
+                "BEIR NFCorpus nDCG@10",
+                [
+                    ("HippocampAI native (adapted)", _metric(nf_native, "ndcg_at_k"), "neutral"),
+                    ("BM25 sparse control (current)", _metric(nf_bm25, "ndcg_at_k"), "pass"),
+                ],
+            )
+        )
     _comparison_chart(
         out / "engine-comparison.svg",
         title="HippocampAI vs controlled sparse/dense/hybrid baselines on actual datasets",
         subtitle=(
             "Same datasets; Track A controls vs Track B native engine; tracks separated and never combined"
         ),
-        groups=[
-            (
-                "LongMemEval Recall@5",
-                [
-                    ("HippocampAI native (current)", _metric(lme, "recall_at_5"), "neutral"),
-                    ("BM25 sparse control (current)", _metric(base_lme, "recall_at_5"), "pass"),
-                ],
-            ),
-            (
-                "LoCoMo Recall@5",
-                [
-                    ("HippocampAI native (current)", _metric(locomo, "recall_at_5"), "neutral"),
-                    ("BM25 sparse control (current)", _metric(base_locomo, "recall_at_5"), "pass"),
-                ],
-            ),
-            (
-                "BEIR SciFact nDCG@10",
-                [
-                    ("HippocampAI native (adapted)", _metric(beir, "ndcg_at_k"), "neutral"),
-                    ("BM25 sparse control (current)", _metric(base_beir, "ndcg_at_k"), "pass"),
-                    ("Dense Qdrant (historical P26)", _metric(base_dense, "ndcg_at_k"), "pass"),
-                    ("Dense+BM25 hybrid (historical P26)", _metric(base_hybrid, "ndcg_at_k"), "pass"),
-                ],
-            ),
-        ],
+        groups=comparison_groups,
     )
     _pareto_chart(
         out / "recall-latency-pareto.svg",
@@ -949,6 +1396,32 @@ def generate(root: Path, manifest_path: Path, output_dir: Path) -> dict[str, Any
         "engine-comparison.svg",
         "recall-latency-pareto.svg",
     ]
+    tables = _render_markdown_tables(manifest, gates, reports)
+    if tables_out is not None:
+        tables_out.update(tables)
+    report_sources = {
+        "longmemeval": resolved["longmemeval"].relative_to(root).as_posix(),
+        "locomo": resolved["locomo"].relative_to(root).as_posix(),
+        "beir_native": resolved["beir_native"].relative_to(root).as_posix(),
+        "baselines": {
+            key: path.relative_to(root).as_posix() for key, path in resolved["baselines"].items()
+        },
+        "historical_controls": {
+            key: path.relative_to(root).as_posix()
+            for key, path in resolved["historical_controls"].items()
+        },
+        "quality_gates": resolved["gates"].relative_to(root).as_posix(),
+    }
+    for group in ("additional_beir", "memoryagentbench"):
+        if resolved[group]:
+            report_sources[group] = {
+                key: path.relative_to(root).as_posix()
+                for key, path in resolved[group].items()
+            }
+    for key in ("p99_latency", "variability", "loadtest_local"):
+        path = resolved.get(key)
+        if path:
+            report_sources[key] = path.relative_to(root).as_posix()
     metadata = {
         "schema_version": 1,
         "benchmark_set": manifest["benchmark_set"],
@@ -956,22 +1429,10 @@ def generate(root: Path, manifest_path: Path, output_dir: Path) -> dict[str, Any
         "measurement_timestamp": measurement_iso,
         "measurement_date": measurement_date,
         "commit": commit,
-        "sources": {
-            "longmemeval": resolved["longmemeval"].relative_to(root).as_posix(),
-            "locomo": resolved["locomo"].relative_to(root).as_posix(),
-            "beir_native": resolved["beir_native"].relative_to(root).as_posix(),
-            "baselines": {
-                key: path.relative_to(root).as_posix()
-                for key, path in resolved["baselines"].items()
-            },
-            "historical_controls": {
-                key: path.relative_to(root).as_posix()
-                for key, path in resolved["historical_controls"].items()
-            },
-            "quality_gates": resolved["gates"].relative_to(root).as_posix(),
-        },
+        "sources": report_sources,
         "charts": output_names,
         "sha256": {name: _sha256(out / name) for name in output_names},
+        "tables": {name: _sha256_text(content) for name, content in tables.items()},
         "blocked_comparisons": manifest.get("blocked_comparisons", []),
         "notes": [
             "All metrics are retrieval-only adapted-protocol measurements; no QA answer accuracy is claimed.",
@@ -979,10 +1440,45 @@ def generate(root: Path, manifest_path: Path, output_dir: Path) -> dict[str, Any
             "Generated manifest contains repository-relative paths only.",
         ],
     }
+    if resolved["reproducibility"]:
+        metadata["reproducibility"] = resolved["reproducibility"]
     (out / "manifest.json").write_text(
         json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     return metadata
+
+
+def _check_generated(
+    root: Path,
+    manifest_path: Path,
+    chart_dir: Path,
+) -> list[str]:
+    import tempfile
+
+    problems: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="hippocampai-charts-") as tmp:
+        expected_dir = Path(tmp)
+        tables: dict[str, str] = {}
+        metadata = generate(root, manifest_path, expected_dir, tables_out=tables)
+        expected_files = sorted(path.name for path in expected_dir.iterdir())
+        actual_files = sorted(path.name for path in chart_dir.iterdir()) if chart_dir.is_dir() else []
+        if expected_files != actual_files:
+            problems.append(
+                f"chart directory file list is stale: expected {expected_files}, found {actual_files}"
+            )
+        for name in expected_files:
+            existing = chart_dir / name
+            if not existing.is_file() or existing.read_bytes() != (expected_dir / name).read_bytes():
+                problems.append(f"docs/assets/charts/{name} is stale relative to benchmark manifest")
+        doc_stale = _update_doc_tables(root, tables, write=False)
+        for rel in doc_stale:
+            problems.append(f"{rel} generated benchmark tables are stale relative to manifest")
+        if not problems:
+            print(
+                "Benchmark charts and generated tables are up to date "
+                f"(commit {metadata['commit'][:7]}, measured {metadata['measurement_date']})."
+            )
+    return problems
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -995,11 +1491,39 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Explicit validated benchmark manifest (repository-relative or absolute)",
     )
     parser.add_argument("--output-dir", type=Path, default=None)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Fail nonzero if committed charts or marked markdown tables are stale",
+    )
+    parser.add_argument(
+        "--update-docs",
+        action="store_true",
+        help="Regenerate charts and update marked markdown tables in README/docs",
+    )
     args = parser.parse_args(argv)
     root = args.repo_root.resolve()
     manifest_path = args.manifest if args.manifest.is_absolute() else root / args.manifest
-    out = args.output_dir.resolve() if args.output_dir else root / "docs" / "assets" / "charts"
-    metadata = generate(root, manifest_path, out)
+    out = (
+        args.output_dir.resolve()
+        if args.output_dir
+        else root / "docs" / "assets" / "charts"
+    )
+    if args.check and args.update_docs:
+        parser.error("--check and --update-docs are mutually exclusive")
+    if args.check:
+        problems = _check_generated(root, manifest_path, out)
+        if problems:
+            for problem in problems:
+                print(f"STALE: {problem}")
+            return 1
+        return 0
+    tables: dict[str, str] = {}
+    metadata = generate(root, manifest_path, out, tables_out=tables)
+    if args.update_docs:
+        stale_docs = _update_doc_tables(root, tables, write=True)
+        if stale_docs:
+            print(f"Updated generated benchmark tables in: {', '.join(stale_docs)}")
     print(
         f"Wrote deterministic benchmark charts to {out} "
         f"(commit {metadata['commit'][:7]}, measured {metadata['measurement_date']})"

@@ -1,42 +1,72 @@
 {
   "artifacts": {
-    "baselines": {
-      "beir_bm25": "docs/benchmarks/phase86-certification/baselines/beir_scifact_bm25_metrics.json",
-      "locomo_bm25": "docs/benchmarks/phase86-certification/baselines/locomo_bm25_turn_metrics.json",
-      "longmemeval_bm25": "docs/benchmarks/phase86-certification/baselines/longmemeval_bm25_session_metrics.json"
+    "additional_beir": {
+      "beir_nfcorpus_bm25": "docs/benchmarks/phase92-benchmarks/additional_beir/beir_nfcorpus_bm25_metrics.json",
+      "beir_nfcorpus_hippocampai": "docs/benchmarks/phase92-benchmarks/additional_beir/beir_nfcorpus_hippocampai_metrics.json"
     },
-    "beir_native": "docs/benchmarks/phase86-certification/beir_scifact_hippocampai_metrics.json",
+    "baselines": {
+      "beir_bm25": "docs/benchmarks/phase92-benchmarks/baselines/beir_scifact_bm25_metrics.json",
+      "locomo_bm25": "docs/benchmarks/phase92-benchmarks/baselines/locomo_bm25_turn_metrics.json",
+      "longmemeval_bm25": "docs/benchmarks/phase92-benchmarks/baselines/longmemeval_bm25_session_metrics.json"
+    },
+    "beir_native": "docs/benchmarks/phase92-benchmarks/beir_scifact_hippocampai_metrics.json",
     "historical_controls": {
       "beir_dense": "docs/benchmarks/phase26-certification/artifacts/beir_scifact_dense_qdrant/report.json",
       "beir_hybrid": "docs/benchmarks/phase26-certification/artifacts/beir_scifact_hybrid/report.json",
       "beir_native_phase26": "docs/benchmarks/phase26-certification/artifacts/beir_scifact_hippocampai/report.json"
     },
-    "locomo": "docs/benchmarks/phase86-certification/locomo_full_engine_metrics.json",
-    "longmemeval": "docs/benchmarks/phase86-certification/longmemeval_full_engine_metrics.json"
+    "loadtest_local": "docs/benchmarks/phase91/loadtest_local_api_qdrant.json",
+    "locomo": "docs/benchmarks/phase92-benchmarks/locomo_full_engine_metrics.json",
+    "longmemeval": "docs/benchmarks/phase92-benchmarks/longmemeval_full_engine_metrics.json",
+    "memoryagentbench": {
+      "mab_conflict_resolution_bm25": "docs/benchmarks/phase92-benchmarks/memoryagentbench/mab_conflict_resolution_bm25_metrics.json",
+      "mab_conflict_resolution_hippocampai": "docs/benchmarks/phase92-benchmarks/memoryagentbench/mab_conflict_resolution_hippocampai_metrics.json"
+    },
+    "p99_latency": "docs/benchmarks/phase92-benchmarks/p99_latency.json",
+    "variability": "docs/benchmarks/phase92-benchmarks/variability.json"
   },
-  "benchmark_set": "phase86-certification",
+  "benchmark_set": "phase92-benchmarks",
   "blocked_comparisons": [
     {
       "name": "Official QA answer/judge accuracy (LongMemEval/LoCoMo/MemoryAgentBench)",
-      "reason": "No answer/judge LLM credentials or local runtime configured; retrieval-only metrics are not answer accuracy.",
+      "reason": "No answer/judge LLM credentials or local runtime configured; all reported metrics are retrieval-only adapted-protocol measurements, not answer accuracy.",
       "status": "BLOCKED"
     },
     {
       "name": "LongMemEval-M",
-      "reason": "Official dataset/spec not available locally; requires pinned artifact in bench/comparison-lock.json.",
+      "reason": "Official dataset/spec not available or pinned in bench/comparison-lock.json; no substitute dataset or score is claimed.",
       "status": "BLOCKED"
     },
     {
       "name": "Competitor engine runs (Mem0, Zep, LangGraph, Graphiti, Letta, MemOS, Cognee, Supermemory)",
-      "reason": "Optional packages/credentials/services unavailable; adapters fail explicitly and no scores are fabricated.",
+      "reason": "Optional packages/credentials/Neo4j services unavailable locally; workflow pins remain recorded in .github/workflows/memory-comparison.yml and optional runner availability artifacts; no scores are fabricated.",
       "status": "BLOCKED"
     },
     {
+      "name": "MemoryAgentBench QA accuracy and remaining competencies",
+      "reason": "Conflict Resolution (8 rows / 800 q) is ingested and queried retrieval-only; official QA accuracy requires an answer/judge LLM and upstream exports have no per-chunk gold evidence labels. Accurate Retrieval, Long-Range Understanding and Test-Time Learning exceed local compute budget for full runs and remain blocked.",
+      "status": "PARTIAL/BLOCKED"
+    },
+    {
       "name": "1M-10M real infrastructure scale and external k6/Locust load tests",
-      "reason": "Local capacity cannot certify 1M/10M tiers and k6/Locust binaries are unavailable; Phase 85 local HTTP API+Qdrant concurrent load test is recorded separately and is not production capacity.",
+      "reason": "Local capacity cannot certify 1M/10M tiers and k6/Locust binaries are unavailable; Phase 91 local isolated HTTP API+Qdrant load substitute is recorded separately and is not production capacity.",
       "status": "BLOCKED"
     }
   ],
   "gates": "bench/eval/quality_gates.json",
+  "reproducibility": {
+    "blocked_status_dir": "docs/benchmarks/phase92-benchmarks/blocked",
+    "commands": "docs/benchmarks/phase92-benchmarks/commands.json",
+    "comparison_lock": "bench/comparison-lock.json",
+    "dataset_pins": {
+      "beir_nfcorpus": "bench/comparison-lock.json#beir_nfcorpus",
+      "beir_scifact": "bench/comparison-lock.json#beir_scifact",
+      "embedding": "bench/comparison-lock.json#embedding",
+      "locomo": "bench/comparison-lock.json#locomo",
+      "longmemeval": "bench/comparison-lock.json#longmemeval",
+      "memoryagentbench": "bench/comparison-lock.json#memoryagentbench"
+    },
+    "raw_artifacts_dir": "docs/benchmarks/phase92-benchmarks"
+  },
   "schema_version": 1
 }

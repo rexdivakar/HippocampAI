@@ -6,8 +6,10 @@ are unit/CI plumbing or internal profiling utilities; they are not published
 industry benchmark scores. All primary runs below are **retrieval-only adapted
 protocols** and are **not** end-to-end answer accuracy.
 
-Latest certification: [Phase 86 artifacts](benchmarks/phase86-certification/README.md) ·
-[Phase 86 final report](PHASE86_FINAL_CERTIFICATION.md) ·
+Latest certification: [Phase 92 artifacts](benchmarks/phase92-benchmarks/README.md) ·
+[Phase 92 final report](PHASE92_BENCHMARK_EVALUATION.md) ·
+[Phase 86 artifacts (historical)](benchmarks/phase86-certification/README.md) ·
+[Phase 86 final report (historical)](PHASE86_FINAL_CERTIFICATION.md) ·
 [Phase 62–70 artifacts (historical)](benchmarks/phase62-70-certification/README.md) ·
 [Phase 62–70 narrative](PHASE62_70_CERTIFICATION.md) ·
 [Phase 66 protocols](PHASE66_BENCHMARK_PROTOCOLS.md) ·
@@ -16,15 +18,139 @@ Latest certification: [Phase 86 artifacts](benchmarks/phase86-certification/READ
 [Phase 69 reliability](PHASE69_RELIABILITY.md) ·
 [historical archive](archive/README.md).
 
+## Phase 92 clean-commit measurements (commit `08cf295`, `dirty=False`)
+
+Actual-dataset retrieval-only runs (`LLM_PROVIDER=none`, `ENABLE_TELEMETRY=false`,
+`ENABLE_SPAN_VECTORS=false`, `CACHE_BACKEND=local`, `EMBED_DEVICE=mps`,
+`RERANK_DEVICE=mps`, batch 128, fresh disposable local Qdrant `v1.20.4` storage
+and SQLite state per run, Apple M2 Pro 16 GB). Raw per-question reports, 95%
+confidence intervals, repeated-run variability, P50/P95/P99 summaries, exact
+commands and blocked suite statuses are under
+[`benchmarks/phase92-benchmarks/`](benchmarks/phase92-benchmarks/README.md);
+narrative is in [PHASE92_BENCHMARK_EVALUATION.md](PHASE92_BENCHMARK_EVALUATION.md).
+Fresh same-commit Track A BM25 controls are included there (tracks kept separate).
+Additional BEIR NFCorpus (3,633 docs / 323 test queries) and MemoryAgentBench
+Conflict Resolution (8 rows / 800 questions; retrieval-only, QA blocked) are
+adapted retrieval-only measurements, not official leaderboard or QA scores.
+
+<!-- BENCHMARK_DETAIL_TABLE_START -->
+| Dataset / track | Engine | Recall@5 [95% CI] | Recall@10 | Recall@20 | nDCG@10 | Complete evidence@5 | Complete session@5 | Context tokens | P50 / P95 / P99 ms | Ingestion rec/s | Failed q/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| LongMemEval-S full 500 | HippocampAI native | 0.9533 [0.9371, 0.9668] | 0.9764 | 0.9935 | 0.9284 [0.9128, 0.9446] | 0.9106 | 0.8936 | 3204.9 | 87.1 / 153.0 / 197.4 | 79.6 | 0/0 |
+| LongMemEval-S full 500 | BM25 sparse control | 0.9180 [0.8978, 0.9381] | 0.9533 | 0.9809 | 0.8928 [0.8735, 0.9125] | 0.8511 | 0.8340 | 32464.3 | 8.5 / 9.2 / 10.5 | 5551.5 | 0/0 |
+| LoCoMo full 1,986 QA | HippocampAI native | 0.6178 [0.5976, 0.6371] | 0.6659 | 0.6920 | 0.5632 [0.5451, 0.5811] | 0.5743 | 0.7988 | 496.2 | 33.9 / 48.1 / 80.0 | 259.6 | 0/0 |
+| LoCoMo full 1,986 QA | BM25 sparse control | 0.4853 [0.4632, 0.5072] | 0.5640 | 0.6358 | 0.4232 [0.4053, 0.4413] | 0.4541 | 0.7628 | 474.8 | 4.4 / 5.3 / 5.6 | 211387.9 | 0/0 |
+| BEIR SciFact full (5,183 docs / 300 q) | HippocampAI native (adapted) | 0.7343 [0.6841, 0.7796] | 0.8044 | 0.8602 | 0.6783 [0.6341, 0.7219] | 0.7100 | unevaluated | 5302.8 | 54.3 / 72.0 / 129.7 | 37.7 | 0/0 |
+| BEIR SciFact full (5,183 docs / 300 q) | BM25 sparse control | 0.7226 [0.6697, 0.7712] | 0.7849 | 0.8259 | 0.6645 [0.6179, 0.7070] | 0.7000 | unevaluated | 7908.9 | 166.2 / 177.7 / 295.0 | 38395.5 | 0/0 |
+| BEIR NFCorpus full (3,633 docs / 323 q) | HippocampAI native (adapted) | 0.1215 [0.0978, 0.1465] | 0.1567 | 0.1812 | 0.3220 [0.2875, 0.3579] | 0.0372 | unevaluated | 4956.9 | 40.1 / 59.5 / 142.6 | 37.9 | 0/0 |
+| BEIR NFCorpus full (3,633 docs / 323 q) | BM25 sparse control | 0.1204 [0.0946, 0.1448] | 0.1525 | 0.1775 | 0.3107 [0.2770, 0.3457] | 0.0402 | unevaluated | 6124.5 | 118.5 / 123.6 / 135.8 | 37531.1 | 0/0 |
+| MemoryAgentBench Conflict Resolution (8 rows / 800 q; retrieval-only, QA blocked) | HippocampAI native (adapted) | unevaluated | unevaluated | unevaluated | unevaluated | unevaluated | unevaluated | 2883.5 | 37.9 / 51.8 / 75.5 | 115.6 | 0/0 |
+| MemoryAgentBench Conflict Resolution (8 rows / 800 q; retrieval-only, QA blocked) | BM25 sparse control | unevaluated | unevaluated | unevaluated | unevaluated | unevaluated | unevaluated | 3004.3 | 5.1 / 29.6 / 31.0 | 38261.0 | 0/0 |
+
+Retrieval-only adapted protocol (no answer/judge LLM). `unevaluated` in MemoryAgentBench retrieval columns means upstream exports contain no per-chunk gold evidence labels; QA accuracy for LongMemEval/LoCoMo/MemoryAgentBench is BLOCKED and not claimed. Confidence intervals are 95% percentile bootstrap intervals recorded in each artifact's provenance; repeated-run variability is reported separately. Tracks A (controlled retrieval controls) and B (native memory engine) are kept separate and never merged into one leaderboard.
+<!-- BENCHMARK_DETAIL_TABLE_END -->
+
+### Gate outcomes (unchanged thresholds; unmet = FAIL)
+
+<!-- BENCHMARK_GATES_TABLE_START -->
+| Gate / target family | Metric | Target | Measured | Outcome |
+| --- | --- | ---: | ---: | --- |
+| longmemeval-full-targets | recall_at_5 | >= 0.95 | 0.9533 | PASS |
+| longmemeval-full-targets | recall_at_20 | >= 0.99 | 0.9935 | PASS |
+| longmemeval-full-targets | complete_session_coverage_at_5 | >= 0.92 | 0.8936 | FAIL |
+| longmemeval-full-targets | complete_session_coverage_at_20 | >= 0.9 | 0.9830 | PASS |
+| longmemeval-full-targets | complete_evidence_coverage_at_5 | >= 0.9 | 0.9106 | PASS |
+| longmemeval-full-targets | complete_evidence_coverage_at_20 | >= 0.9 | 0.9894 | PASS |
+| longmemeval-full-targets | complete_returned_evidence_coverage_at_5 | >= 0.9 | 0.9085 | PASS |
+| locomo-full-targets | recall_at_5 | >= 0.75 | 0.6178 | FAIL |
+| locomo-full-targets | by_category.multi_hop.recall_at_5 | >= 0.5 | 0.3705 | FAIL |
+| locomo-full-targets | ingestion.records_per_sec | >= 250 | 259.61 rec/s | PASS |
+| beir-scifact-bm25 | recall_at_5 | >= 0.65 | 0.7226 | PASS |
+| beir-scifact-bm25 | ndcg_at_k | >= 0.6 | 0.6645 | PASS |
+| beir-scifact-hippocampai-full | recall_at_5 | >= 0.5 | 0.7343 | PASS |
+| beir-scifact-hippocampai-full | ndcg_at_k | >= 0.5 | 0.6783 | PASS |
+| longmemeval-engineering-targets | recall_at_5 | >= 0.97 | 0.9533 | FAIL |
+| longmemeval-engineering-targets | complete_session_coverage_at_5 | >= 0.95 | 0.8936 | FAIL |
+| longmemeval-engineering-targets | complete_returned_evidence_coverage_at_5 | >= 0.9 | 0.9085 | PASS |
+| longmemeval-engineering-targets | latency_p95_ms | <= 100 | 153.0 ms | FAIL |
+| longmemeval-engineering-targets | ingestion.records_per_sec | >= 200 | 79.64 rec/s | FAIL |
+| locomo-engineering-targets | recall_at_5 | >= 0.85 | 0.6178 | FAIL |
+| locomo-engineering-targets | by_category.multi_hop.recall_at_5 | >= 0.75 | 0.3705 | FAIL |
+| locomo-engineering-targets | latency_p95_ms | <= 50 | 48.1 ms | PASS |
+| locomo-engineering-targets | ingestion.records_per_sec | >= 250 | 259.61 rec/s | PASS |
+| locomo-regression-complete-evidence | complete_evidence_coverage_at_5 | >= 0.8 | 0.5743 | FAIL |
+| locomo-regression-complete-evidence | complete_session_coverage_at_5 | >= 0.85 | 0.7988 | FAIL |
+| longmemeval performance target | mean_context_tokens | <= 4096 | 3204.9 tokens | PASS |
+| longmemeval performance target | latency_p95_ms | <= 100 | 153.0 ms | FAIL |
+| longmemeval performance target | records_per_sec | >= 100 | 79.64 rec/s | FAIL |
+| locomo performance target | latency_p95_ms | <= 50 | 48.1 ms | PASS |
+| locomo performance target | records_per_sec | >= 250 | 259.61 rec/s | PASS |
+<!-- BENCHMARK_GATES_TABLE_END -->
+
+### Run-to-run variability (two independent clean-state full runs)
+
+<!-- BENCHMARK_VARIABILITY_TABLE_START -->
+| Benchmark | Metric | Run 1 | Run 2 | Delta | Std dev | Range |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| locomo | complete_evidence_coverage_at_5 | 0.5743 | 0.5758 | +0.0015 | 0.0011 | 0.0015 |
+| locomo | complete_session_coverage_at_5 | 0.7988 | 0.7962 | -0.0025 | 0.0018 | 0.0025 |
+| locomo | ingestion_duration_sec | 22.6569 | 22.4332 | -0.2237 | 0.1582 | 0.2237 |
+| locomo | latency_p50_ms | 33.87 ms | 33.63 ms | -0.24 ms | 0.17 | 0.24 |
+| locomo | latency_p95_ms | 48.11 ms | 46.78 ms | -1.33 ms | 0.94 | 1.33 |
+| locomo | latency_p99_ms | 80.01 ms | 79.78 ms | -0.22 ms | 0.16 | 0.22 |
+| locomo | mean_context_tokens | 496.1682 | 495.6913 | -0.4768 | 0.3372 | 0.4768 |
+| locomo | ndcg_at_k | 0.5632 | 0.5634 | +0.0002 | 0.0001 | 0.0002 |
+| locomo | recall_at_10 | 0.6659 | 0.6652 | -0.0007 | 0.0005 | 0.0007 |
+| locomo | recall_at_20 | 0.6920 | 0.6916 | -0.0003 | 0.0002 | 0.0003 |
+| locomo | recall_at_5 | 0.6178 | 0.6188 | +0.0010 | 0.0007 | 0.0010 |
+| locomo | records_per_sec | 259.61 rec/s | 262.20 rec/s | +2.59 rec/s | 1.83 | 2.59 |
+| longmemeval | complete_evidence_coverage_at_5 | 0.9106 | 0.9106 | +0.0000 | 0.0000 | 0.0000 |
+| longmemeval | complete_session_coverage_at_5 | 0.8936 | 0.8936 | +0.0000 | 0.0000 | 0.0000 |
+| longmemeval | ingestion_duration_sec | 299.7022 | 287.4431 | -12.2591 | 8.6685 | 12.2591 |
+| longmemeval | latency_p50_ms | 87.12 ms | 83.28 ms | -3.84 ms | 2.72 | 3.84 |
+| longmemeval | latency_p95_ms | 153.04 ms | 127.15 ms | -25.90 ms | 18.31 | 25.90 |
+| longmemeval | latency_p99_ms | 197.39 ms | 187.79 ms | -9.59 ms | 6.78 | 9.59 |
+| longmemeval | mean_context_tokens | 3204.8780 | 3203.7360 | -1.1420 | 0.8075 | 1.1420 |
+| longmemeval | ndcg_at_k | 0.9284 | 0.9284 | -0.0000 | 0.0000 | 0.0000 |
+| longmemeval | recall_at_10 | 0.9764 | 0.9764 | +0.0000 | 0.0000 | 0.0000 |
+| longmemeval | recall_at_20 | 0.9935 | 0.9935 | +0.0000 | 0.0000 | 0.0000 |
+| longmemeval | recall_at_5 | 0.9533 | 0.9540 | +0.0007 | 0.0005 | 0.0007 |
+| longmemeval | records_per_sec | 79.64 rec/s | 83.03 rec/s | +3.40 rec/s | 2.40 | 3.40 |
+<!-- BENCHMARK_VARIABILITY_TABLE_END -->
+
+### Blocked / partial evaluations (no scores fabricated)
+
+<!-- BENCHMARK_BLOCKED_TABLE_START -->
+| Comparison / suite | Status | Reason |
+| --- | --- | --- |
+| Official QA answer/judge accuracy (LongMemEval/LoCoMo/MemoryAgentBench) | BLOCKED | No answer/judge LLM credentials or local runtime configured; all reported metrics are retrieval-only adapted-protocol measurements, not answer accuracy. |
+| LongMemEval-M | BLOCKED | Official dataset/spec not available or pinned in bench/comparison-lock.json; no substitute dataset or score is claimed. |
+| Competitor engine runs (Mem0, Zep, LangGraph, Graphiti, Letta, MemOS, Cognee, Supermemory) | BLOCKED | Optional packages/credentials/Neo4j services unavailable locally; workflow pins remain recorded in .github/workflows/memory-comparison.yml and optional runner availability artifacts; no scores are fabricated. |
+| MemoryAgentBench QA accuracy and remaining competencies | PARTIAL/BLOCKED | Conflict Resolution (8 rows / 800 q) is ingested and queried retrieval-only; official QA accuracy requires an answer/judge LLM and upstream exports have no per-chunk gold evidence labels. Accurate Retrieval, Long-Range Understanding and Test-Time Learning exceed local compute budget for full runs and remain blocked. |
+| 1M-10M real infrastructure scale and external k6/Locust load tests | BLOCKED | Local capacity cannot certify 1M/10M tiers and k6/Locust binaries are unavailable; Phase 91 local isolated HTTP API+Qdrant load substitute is recorded separately and is not production capacity. |
+<!-- BENCHMARK_BLOCKED_TABLE_END -->
+
 The deterministic publication pipeline (`bench/benchmark_manifest.json` →
-`bench/generate_readme_charts.py`) generates these charts from measured
-EvalReport artifacts; thresholds come from
-[`bench/eval/quality_gates.json`](../bench/eval/quality_gates.json). The README
-embeds only the compact summary; detailed charts live on this page.
+`bench/generate_readme_charts.py`) generates the marked tables above and all
+charts from measured EvalReport artifacts; CI runs
+`python -m bench.generate_readme_charts --check` to fail stale charts/tables.
+The README embeds only the compact summary; detailed charts live on this page.
 
 ![Benchmark summary](assets/charts/benchmark-summary.svg)
 
-## Phase 86 clean-commit measurements (commit `f2def73`, `dirty=False`)
+### Detailed charts (retrieval-only adapted protocol)
+
+![LongMemEval targets](assets/charts/longmemeval-targets.svg)
+
+![LoCoMo targets](assets/charts/locomo-targets.svg)
+
+![Ingestion throughput and latency](assets/charts/performance-targets.svg)
+
+![Recall vs latency](assets/charts/recall-latency-pareto.svg)
+
+![Controlled baseline comparison](assets/charts/engine-comparison.svg)
+
+## Historical Phase 86 clean-commit measurements (commit `f2def73`, `dirty=False`)
 
 Actual-dataset retrieval-only runs (`LLM_PROVIDER=none`, `ENABLE_TELEMETRY=false`,
 `ENABLE_SPAN_VECTORS=false`, `CACHE_BACKEND=local`, `EMBED_DEVICE=mps`,
