@@ -2,6 +2,90 @@
 
 All notable changes to HippocampAI. Dates use UTC.
 
+## 2026-12-29 — Phases 87–93: data integrity, latency, ingestion, reliability, benchmarks and final certification
+
+### Added / Changed
+- **Phase 87 data integrity / disaster recovery** (PR #131, `c6a0e09`): cross-store
+  backup consistency checks, bounded restore journals, failure injection, atomic
+  batch mutations/recovery and tombstone non-resurrection tests; verifies SQLite
+  lightweight path and optional PostgreSQL/Redis path without weakening durable
+  mutation/outbox/fencing guarantees.
+- **Phase 88 latency optimization** (PR #132, `6708566`): deferred lexical
+  hydration, fast direct single-query embedding/reranker paths, batched multi-hop
+  variant embeddings, nested Qdrant lifecycle payload indexes and tenant/version
+  scoped sync query cache validated against live active payload state. Clean
+  LoCoMo runs reached P50/P95/P99 ~34/48/80 ms and ~251–260 rec/s; LME P95 and
+  ingestion targets remained unmet (reported honestly).
+- **Phase 89 multi-hop retrieval** (PR #133, `e048cd5`): opt-in bounded
+  temporal-chain decomposition (`MULTI_HOP_TEMPORAL_EXPANSION`), pronoun
+  grounding and opt-in session neighbor candidates, with default behavior
+  preserving Phase 88 baseline. LoCoMo/LME retrieval quality and multi-hop gates
+  remained **FAIL** with measured ablations recorded; no thresholds weakened.
+- **Phase 90 ingestion/indexing** (PR #134, `ff09d35`): exact batched harness
+  token counting, overlapped `add_memories` snapshot/digest prep with single
+  batched embedding, bulk fresh-append FTS5 writes with eviction fallback, reduced
+  mutation-log snapshot amplification (regenerable hierarchy omitted from durable
+  ledger, rebuilt deterministically), preserving batch reservation/completion,
+  outbox, tombstones and Qdrant+SQLite lightweight deployment. Clean LoCoMo
+  ingestion passed >=250 rec/s (251.4 then 259.6/262.2 in Phase 92); LME ingestion
+  is 79.6–83.6 rec/s and remains **FAIL** vs >=200 rec/s (embedding/lifecycle/
+  graph/ledger cost on local hardware), with zero lost writes/stale resurrection
+  guarantees retained and PostgreSQL/Redis optional.
+- **Phase 91 reliability/testing/load** (PR #135, `08cf295`): critical-path
+  cache invalidation/outage, batch-write failure durable retry/replay,
+  10K-document tenant/cache scale checks, and reproducible isolated real
+  uvicorn API + local Qdrant/SQLite load script/artifact
+  (`docs/benchmarks/phase91/loadtest_local_api_qdrant.json`: 200/200 HTTP 200
+  non-empty recalls, 0 errors, 193.0 req/s, P50/P95/P99 14.7/114.6/121.6 ms,
+  index lag 2.1 ms, restart recovery PASS 447.2 ms). Measured CI coverage for
+  the merged commit: unit 32,720/49,738 = 65.78%, combined unit+integration
+  33,819/49,738 = 67.99%; overall meaningful coverage >=85% remains **UNMET**.
+  External k6/Locust and real 1M/10M tiers remain **BLOCKED** (local substitute
+  explicitly not a production SLA).
+- **Phase 92 benchmarks** (PR #136, `PHASE92_MERGE_COMMIT`): fresh clean-commit
+  (`08cf295`, `dirty=False`) retrieval-only adapted artifacts under
+  `docs/benchmarks/phase92-benchmarks/`: LongMemEval-S full 500 (×2 independent
+  clean-state runs), LoCoMo full 1,986 QA (×2), BEIR SciFact full native+BM25,
+  added full BEIR NFCorpus (3,633 docs/323 test q; native+BM25), and
+  MemoryAgentBench Conflict Resolution diagnostic (8 rows/800 q; retrieval-only,
+  QA blocked). Added 95% bootstrap CIs, two-run variability, verified P50/P95/P99
+  from raw per-question latency (`p99_latency.json`), sanitized exact commands,
+  dataset pins for BEIR SciFact/NFCorpus and MemoryAgentBench revision,
+  blocked/availability status artifacts, manifest-generated README/docs tables
+  and charts, and CI stale-metric check
+  (`python -m bench.generate_readme_charts --check`). Measured results (unchanged
+  gates: 17 PASS/13 FAIL): LME R@5 0.9533/R@20 0.9935/complete session@5 0.8936
+  (FAIL)/P95 153.0 ms (FAIL)/ingestion 79.6 rec/s (FAIL); LoCoMo R@5 0.6178,
+  multi-hop 0.3705, complete evidence@5 0.5743 (quality FAIL; P95 48.1 ms and
+  ingestion 259.6 rec/s pass this run); BEIR SciFact adapted native R@5 0.7343/
+  nDCG@10 0.6783 (gates PASS); BEIR NFCorpus adapted R@5 0.1215/nDCG@10 0.3220
+  (informational, new dataset); MemoryAgentBench CR retrieval metrics
+  unevaluated (no upstream chunk evidence labels), P95 51.8 ms/context 2883.5
+  tokens/ingestion 115.6 rec/s, 0 failures. Official QA/judge accuracy,
+  LongMemEval-M, competitor engine runs, full MemoryAgentBench QA/other
+  competencies, official BEIR/MTEB/VectorDBBench/ANN/SWE leaderboard runs,
+  and 1M/10M/k6/Locust remain **BLOCKED/PARTIAL** with no fabricated scores.
+- **Phase 93 final certification**: final clean-commit verification of docs,
+  config reference, manifest chart/table stale checks, targeted tests,
+  lint/type checks, CI/security/integration/Core stack/Sonar/Actions pinning and
+  `main` branch protection; README simplified to manifest-driven current
+  results while detailed history remains in `docs/benchmarks.md` and phase
+  reports. See
+  [`docs/PHASE93_FINAL_CERTIFICATION.md`](docs/PHASE93_FINAL_CERTIFICATION.md).
+
+### Security / CI
+- Added verified non-secret `.gitleaksignore` fingerprints for benchmark
+  token-counting provenance metadata false positives (`f2517f3` branch commit
+  and squash-merge commits); gitleaks/actionlint/Zizmor/pip-audit/trivy remain
+  blocking in `security.yml`.
+- CI documentation validation now runs `python -m
+  bench.generate_readme_charts --check` to fail stale committed benchmark
+  charts/tables relative to the canonical manifest.
+- All Phase 90–92 PRs merged sequentially with required checks green and no
+  admin bypass; branch protection on `main` requires all CI/security contexts,
+  strict up-to-date checks, linear history, enforced admins and blocks force
+  pushes/deletions.
+
 ## 2026-12-28 — Phases 61–70: production optimization, benchmark integrity and honest certification
 
 ### Fixed / Security

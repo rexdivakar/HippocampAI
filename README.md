@@ -164,7 +164,9 @@ Start at the canonical [Documentation index](docs/README.md).
   [Security](docs/SECURITY.md) · [Backup & recovery](docs/BACKUP_RECOVERY.md) ·
   [Telemetry](docs/TELEMETRY.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 - **Benchmarks & engineering:** [Benchmarks](docs/benchmarks.md) ·
-  [Phase 62–70 certification](docs/PHASE62_70_CERTIFICATION.md) ·
+  [Phase 92 evaluation](docs/PHASE92_BENCHMARK_EVALUATION.md) ·
+  [Phase 91 reliability](docs/PHASE91_RELIABILITY_CERTIFICATION.md) ·
+  [Phase 93 final certification](docs/PHASE93_FINAL_CERTIFICATION.md) ·
   [Gap register](docs/GAP_REGISTER.md) · [Engineering progress](docs/ENGINEERING_PROGRESS.md) ·
   [Changelog](CHANGELOG.md)
 
