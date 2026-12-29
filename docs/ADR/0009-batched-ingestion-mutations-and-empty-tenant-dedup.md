@@ -1,11 +1,11 @@
 # ADR 0009: Batched ingestion mutations, snapshot reuse and empty-tenant dedup
 
-Status: Accepted (Phase 36)
+Status: Accepted
 Date: 2026-12-27
 
 ## Context
 
-Phase 35 fixed retrieval latency but LongMemEval ingestion was 72.0 records/s
+An earlier revision fixed retrieval latency but LongMemEval ingestion was 72.0 records/s
 (target >=100/s). Profiling batch ingestion (`add_memories`) showed the costly
 parts per record: repeated Pydantic `model_dump`/JSON serialization, per-item
 SQLite durable mutation begin/complete transactions (~3.1 ms/record combined),
@@ -45,7 +45,7 @@ telemetry event construction when telemetry was disabled.
 
 ## Measured results (preliminary working-tree, actual datasets)
 
-| Dataset / metric | Phase 35 | Phase 36 | Target | Status |
+| Dataset / metric | Previous run | Current run | Target | Status |
 | --- | --- | --- | --- | --- |
 | LongMemEval ingestion | 72.0 rec/s | **88.1 rec/s** | >=100 rec/s | **FAIL (gap 11.9/s; +22%)** |
 | LongMemEval Recall@5 / @20 | 0.9537 / 0.9918 | **0.9544 / 0.9918** | 0.95 / 0.99 | **PASS** |
@@ -54,13 +54,13 @@ telemetry event construction when telemetry was disabled.
 | LongMemEval complete session@5 / returned-span complete@5 | 0.9000 / 0.4468 | **0.9021 / 0.4468** | 0.92 / 0.90 | **FAIL** |
 | LoCoMo ingestion | 156.8 rec/s | **191.1 rec/s** | >=100 rec/s | **PASS** |
 | LoCoMo Recall@5 / multi-hop / @20 | 0.5894 / 0.3274 / 0.6506 | **0.5914 / 0.3274 / 0.6523** | 0.75 / 0.50 | **FAIL** |
-| LoCoMo P50/P95 | 43.4 / 48.9 ms | **53.0 / 81.1 ms** | P95 <=50 ms | **FAIL in this run (unchanged retrieval code; MPS/environment variance vs Phase 35 pass)** |
+| LoCoMo P50/P95 | 43.4 / 48.9 ms | **53.0 / 81.1 ms** | P95 <=50 ms | **FAIL in this run (unchanged retrieval code; MPS/environment variance vs previous pass)** |
 
-Tests: `tests/test_phase36_ingestion_throughput.py` covers batch create/complete
+Unit tests cover batch create/complete
 durability, atomic stale rollback, empty-tenant dedup skip and injection
 prefilter. Full ingestion target remains unmet; profile residual shows large
 collection indexing/FTS insert/graph update/embedding costs plus hierarchy
-payload volume, tracked for follow-up Phase D work.
+payload volume, tracked for follow-up write-path work.
 
 ## Consequences
 

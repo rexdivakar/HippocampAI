@@ -1,6 +1,6 @@
 # ADR 0005: Real reranker deadlines and separate evidence-span accounting
 
-Status: Accepted (Phase 32, PR #101)
+Status: Accepted
 Date: 2026-12-27
 
 ## Context

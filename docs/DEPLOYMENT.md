@@ -8,12 +8,16 @@ with `python -m hippocampai.deployment --json profile`.
 
 ```bash
 pip install hippocampai
-docker run -d --name qdrant -p 6333:6333 qdrant/qdrant
+docker run -d --name hippocampai-qdrant \
+  -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 \
+  qdrant/qdrant:v1.20.4@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439
 ```
 
-Required: Python 3.11+, Qdrant server. Optional: Redis, PostgreSQL, Ollama/cloud
-LLM. Default metadata/local cache use SQLite and in-process storage. First-run
-model downloads are described in [QUICKSTART.md](QUICKSTART.md). Configuration
+Required: Python 3.11+, Qdrant server (pinned digest above tested locally and in
+CI). Optional: Redis, PostgreSQL, Ollama/cloud LLM. Default metadata/local cache
+use SQLite and in-process storage. Bind development containers to localhost.
+`LLM_PROVIDER=none` disables LLM calls; first-run embedding/reranker model
+downloads are described in [QUICKSTART.md](QUICKSTART.md). Configuration
 variables are listed in the generated [CONFIGURATION.md](CONFIGURATION.md).
 
 ## 2. Standalone API (single node)
@@ -35,10 +39,13 @@ admin routes. See [SAAS_API_COMPLETE_REFERENCE.md](SAAS_API_COMPLETE_REFERENCE.m
 
 ## 3. Isolated core Compose stack
 
-`compose.core.yml` is the maintained private staging/single-trusted-user stack
-with PostgreSQL, Redis, Qdrant and the API (`USER_AUTH_ENABLED=false`,
-admin routes disabled, LLM disabled by default; required secrets have no
-deployable defaults):
+`compose.core.yml` is the maintained isolated **distributed** staging stack
+(PostgreSQL + Redis + Qdrant + API), **not SQLite standalone**:
+`DEPLOYMENT_PROFILE=distributed`, `DB_TYPE=postgres`, `CACHE_BACKEND=redis`,
+`JOBS_BACKEND=sqlite` with a single API worker, `USER_AUTH_ENABLED=false`, admin
+routes disabled, LLM disabled by default (`LLM_PROVIDER=none`), and required
+secrets with no deployable defaults. Use the standalone SQLite profile in
+Section 2 for a single-node API without PostgreSQL/Redis:
 
 ```bash
 cp .env.example .env   # set CORE_QDRANT_KEY, CORE_REDIS_PASSWORD, CORE_POSTGRES_PASSWORD
@@ -47,7 +54,9 @@ curl http://127.0.0.1:18000/healthz
 ```
 
 The stack runs `hippocampai-metadata migrate` before starting the API with one
-worker, uses health checks, and stores data in named volumes. Stop and remove
+worker, uses health checks, and stores data in named volumes. PostgreSQL and
+Redis are required for this profile; removing them fails readiness as tested in
+CI. Stop and remove
 volumes with `docker compose -f compose.core.yml down --volumes` for disposable
 environments. Tear down/cleanup secrets before sharing a host.
 
@@ -86,7 +95,8 @@ SQLite jobs remain single-owner in the distributed profile; use `JOBS_BACKEND=po
 or Celery for multi-process workers. Hosted provider calls, external LLM judge
 benchmarks and live OTLP/Langfuse delivery require operator
 credentials/endpoints and are not claimed by local validation. See
-[GAP_REGISTER.md](GAP_REGISTER.md) for the full status.
+[Benchmarks](benchmarks.md) for current measured evidence and documented
+limitations.
 
 ## 5. Distributed / multi-worker
 
@@ -128,4 +138,4 @@ operations and graph pages. Auth/API base URLs are configured via
   (Trivy) and require Docker/CI for live validation.
 - Runtime support: Python 3.11+; Qdrant 1.20.4 tested locally; PostgreSQL 15+ /
   Redis 7.2+ in Compose. See [CORE_STACK_AND_RELEASE.md](CORE_STACK_AND_RELEASE.md)
-  and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for release gates.
+  and [CI](CI.md) for validation gates.

@@ -22,7 +22,7 @@ if str(ROOT) not in sys.path:
 
 from bench.eval.stats import latency_summary  # noqa: E402
 
-CERT = Path("docs/benchmarks/phase62-70-certification")
+CERT = Path("docs/archive/benchmarks/phase62-70-certification")
 DEFAULT_SPECS: tuple[tuple[str, str, str], ...] = (
     (
         "longmemeval",

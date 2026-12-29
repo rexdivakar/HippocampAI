@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="770" viewBox="0 0 460 770" role="img" aria-labelledby="chart-title chart-desc" data-theme="light" style="max-width:100%;height:auto">
+<title id="chart-title">Scalability tiers — 1K / 10K / 100K*, with 1M / 10M unavailable</title>
+<desc id="chart-desc">Load tiers 1K and 10K durable plus 100K synthetic read-scale; cold P95 latency and warm throughput; 1M and 10M explicitly marked unavailable.</desc>
+<rect width="460" height="770" fill="#FFFFFF"/>
+<text x="18.0" y="30.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="17" fill="#0F172A" font-weight="700">Scalability tiers — 1K / 10K / 100K*, with</text>
+<text x="18.0" y="52.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="17" fill="#0F172A" font-weight="700">1M / 10M unavailable</text>
+<text x="18.0" y="76.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">Local Apple M2 Pro 16 GB · local Qdrant 1.20.4 · SQLite · k6</text>
+<text x="18.0" y="92.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">v2.4.0 · standalone campaign 2026-12-29 · 100K* synthetic</text>
+<text x="18.0" y="108.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">read-scale only</text>
+<rect x="18.0" y="118.0" width="10.0" height="10.0" fill="#1D4ED8" rx="2"/>
+<text x="34.0" y="127.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#0F172A">1K/10K durable SDK seed</text>
+<rect x="213.6" y="118.0" width="10.0" height="10.0" fill="#B45309" rx="2"/>
+<text x="229.6" y="127.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#0F172A">100K* synthetic read-scale</text>
+<rect x="18.0" y="138.0" width="10.0" height="10.0" fill="#64748B" rx="2"/>
+<text x="34.0" y="147.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#0F172A">Unavailable (not executed)</text>
+<rect x="18.0" y="162.0" width="424.0" height="170.0" fill="#F8FAFC" rx="10" stroke="#CBD5E1" stroke-width="1"/>
+<text x="30.0" y="182.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#0F172A" font-weight="700">Cold unique-query latency (k6 P95 ms, lower is better)</text>
+<line x1="58.0" y1="290.0" x2="430.0" y2="290.0" stroke="#E2E8F0" stroke-width="1"/>
+<text x="52.0" y="294.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="end">0</text>
+<line x1="58.0" y1="268.0" x2="430.0" y2="268.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="52.0" y="272.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="end">150</text>
+<line x1="58.0" y1="246.0" x2="430.0" y2="246.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="52.0" y="250.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="end">300</text>
+<line x1="58.0" y1="224.0" x2="430.0" y2="224.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="52.0" y="228.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="end">450</text>
+<line x1="58.0" y1="202.0" x2="430.0" y2="202.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="52.0" y="206.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="end">600</text>
+<line x1="58.0" y1="246.0" x2="430.0" y2="246.0" stroke="#B45309" stroke-width="1.3" stroke-dasharray="4,3"/>
+<polygon points="59.0,242.8 62.2,246.0 59.0,249.2 55.8,246.0" fill="#B45309"/>
+<text x="66.0" y="240.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569">300 ms k6 threshold</text>
+<rect x="78.2" y="278.5" width="34.0" height="11.5" fill="#1D4ED8" rx="2"/>
+<text x="95.2" y="272.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" font-weight="600" text-anchor="middle">78.1</text>
+<text x="95.2" y="306.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">1K</text>
+<rect x="152.6" y="275.9" width="34.0" height="14.1" fill="#1D4ED8" rx="2"/>
+<text x="169.6" y="269.9" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" font-weight="600" text-anchor="middle">95.9</text>
+<text x="169.6" y="306.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">10K</text>
+<rect x="227.0" y="206.9" width="34.0" height="83.1" fill="#B45309" rx="2"/>
+<text x="244.0" y="200.9" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" font-weight="600" text-anchor="middle">566.8</text>
+<text x="244.0" y="306.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">100K*</text>
+<rect x="293.1" y="208.0" width="50.6" height="82.0" fill="none" rx="4" stroke="#64748B" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="318.4" y="278.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="middle">Unavailable</text>
+<text x="318.4" y="306.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">1M</text>
+<rect x="367.5" y="208.0" width="50.6" height="82.0" fill="none" rx="4" stroke="#64748B" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="392.8" y="278.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="middle">Unavailable</text>
+<text x="392.8" y="306.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">10M</text>
+<rect x="18.0" y="344.0" width="424.0" height="170.0" fill="#F8FAFC" rx="10" stroke="#CBD5E1" stroke-width="1"/>
+<text x="30.0" y="364.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#0F172A" font-weight="700">Warm repeated-query throughput (k6 req/s, higher is better)</text>
+<line x1="58.0" y1="472.0" x2="430.0" y2="472.0" stroke="#E2E8F0" stroke-width="1"/>
+<text x="52.0" y="476.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="end">0</text>
+<line x1="58.0" y1="442.7" x2="430.0" y2="442.7" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="52.0" y="446.7" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="end">100</text>
+<line x1="58.0" y1="413.3" x2="430.0" y2="413.3" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="52.0" y="417.3" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="end">200</text>
+<line x1="58.0" y1="384.0" x2="430.0" y2="384.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="52.0" y="388.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="end">300</text>
+<rect x="78.2" y="392.6" width="34.0" height="79.4" fill="#1D4ED8" rx="2"/>
+<text x="95.2" y="386.6" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" font-weight="600" text-anchor="middle">270.5</text>
+<text x="95.2" y="488.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">1K</text>
+<rect x="152.6" y="399.2" width="34.0" height="72.8" fill="#1D4ED8" rx="2"/>
+<text x="169.6" y="393.2" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" font-weight="600" text-anchor="middle">248.1</text>
+<text x="169.6" y="488.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">10K</text>
+<rect x="227.0" y="394.2" width="34.0" height="77.8" fill="#B45309" rx="2"/>
+<text x="244.0" y="388.2" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" font-weight="600" text-anchor="middle">265.3</text>
+<text x="244.0" y="488.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">100K*</text>
+<rect x="293.1" y="390.0" width="50.6" height="82.0" fill="none" rx="4" stroke="#64748B" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="318.4" y="460.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="middle">Unavailable</text>
+<text x="318.4" y="488.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">1M</text>
+<rect x="367.5" y="390.0" width="50.6" height="82.0" fill="none" rx="4" stroke="#64748B" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="392.8" y="460.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="middle">Unavailable</text>
+<text x="392.8" y="488.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">10M</text>
+<text x="18.0" y="546.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">Zero-based bars; panels have independent units (ms vs</text>
+<text x="18.0" y="562.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">requests/sec). 1M and 10M are explicitly UNAVAILABLE — not</text>
+<text x="18.0" y="578.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">executed, never shown as zero or extrapolated.</text>
+<text x="18.0" y="594.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">1K/10K seed through the production SDK batch ingestion path;</text>
+<text x="18.0" y="610.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">100K* uses deterministic synthetic Qdrant vectors and</text>
+<text x="18.0" y="626.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">measures read scale/cache/recovery only, not ingestion or</text>
+<text x="18.0" y="642.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">model quality.</text>
+<text x="18.0" y="658.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">100K cold unique-query P95 exceeded the 300 ms k6 threshold</text>
+<text x="18.0" y="674.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">(176 failed latency checks, exit code 99); all scenario</text>
+<text x="18.0" y="690.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">check failures and cache hit rates are in the table.</text>
+<text x="18.0" y="706.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">Tier artifacts do not embed a git commit or dirty flag;</text>
+<text x="18.0" y="722.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">published from merge commit 2f788b8 as standalone load-tier</text>
+<text x="18.0" y="738.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">evidence and not mixed with the 08cf295 retrieval</text>
+<text x="18.0" y="754.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">comparison.</text>
+</svg>

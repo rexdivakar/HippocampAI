@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="1030" viewBox="0 0 460 1030" role="img" aria-labelledby="chart-title chart-desc" data-theme="dark" style="max-width:100%;height:auto">
+<title id="chart-title">Retrieval quality — Recall@5 / Recall@10 / Recall@20</title>
+<desc id="chart-desc">Full-dataset retrieval evaluation: Recall at 5, 10 and 20, zero to 100 percent, for native engine and BM25 sparse control on four datasets.</desc>
+<rect width="460" height="1030" fill="#0B1220"/>
+<text x="18.0" y="30.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="17" fill="#F8FAFC" font-weight="700">Retrieval quality — Recall@5 / Recall@10 /</text>
+<text x="18.0" y="52.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="17" fill="#F8FAFC" font-weight="700">Recall@20</text>
+<text x="18.0" y="76.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">Full-dataset retrieval evaluation · retrieval-only adapted</text>
+<text x="18.0" y="92.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">protocol · commit 08cf295 · higher is better · zero-based</text>
+<text x="18.0" y="108.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">0–100% axes</text>
+<rect x="18.0" y="118.0" width="10.0" height="10.0" fill="#60A5FA" rx="2"/>
+<text x="34.0" y="127.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#F8FAFC">HippocampAI native</text>
+<rect x="177.6" y="118.0" width="10.0" height="10.0" fill="#2DD4BF" rx="2"/>
+<text x="193.6" y="127.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#F8FAFC">BM25 sparse control</text>
+<rect x="18.0" y="142.0" width="424.0" height="176.0" fill="#111C2F" rx="10" stroke="#334155" stroke-width="1"/>
+<text x="30.0" y="162.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#F8FAFC" font-weight="700">LongMemEval-S · full 500 questions</text>
+<line x1="62.0" y1="284.0" x2="430.0" y2="284.0" stroke="#263449" stroke-width="1"/>
+<text x="55.0" y="288.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">0%</text>
+<line x1="62.0" y1="258.5" x2="430.0" y2="258.5" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="262.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">25%</text>
+<line x1="62.0" y1="233.0" x2="430.0" y2="233.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="237.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">50%</text>
+<line x1="62.0" y1="207.5" x2="430.0" y2="207.5" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="211.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">75%</text>
+<line x1="62.0" y1="182.0" x2="430.0" y2="182.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="186.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">100%</text>
+<rect x="97.8" y="186.8" width="24.0" height="97.2" fill="#60A5FA" rx="2"/>
+<line x1="109.8" y1="188.4" x2="109.8" y2="185.4" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="106.8" y1="188.4" x2="112.8" y2="188.4" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="106.8" y1="185.4" x2="112.8" y2="185.4" stroke="#F8FAFC" stroke-width="1.1"/>
+<rect x="124.8" y="190.4" width="24.0" height="93.6" fill="#2DD4BF" rx="2"/>
+<line x1="136.8" y1="192.4" x2="136.8" y2="188.3" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="133.8" y1="192.4" x2="139.8" y2="192.4" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="133.8" y1="188.3" x2="139.8" y2="188.3" stroke="#F8FAFC" stroke-width="1.1"/>
+<text x="123.3" y="300.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">Recall@5</text>
+<rect x="220.5" y="184.4" width="24.0" height="99.6" fill="#60A5FA" rx="2"/>
+<line x1="232.5" y1="185.8" x2="232.5" y2="183.3" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="229.5" y1="185.8" x2="235.5" y2="185.8" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="229.5" y1="183.3" x2="235.5" y2="183.3" stroke="#F8FAFC" stroke-width="1.1"/>
+<rect x="247.5" y="186.8" width="24.0" height="97.2" fill="#2DD4BF" rx="2"/>
+<line x1="259.5" y1="188.5" x2="259.5" y2="185.2" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="256.5" y1="188.5" x2="262.5" y2="188.5" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="256.5" y1="185.2" x2="262.5" y2="185.2" stroke="#F8FAFC" stroke-width="1.1"/>
+<text x="246.0" y="300.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">Recall@10</text>
+<rect x="343.2" y="182.7" width="24.0" height="101.3" fill="#60A5FA" rx="2"/>
+<line x1="355.2" y1="183.4" x2="355.2" y2="182.1" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="352.2" y1="183.4" x2="358.2" y2="183.4" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="352.2" y1="182.1" x2="358.2" y2="182.1" stroke="#F8FAFC" stroke-width="1.1"/>
+<rect x="370.2" y="183.9" width="24.0" height="100.1" fill="#2DD4BF" rx="2"/>
+<line x1="382.2" y1="185.0" x2="382.2" y2="183.1" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="379.2" y1="185.0" x2="385.2" y2="185.0" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="379.2" y1="183.1" x2="385.2" y2="183.1" stroke="#F8FAFC" stroke-width="1.1"/>
+<text x="368.7" y="300.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">Recall@20</text>
+<rect x="18.0" y="330.0" width="424.0" height="176.0" fill="#111C2F" rx="10" stroke="#334155" stroke-width="1"/>
+<text x="30.0" y="350.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#F8FAFC" font-weight="700">LoCoMo · 10 conversations / 1,986 QA</text>
+<line x1="62.0" y1="472.0" x2="430.0" y2="472.0" stroke="#263449" stroke-width="1"/>
+<text x="55.0" y="476.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">0%</text>
+<line x1="62.0" y1="446.5" x2="430.0" y2="446.5" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="450.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">25%</text>
+<line x1="62.0" y1="421.0" x2="430.0" y2="421.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="425.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">50%</text>
+<line x1="62.0" y1="395.5" x2="430.0" y2="395.5" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="399.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">75%</text>
+<line x1="62.0" y1="370.0" x2="430.0" y2="370.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="374.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">100%</text>
+<rect x="97.8" y="409.0" width="24.0" height="63.0" fill="#60A5FA" rx="2"/>
+<line x1="109.8" y1="411.0" x2="109.8" y2="407.0" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="106.8" y1="411.0" x2="112.8" y2="411.0" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="106.8" y1="407.0" x2="112.8" y2="407.0" stroke="#F8FAFC" stroke-width="1.1"/>
+<rect x="124.8" y="422.5" width="24.0" height="49.5" fill="#2DD4BF" rx="2"/>
+<line x1="136.8" y1="424.8" x2="136.8" y2="420.3" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="133.8" y1="424.8" x2="139.8" y2="424.8" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="133.8" y1="420.3" x2="139.8" y2="420.3" stroke="#F8FAFC" stroke-width="1.1"/>
+<text x="123.3" y="488.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">Recall@5</text>
+<rect x="220.5" y="404.1" width="24.0" height="67.9" fill="#60A5FA" rx="2"/>
+<line x1="232.5" y1="406.1" x2="232.5" y2="402.1" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="229.5" y1="406.1" x2="235.5" y2="406.1" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="229.5" y1="402.1" x2="235.5" y2="402.1" stroke="#F8FAFC" stroke-width="1.1"/>
+<rect x="247.5" y="414.5" width="24.0" height="57.5" fill="#2DD4BF" rx="2"/>
+<line x1="259.5" y1="416.5" x2="259.5" y2="412.2" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="256.5" y1="416.5" x2="262.5" y2="416.5" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="256.5" y1="412.2" x2="262.5" y2="412.2" stroke="#F8FAFC" stroke-width="1.1"/>
+<text x="246.0" y="488.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">Recall@10</text>
+<rect x="343.2" y="401.4" width="24.0" height="70.6" fill="#60A5FA" rx="2"/>
+<line x1="355.2" y1="403.4" x2="355.2" y2="399.6" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="352.2" y1="403.4" x2="358.2" y2="403.4" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="352.2" y1="399.6" x2="358.2" y2="399.6" stroke="#F8FAFC" stroke-width="1.1"/>
+<rect x="370.2" y="407.2" width="24.0" height="64.8" fill="#2DD4BF" rx="2"/>
+<line x1="382.2" y1="409.2" x2="382.2" y2="404.9" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="379.2" y1="409.2" x2="385.2" y2="409.2" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="379.2" y1="404.9" x2="385.2" y2="404.9" stroke="#F8FAFC" stroke-width="1.1"/>
+<text x="368.7" y="488.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">Recall@20</text>
+<rect x="18.0" y="518.0" width="424.0" height="176.0" fill="#111C2F" rx="10" stroke="#334155" stroke-width="1"/>
+<text x="30.0" y="538.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#F8FAFC" font-weight="700">BEIR SciFact · 5,183 docs / 300 queries</text>
+<line x1="62.0" y1="660.0" x2="430.0" y2="660.0" stroke="#263449" stroke-width="1"/>
+<text x="55.0" y="664.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">0%</text>
+<line x1="62.0" y1="634.5" x2="430.0" y2="634.5" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="638.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">25%</text>
+<line x1="62.0" y1="609.0" x2="430.0" y2="609.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="613.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">50%</text>
+<line x1="62.0" y1="583.5" x2="430.0" y2="583.5" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="587.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">75%</text>
+<line x1="62.0" y1="558.0" x2="430.0" y2="558.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="562.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">100%</text>
+<rect x="97.8" y="585.1" width="24.0" height="74.9" fill="#60A5FA" rx="2"/>
+<line x1="109.8" y1="590.2" x2="109.8" y2="580.5" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="106.8" y1="590.2" x2="112.8" y2="590.2" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="106.8" y1="580.5" x2="112.8" y2="580.5" stroke="#F8FAFC" stroke-width="1.1"/>
+<rect x="124.8" y="586.3" width="24.0" height="73.7" fill="#2DD4BF" rx="2"/>
+<line x1="136.8" y1="591.7" x2="136.8" y2="581.3" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="133.8" y1="591.7" x2="139.8" y2="591.7" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="133.8" y1="581.3" x2="139.8" y2="581.3" stroke="#F8FAFC" stroke-width="1.1"/>
+<text x="123.3" y="676.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">Recall@5</text>
+<rect x="220.5" y="578.0" width="24.0" height="82.0" fill="#60A5FA" rx="2"/>
+<line x1="232.5" y1="582.7" x2="232.5" y2="573.6" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="229.5" y1="582.7" x2="235.5" y2="582.7" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="229.5" y1="573.6" x2="235.5" y2="573.6" stroke="#F8FAFC" stroke-width="1.1"/>
+<rect x="247.5" y="579.9" width="24.0" height="80.1" fill="#2DD4BF" rx="2"/>
+<line x1="259.5" y1="584.8" x2="259.5" y2="575.5" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="256.5" y1="584.8" x2="262.5" y2="584.8" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="256.5" y1="575.5" x2="262.5" y2="575.5" stroke="#F8FAFC" stroke-width="1.1"/>
+<text x="246.0" y="676.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">Recall@10</text>
+<rect x="343.2" y="572.3" width="24.0" height="87.7" fill="#60A5FA" rx="2"/>
+<line x1="355.2" y1="575.9" x2="355.2" y2="568.7" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="352.2" y1="575.9" x2="358.2" y2="575.9" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="352.2" y1="568.7" x2="358.2" y2="568.7" stroke="#F8FAFC" stroke-width="1.1"/>
+<rect x="370.2" y="575.8" width="24.0" height="84.2" fill="#2DD4BF" rx="2"/>
+<line x1="382.2" y1="580.2" x2="382.2" y2="571.9" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="379.2" y1="580.2" x2="385.2" y2="580.2" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="379.2" y1="571.9" x2="385.2" y2="571.9" stroke="#F8FAFC" stroke-width="1.1"/>
+<text x="368.7" y="676.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">Recall@20</text>
+<rect x="18.0" y="706.0" width="424.0" height="176.0" fill="#111C2F" rx="10" stroke="#334155" stroke-width="1"/>
+<text x="30.0" y="726.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#F8FAFC" font-weight="700">BEIR NFCorpus · 3,633 docs / 323 queries</text>
+<line x1="62.0" y1="848.0" x2="430.0" y2="848.0" stroke="#263449" stroke-width="1"/>
+<text x="55.0" y="852.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">0%</text>
+<line x1="62.0" y1="822.5" x2="430.0" y2="822.5" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="826.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">25%</text>
+<line x1="62.0" y1="797.0" x2="430.0" y2="797.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="801.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">50%</text>
+<line x1="62.0" y1="771.5" x2="430.0" y2="771.5" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="775.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">75%</text>
+<line x1="62.0" y1="746.0" x2="430.0" y2="746.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="750.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1" text-anchor="end">100%</text>
+<rect x="97.8" y="835.6" width="24.0" height="12.4" fill="#60A5FA" rx="2"/>
+<line x1="109.8" y1="838.0" x2="109.8" y2="833.1" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="106.8" y1="838.0" x2="112.8" y2="838.0" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="106.8" y1="833.1" x2="112.8" y2="833.1" stroke="#F8FAFC" stroke-width="1.1"/>
+<rect x="124.8" y="835.7" width="24.0" height="12.3" fill="#2DD4BF" rx="2"/>
+<line x1="136.8" y1="838.4" x2="136.8" y2="833.2" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="133.8" y1="838.4" x2="139.8" y2="838.4" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="133.8" y1="833.2" x2="139.8" y2="833.2" stroke="#F8FAFC" stroke-width="1.1"/>
+<text x="123.3" y="864.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">Recall@5</text>
+<rect x="220.5" y="832.0" width="24.0" height="16.0" fill="#60A5FA" rx="2"/>
+<line x1="232.5" y1="834.9" x2="232.5" y2="829.4" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="229.5" y1="834.9" x2="235.5" y2="834.9" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="229.5" y1="829.4" x2="235.5" y2="829.4" stroke="#F8FAFC" stroke-width="1.1"/>
+<rect x="247.5" y="832.4" width="24.0" height="15.6" fill="#2DD4BF" rx="2"/>
+<line x1="259.5" y1="835.2" x2="259.5" y2="829.6" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="256.5" y1="835.2" x2="262.5" y2="835.2" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="256.5" y1="829.6" x2="262.5" y2="829.6" stroke="#F8FAFC" stroke-width="1.1"/>
+<text x="246.0" y="864.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">Recall@10</text>
+<rect x="343.2" y="829.5" width="24.0" height="18.5" fill="#60A5FA" rx="2"/>
+<line x1="355.2" y1="832.4" x2="355.2" y2="826.8" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="352.2" y1="832.4" x2="358.2" y2="832.4" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="352.2" y1="826.8" x2="358.2" y2="826.8" stroke="#F8FAFC" stroke-width="1.1"/>
+<rect x="370.2" y="829.9" width="24.0" height="18.1" fill="#2DD4BF" rx="2"/>
+<line x1="382.2" y1="832.9" x2="382.2" y2="827.1" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="379.2" y1="832.9" x2="385.2" y2="832.9" stroke="#F8FAFC" stroke-width="1.1"/>
+<line x1="379.2" y1="827.1" x2="385.2" y2="827.1" stroke="#F8FAFC" stroke-width="1.1"/>
+<text x="368.7" y="864.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">Recall@20</text>
+<text x="18.0" y="934.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">Bars are zero-based; whiskers are 95% bootstrap confidence</text>
+<text x="18.0" y="950.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">intervals where available.</text>
+<text x="18.0" y="966.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">Tracks A (BM25 sparse control) and B (native engine) are</text>
+<text x="18.0" y="982.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">separate and never pooled into one leaderboard.</text>
+<text x="18.0" y="998.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">Gate targets and every PASS/FAIL outcome are listed in the</text>
+<text x="18.0" y="1014.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">gates table and available in the accompanying CSV.</text>
+</svg>

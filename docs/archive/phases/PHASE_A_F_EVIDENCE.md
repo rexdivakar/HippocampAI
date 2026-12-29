@@ -12,7 +12,7 @@
 Current reproducible actual-dataset certification is in
 [`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](PHASE26_BENCHMARK_CERTIFICATION.md)
 with raw artifacts and dashboard under
-[`docs/benchmarks/phase26-certification/`](../../benchmarks/phase26-certification).
+[`docs/benchmarks/phase26-certification/`](../benchmarks/phase26-certification).
 
 What Phase A–F contributed to the current engine (implementation history only;
 no benchmark numbers are claimed here):

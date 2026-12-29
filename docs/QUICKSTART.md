@@ -2,49 +2,58 @@
 
 ## Requirements
 
-- **Python:** 3.11 or newer (tested on 3.11 and 3.12; local verification also used 3.13).
-- **Qdrant:** required vector store. Local server is started with
-  `docker run -d --name qdrant -p 6333:6333 qdrant/qdrant` (tested with v1.20.4).
+- **Python:** 3.11 or newer (CI runs 3.11 and 3.12; local verification also used 3.13).
+- **Qdrant:** required vector store. Use the pinned supported release:
+  `qdrant/qdrant:v1.20.4@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439`.
+  Bind development containers to localhost (`127.0.0.1`).
 - **Optional infrastructure:** Redis (cache/coordination), PostgreSQL
-  (distributed metadata), Ollama or a supported hosted LLM provider.
+  (distributed metadata), Ollama or a supported hosted LLM provider. None are
+  required for local SDK or standalone SQLite use.
 - **First-run downloads:** `BAAI/bge-small-en-v1.5` (embeddings) and
   `cross-encoder/ms-marco-MiniLM-L-6-v2` (reranker) are fetched from Hugging
-  Face the first time unless already cached. Set `EMBED_MODEL` /
-  `RERANKER_MODEL` to use alternatives or `ENABLE_RERANKING=false` to disable
-  reranking. `LLM_PROVIDER=none` runs retrieval without any LLM.
+  Face the first time unless already cached. `LLM_PROVIDER=none` disables LLM
+  provider calls but **does not skip embedding/reranker downloads**. Override
+  `EMBED_MODEL` / `RERANKER_MODEL`, set `ENABLE_RERANKING=false` to skip the
+  reranker, or use a pre-populated Hugging Face cache for offline runs.
 
-## 1. SDK quickstart
+## 1. SDK quickstart (LLM-free, executable)
 
 ```bash
 pip install hippocampai
+docker run -d --name hippocampai-qdrant \
+  -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 \
+  qdrant/qdrant:v1.20.4@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439
+export LLM_PROVIDER=none
 ```
 
 ```python
 from hippocampai import MemoryClient
 
-# Reads Qdrant URL and other settings from env/.env; explicit overrides below.
-client = MemoryClient(qdrant_url="http://localhost:6333")
-
+client = MemoryClient(qdrant_url="http://127.0.0.1:6333")
 memory = client.remember(
-    text="Alice prefers oat milk and works remotely on Tuesdays",
+    "Alice prefers oat milk and works remotely on Tuesdays",
     user_id="alice",
     type="preference",
-    tags=["preferences", "schedule"],
 )
-
-results = client.recall("Where does Alice work and what does she drink?", user_id="alice", k=5)
-for result in results:
-    print(result.score, result.memory.text)
+results = client.recall(
+    "Where does Alice work and what does she drink?",
+    user_id="alice",
+    k=5,
+)
+if results:
+    top = results[0]
+    print(f"Found {len(results)} memories; top score {top.score:.3f}: {top.memory.text}")
+else:
+    print("No memories found")
 ```
 
-Use `type` explicitly for deterministic classification. Without an LLM provider
-the classifier falls back safely; set `LLM_PROVIDER=none` to avoid external LLM
-calls entirely.
+Use an explicit `type` for deterministic classification when no LLM provider is
+configured. `LLM_PROVIDER=none` avoids external LLM calls entirely; local
+embedding/reranker models are still used unless reranking is disabled.
 
 ```bash
-# Core package installs 14 runtime dependencies (see pyproject.toml).
 pip install "hippocampai[saas]"         # API server, auth, jobs, Celery stack
-pip install "hippocampai[openai]"      # or anthropic / groq / mcp / parquet / postgres / rq
+pip install "hippocampai[openai]"       # or anthropic / groq / mcp / parquet / postgres / rq
 ```
 
 ## 2. Provider configuration (optional)
@@ -69,7 +78,7 @@ OpenAI-compatible presets (`vllm`, `sglang`, `lmstudio`, `litellm`, `openrouter`
 `deepseek`, `qwen`, `custom`) and fallback chains are documented in
 [PROVIDERS.md](PROVIDERS.md) and [CONFIGURATION.md](CONFIGURATION.md).
 
-## 3. REST API (standalone)
+## 3. REST API (standalone SQLite, single worker)
 
 ```bash
 pip install "hippocampai[saas]"
@@ -78,9 +87,10 @@ export DB_TYPE=sqlite
 export CACHE_BACKEND=local
 export SQLITE_PATH="$PWD/data/hippocampai_auth.db"
 export JOBS_SQLITE_PATH="$PWD/data/hippocampai_jobs.db"
-export QDRANT_URL=http://localhost:6333
+export QDRANT_URL=http://127.0.0.1:6333
 export LLM_PROVIDER=none
-uvicorn hippocampai.api.async_app:app --host 127.0.0.1 --port 8000
+export ENABLE_RERANKING=false   # optional fast local demo; omit to use reranker
+uvicorn hippocampai.api.async_app:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
 ```bash
@@ -93,8 +103,9 @@ curl -s -X POST http://127.0.0.1:8000/v1/memories:recall \
   -d '{"query":"coffee preference","user_id":"alice","k":5}'
 ```
 
+SQLite metadata, local cache and SQLite durable jobs require one API worker.
 Full route reference: [SAAS_API_COMPLETE_REFERENCE.md](SAAS_API_COMPLETE_REFERENCE.md).
-Interactive OpenAPI docs are available at `http://127.0.0.1:8000/docs`.
+Interactive OpenAPI docs are at `http://127.0.0.1:8000/docs`.
 
 ## 4. Remote mode from Python
 
@@ -111,25 +122,39 @@ print(client.recall("When did Alice join?", user_id="alice", k=5))
 
 `RemoteBackend` can be used directly when only the backend interface is needed.
 `redis_url` is not a `MemoryClient` constructor argument; set `REDIS_URL` in the
-environment/Config when Redis is used (standalone local mode uses the local
-cache backend and needs no Redis).
+environment/Config when Redis is used. Standalone local mode needs no Redis.
 
-## 5. Docker Compose (isolated stack)
+## 5. Docker Compose stacks (accurate profiles)
+
+`compose.core.yml` is the isolated **distributed staging profile** using
+**PostgreSQL + Redis + Qdrant** (not SQLite standalone), bound to
+`127.0.0.1:18000` with required secrets and `LLM_PROVIDER=none` by default:
 
 ```bash
-cp .env.example .env   # set required secrets in .env
+cp .env.example .env   # set CORE_QDRANT_KEY, CORE_REDIS_PASSWORD, CORE_POSTGRES_PASSWORD
 docker compose -f compose.core.yml up --build -d
 curl http://127.0.0.1:18000/healthz
 ```
 
-Deployment profiles, security warnings and the full stack options are in
-[DEPLOYMENT.md](DEPLOYMENT.md) and [Core stack notes](CORE_STACK_AND_RELEASE.md).
+For a single-node SQLite API without PostgreSQL/Redis, use Section 3 above.
+`docker-compose.yml` adds the React frontend, Celery worker/beat, Flower,
+Prometheus and Grafana. Deployment profiles, security warnings and full stack
+options are in [DEPLOYMENT.md](DEPLOYMENT.md) and
+[Core stack notes](CORE_STACK_AND_RELEASE.md).
 
 ## 6. MCP server
 
 ```bash
 pip install "hippocampai[mcp]"
-QDRANT_URL=http://localhost:6333 hippocampai-mcp
+QDRANT_URL=http://127.0.0.1:6333 LLM_PROVIDER=none hippocampai-mcp
 ```
 
 See [MCP_SERVER.md](MCP_SERVER.md) for host configuration and remote auth.
+
+## 7. Validate the quickstart
+
+`python scripts/verify_quickstart.py` executes the primary SDK example and the
+README quickstart code block against a disposable local Qdrant/SQLite state, plus
+a standalone REST remember/recall smoke test. CI runs it against a local Qdrant
+service; use unique disposable collections and never point tests at production
+data.

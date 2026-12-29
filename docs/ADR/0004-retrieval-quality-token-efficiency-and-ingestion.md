@@ -1,9 +1,9 @@
 # ADR 0004: Retrieval quality, token-efficient context and ingestion throughput
 
-Status: Accepted (implemented on the Phase 31 branch)
+Status: Accepted
 Date: 2026-12-27
 Context: P1 retrieval/performance gaps measured on actual LongMemEval-S and
-LoCoMo runs, plus a regression introduced by Phase 28's tail-preservation change
+LoCoMo runs, plus a regression introduced by an earlier revision tail-preservation change
 and the need to preserve correctness while improving quality and ingest speed.
 
 ## Decisions
@@ -11,7 +11,7 @@ and the need to preserve correctness while improving quality and ingest speed.
 1. **Preserved rerank tails are backfill-only.** When a bounded cross-encoder
    reranks a subset, candidates outside the reranked subset retain their fused
    order but are ranked in a lower tier than every model-reranked candidate and
-   receive no synthetic neutral rerank contribution. This fixes the Phase 28
+   receive no synthetic neutral rerank contribution. This fixes the an earlier revision
    regression where tail candidates received `(0 + 10) / 20 = 0.5` rerank
    normalization and displaced reranked results on LongMemEval.
 2. **Soft session diversification only applies to explicit multi-session

@@ -2,7 +2,7 @@
 
 > **Historical feature catalogue:** examples and old test-count claims may not
 > reflect the current API or verified test matrix. Validate against your pinned
-> release and consult [`GAP_REGISTER.md`](GAP_REGISTER.md) for current status.
+> release and consult [Benchmarks](benchmarks.md) for current measured evidence and limitations.
 
 This document describes memory management features in HippocampAI, including core capabilities and advanced features.
 

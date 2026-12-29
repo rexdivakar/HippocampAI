@@ -1,0 +1,66 @@
+{
+  "method": "bench.eval.stats.latency_summary over successful per-question latency_ms values from packaged raw artifacts; linear-interpolated P50/P95/P99; no rerun.",
+  "reports": {
+    "beir_native": {
+      "dataset": "beir",
+      "dirty": false,
+      "latency_ms": {
+        "count": 300,
+        "mean": 333.27127695879125,
+        "min": 111.65187502047047,
+        "p50": 149.45443699252792,
+        "p95": 207.39792918611786,
+        "p99": 281.69872541155127
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/archive/benchmarks/phase62-70-certification/beir_scifact_hippocampai_metrics.json",
+      "metrics_sha256": "b6caf8153e3771ef08bd133bc26f7967cfd150a347929f48103bcdb43691f5dd",
+      "questions": 300,
+      "raw_artifact": "docs/archive/benchmarks/phase62-70-certification/beir_scifact_hippocampai.raw.json.gz",
+      "raw_sha256": "743b86ad167ce2ef608ff7de5a92383187e288fa9723935eac191ff6a50ca96e",
+      "report_commit": "6965dc825d84227892bb9e33879324d7d8f29e31"
+    },
+    "locomo": {
+      "dataset": "locomo",
+      "dirty": false,
+      "latency_ms": {
+        "count": 1986,
+        "mean": 59.87112658317689,
+        "min": 25.877667008899152,
+        "p50": 56.898416485637426,
+        "p95": 75.60981300775893,
+        "p99": 133.809862483759
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/archive/benchmarks/phase62-70-certification/locomo_full_engine_metrics.json",
+      "metrics_sha256": "3cc55472cb8cf89dfe7fa14741ebefd0faf6db8fcfb7372373e0ddd4c5d16c2d",
+      "questions": 1986,
+      "raw_artifact": "docs/archive/benchmarks/phase62-70-certification/locomo_full_engine.raw.json.gz",
+      "raw_sha256": "b6240518fe9adafb5bf52af1f3a6bb8aa5517b0c1192c83e8a296755b5ef592d",
+      "report_commit": "6965dc825d84227892bb9e33879324d7d8f29e31"
+    },
+    "longmemeval": {
+      "dataset": "longmemeval",
+      "dirty": false,
+      "latency_ms": {
+        "count": 500,
+        "mean": 96.54086217249278,
+        "min": 60.629500017967075,
+        "p50": 91.32212449912913,
+        "p95": 139.0820187079953,
+        "p99": 211.61338492180212
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/archive/benchmarks/phase62-70-certification/longmemeval_full_engine_metrics.json",
+      "metrics_sha256": "53cbfda01146faf3bbb2b45ac2ad3aefdc973daec00a692b80c193d58629d576",
+      "questions": 500,
+      "raw_artifact": "docs/archive/benchmarks/phase62-70-certification/longmemeval_full_engine.raw.json.gz",
+      "raw_sha256": "96eefaaff983d28e7e205330e5f8ec8f301c3b9ea45d6185b4576677f02e3e9f",
+      "report_commit": "6965dc825d84227892bb9e33879324d7d8f29e31"
+    }
+  },
+  "schema_version": 1
+}

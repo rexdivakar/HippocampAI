@@ -600,7 +600,7 @@ watch -n 2 'curl -s http://localhost:8000/metrics | grep hippocampai_http_reques
 ✅ **Comprehensive Metrics** - API, Memory, Search, Cache, Health
 ✅ **Pre-built Dashboards** - Ready to use
 ✅ **Docker Integration** - Fully automated setup
-Observability-ready for verified deployments; see GAP_REGISTER.md for open gaps
+Observability-ready for verified deployments; see [Benchmarks](benchmarks.md) for measured evidence and open limitations
 
 **Access Points**:
 - Metrics: http://localhost:8000/metrics
@@ -619,4 +619,4 @@ Observability-ready for verified deployments; see GAP_REGISTER.md for open gaps
 
 **Documentation Version**: 1.0
 **Date**: 2026-02-11
-**Status**: Beta — see [GAP_REGISTER.md](GAP_REGISTER.md) ✅
+**Status**: Beta — see [Benchmarks](benchmarks.md) for current evidence and documented limitations

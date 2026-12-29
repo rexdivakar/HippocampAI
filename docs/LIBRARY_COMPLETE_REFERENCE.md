@@ -2492,4 +2492,4 @@ client.export_graph_to_json(
 
 **Last Updated**: 2026-12-28
 **Library Version**: v0.6.1
-**Status**: Beta — see [GAP_REGISTER.md](GAP_REGISTER.md)
+**Status**: Beta — see [Benchmarks](benchmarks.md) for current evidence and limitations

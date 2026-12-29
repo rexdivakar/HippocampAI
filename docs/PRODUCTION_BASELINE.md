@@ -66,5 +66,5 @@ temporal/contradiction and update/delete suites as separate validated workloads.
 A public score is not proof of production capacity, provider support or answer
 accuracy. Do not claim superiority until repeatable matched measurements demonstrate it.
 
-See [Performance engineering](PERFORMANCE.md) for the current comparative
+See [Performance tuning](PERFORMANCE.md) for the current comparative
 protocol, known limitations, and candidate-promotion criteria.

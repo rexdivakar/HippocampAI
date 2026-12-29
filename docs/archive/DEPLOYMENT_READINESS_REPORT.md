@@ -9,8 +9,8 @@
 > recommendation below — was produced for an earlier codebase and is retained
 > only as history. It is **not** current proof of production readiness and has
 > not been re-validated. Current verified state, tests and remaining gaps are
-> tracked in [`ENGINEERING_PROGRESS.md`](../ENGINEERING_PROGRESS.md),
-> [`GAP_REGISTER.md`](../GAP_REGISTER.md) and
+> tracked in [`ENGINEERING_PROGRESS.md`](engineering/ENGINEERING_PROGRESS.md),
+> [`GAP_REGISTER.md`](engineering/GAP_REGISTER.md) and
 > [`PHASE4_DEPLOYMENT_PACKAGING.md`](phases/PHASE4_DEPLOYMENT_PACKAGING.md).
 
 **Date**: February 11, 2026
@@ -442,8 +442,8 @@ docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 **Score**: 100% (20/20 checks passed)
 **Status**: ❌ **HISTORICAL ONLY — APPROVAL SUPERSEDED**
 
-**Recommendation**: None — use [`RELEASE_CHECKLIST.md`](../RELEASE_CHECKLIST.md) and
-[`GAP_REGISTER.md`](../GAP_REGISTER.md) for current release decisions.
+**Recommendation**: None — use [`RELEASE_CHECKLIST.md`](engineering/RELEASE_CHECKLIST.md) and
+[`GAP_REGISTER.md`](engineering/GAP_REGISTER.md) for current release decisions.
 
 ---
 

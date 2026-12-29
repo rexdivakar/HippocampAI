@@ -1,7 +1,8 @@
 # HippocampAI: Unified Guide - Testing, API, and Usage
 
-Guide for using, testing, and deploying HippocampAI. Check
-[`GAP_REGISTER.md`](GAP_REGISTER.md) for verified scope and remaining gaps.
+Guide for using, testing, and deploying HippocampAI. See
+[Benchmarks](benchmarks.md) for measured evidence and documented limitations,
+and [Security](SECURITY.md) for operational requirements.
 
 ## Table of Contents
 

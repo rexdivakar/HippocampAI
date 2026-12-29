@@ -1,0 +1,245 @@
+{
+  "method": "bench.eval.stats.latency_summary over successful per-question latency_ms values from packaged Phase 92 raw artifacts; linear-interpolated P50/P95/P99; no rerun and no inferred values.",
+  "reports": {
+    "beir_nfcorpus_bm25": {
+      "dataset": "beir",
+      "dirty": false,
+      "latency_ms": {
+        "count": 323,
+        "mean": 120.0510310030747,
+        "min": 114.07570808660239,
+        "p50": 118.47033293452114,
+        "p95": 123.6400084104389,
+        "p99": 135.80566773889578
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/benchmarks/full-dataset-eval/additional_beir/beir_nfcorpus_bm25_metrics.json",
+      "metrics_sha256": "3588a71df4bdfa7912efa1df544850123d91f6a8b8e7ad5d4d431781254efdf2",
+      "questions": 323,
+      "raw_artifact": "docs/benchmarks/full-dataset-eval/additional_beir/beir_nfcorpus_bm25.raw.json.gz",
+      "raw_sha256": "34ff80c8b0ef43ff2b13fb298d3ea7cd2e0425961ddd7934ff03879a5415bf4a",
+      "report_commit": "08cf29576955bcaeda42c1be8e1deeffcbe1c60a"
+    },
+    "beir_nfcorpus_hippocampai": {
+      "dataset": "beir",
+      "dirty": false,
+      "latency_ms": {
+        "count": 323,
+        "mean": 126.80445767934766,
+        "min": 24.280124926008284,
+        "p50": 40.09274998679757,
+        "p95": 59.46536305127665,
+        "p99": 142.59280872298336
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/benchmarks/full-dataset-eval/additional_beir/beir_nfcorpus_hippocampai_metrics.json",
+      "metrics_sha256": "300e5df3d9f7aa6631c824060207236645127d15ff736b37dffe3d0e24e80a7a",
+      "questions": 323,
+      "raw_artifact": "docs/benchmarks/full-dataset-eval/additional_beir/beir_nfcorpus_hippocampai.raw.json.gz",
+      "raw_sha256": "4e7fbc9ac74af6b8c934cc92e483ea5433142dc727df3eea56721550d6953a8e",
+      "report_commit": "08cf29576955bcaeda42c1be8e1deeffcbe1c60a"
+    },
+    "beir_scifact_bm25": {
+      "dataset": "beir",
+      "dirty": false,
+      "latency_ms": {
+        "count": 300,
+        "mean": 171.0132476039386,
+        "min": 155.07916593924165,
+        "p50": 166.18983342777938,
+        "p95": 177.6645999925677,
+        "p99": 295.01078964560287
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/benchmarks/full-dataset-eval/baselines/beir_scifact_bm25_metrics.json",
+      "metrics_sha256": "7eebc861bfdc03bb8c3c0c2e2decedb7eff985b924fef44129aef0c3b9b6de32",
+      "questions": 300,
+      "raw_artifact": "docs/benchmarks/full-dataset-eval/baselines/beir_scifact_bm25.raw.json.gz",
+      "raw_sha256": "1c1658bd0f3f1c8150edf35607ae8394b80186a874064629e9b91b8ea09dcbc5",
+      "report_commit": "08cf29576955bcaeda42c1be8e1deeffcbe1c60a"
+    },
+    "beir_scifact_hippocampai": {
+      "dataset": "beir",
+      "dirty": false,
+      "latency_ms": {
+        "count": 300,
+        "mean": 245.24721913039684,
+        "min": 33.52079191245139,
+        "p50": 54.25500049022958,
+        "p95": 72.02825183048844,
+        "p99": 129.74372391123163
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/benchmarks/full-dataset-eval/beir_scifact_hippocampai_metrics.json",
+      "metrics_sha256": "aa6459db480bdee36a453bd52527f1a0106a22829e95f71d32de3533dcf045cb",
+      "questions": 300,
+      "raw_artifact": "docs/benchmarks/full-dataset-eval/beir_scifact_hippocampai.raw.json.gz",
+      "raw_sha256": "b9d9d0ad39bf74fba58c4fe22e82b882d665346607e073751c3bfcde7528c676",
+      "report_commit": "08cf29576955bcaeda42c1be8e1deeffcbe1c60a"
+    },
+    "locomo_bm25_turn": {
+      "dataset": "locomo",
+      "dirty": false,
+      "latency_ms": {
+        "count": 1986,
+        "mean": 4.276397010458733,
+        "min": 2.245167037472129,
+        "p50": 4.437375057023019,
+        "p95": 5.250812479062006,
+        "p99": 5.6128392461687335
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/benchmarks/full-dataset-eval/baselines/locomo_bm25_turn_metrics.json",
+      "metrics_sha256": "35ac31cda0f99f3f7293a302d010a7cfbf2ad5edc71d476faf6238655e7585ab",
+      "questions": 1986,
+      "raw_artifact": "docs/benchmarks/full-dataset-eval/baselines/locomo_bm25_turn.raw.json.gz",
+      "raw_sha256": "cf564fa0a41f1a56cf2ca4d132b8087abbebf1f66e6a0870c4b5779cc778ff81",
+      "report_commit": "08cf29576955bcaeda42c1be8e1deeffcbe1c60a"
+    },
+    "locomo_full_engine": {
+      "dataset": "locomo",
+      "dirty": false,
+      "latency_ms": {
+        "count": 1986,
+        "mean": 36.322161972826144,
+        "min": 3.500915947370231,
+        "p50": 33.86945847887546,
+        "p95": 48.10734401689842,
+        "p99": 80.00619552913138
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/benchmarks/full-dataset-eval/locomo_full_engine_metrics.json",
+      "metrics_sha256": "0e044def8deeee3348c1e3b293a1396cf00315a07f705b7dc613bcd80554cede",
+      "questions": 1986,
+      "raw_artifact": "docs/benchmarks/full-dataset-eval/locomo_full_engine.raw.json.gz",
+      "raw_sha256": "69c5ec88495b8f53e327afec63f261510acb34cd28213577cb3978feeb5ab5ad",
+      "report_commit": "08cf29576955bcaeda42c1be8e1deeffcbe1c60a"
+    },
+    "locomo_full_engine_r2": {
+      "dataset": "locomo",
+      "dirty": false,
+      "latency_ms": {
+        "count": 1986,
+        "mean": 36.17595955146822,
+        "min": 3.4823750611394644,
+        "p50": 33.62981299869716,
+        "p95": 46.776698261965066,
+        "p99": 79.78412683005455
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/benchmarks/full-dataset-eval/repeats/locomo_full_engine_r2_metrics.json",
+      "metrics_sha256": "5e0a29a9a717202816b4ad432b1ba64cdb81c382925fc909370dc7099968bc25",
+      "questions": 1986,
+      "raw_artifact": "docs/benchmarks/full-dataset-eval/repeats/locomo_full_engine_r2.raw.json.gz",
+      "raw_sha256": "7bb92c86b6da24f11deb3deffd35b41cff8b9ce473ad23d63092b09545634127",
+      "report_commit": "08cf29576955bcaeda42c1be8e1deeffcbe1c60a"
+    },
+    "longmemeval_bm25_session": {
+      "dataset": "longmemeval",
+      "dirty": false,
+      "latency_ms": {
+        "count": 500,
+        "mean": 8.606249508680776,
+        "min": 7.638958981260657,
+        "p50": 8.46235448261723,
+        "p95": 9.16194103192538,
+        "p99": 10.513903463724992
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/benchmarks/full-dataset-eval/baselines/longmemeval_bm25_session_metrics.json",
+      "metrics_sha256": "8d7960a58428587c641880b3324258aa54d8cdcfd65e2f338cf869dfa1c8aa4d",
+      "questions": 500,
+      "raw_artifact": "docs/benchmarks/full-dataset-eval/baselines/longmemeval_bm25_session.raw.json.gz",
+      "raw_sha256": "83a054d750b4f4c2d0b1a52b5cd1442fdd1e96cc0df1500a95c4b6cf7e9cadf4",
+      "report_commit": "08cf29576955bcaeda42c1be8e1deeffcbe1c60a"
+    },
+    "longmemeval_full_engine": {
+      "dataset": "longmemeval",
+      "dirty": false,
+      "latency_ms": {
+        "count": 500,
+        "mean": 93.00317543093115,
+        "min": 51.71295802574605,
+        "p50": 87.11841696640477,
+        "p95": 153.0436524306424,
+        "p99": 197.38698455388655
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/benchmarks/full-dataset-eval/longmemeval_full_engine_metrics.json",
+      "metrics_sha256": "3a8b90281ba8a0b42355d7e3bd48d5431c3060d4c49897e2d2811ec27027252d",
+      "questions": 500,
+      "raw_artifact": "docs/benchmarks/full-dataset-eval/longmemeval_full_engine.raw.json.gz",
+      "raw_sha256": "37e3527e10cfb4cb2d2978f89ca630fc0afad9a50f8a50ebffa32e50c50c179a",
+      "report_commit": "08cf29576955bcaeda42c1be8e1deeffcbe1c60a"
+    },
+    "longmemeval_full_engine_r2": {
+      "dataset": "longmemeval",
+      "dirty": false,
+      "latency_ms": {
+        "count": 500,
+        "mean": 88.70752465701662,
+        "min": 55.06091599818319,
+        "p50": 83.27779202954844,
+        "p95": 127.1465398953296,
+        "p99": 187.79255270026624
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/benchmarks/full-dataset-eval/repeats/longmemeval_full_engine_r2_metrics.json",
+      "metrics_sha256": "40bf562f5fe0ec7443ce8252ad721694c859b68f7114073aa453f0fced68ba28",
+      "questions": 500,
+      "raw_artifact": "docs/benchmarks/full-dataset-eval/repeats/longmemeval_full_engine_r2.raw.json.gz",
+      "raw_sha256": "d94b141749fc19cadb8e5239ce2c1c53c75ea70986c8da55bd34ddac70dce1ec",
+      "report_commit": "08cf29576955bcaeda42c1be8e1deeffcbe1c60a"
+    },
+    "mab_conflict_resolution_bm25": {
+      "dataset": "memoryagentbench",
+      "dirty": false,
+      "latency_ms": {
+        "count": 800,
+        "mean": 9.992732591199456,
+        "min": 0.5593750393018126,
+        "p50": 5.135437066201121,
+        "p95": 29.618934786412865,
+        "p99": 30.96899582305923
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/benchmarks/full-dataset-eval/memoryagentbench/mab_conflict_resolution_bm25_metrics.json",
+      "metrics_sha256": "88573c869d6a4666cebad0bbe54a7a0d2286a6df099ed3850399de452a504f71",
+      "questions": 800,
+      "raw_artifact": "docs/benchmarks/full-dataset-eval/memoryagentbench/mab_conflict_resolution_bm25.raw.json.gz",
+      "raw_sha256": "6225ce76d80e256f136af5dc6e08dd912e2507aa6fffdc48334a678875bd3a4a",
+      "report_commit": "08cf29576955bcaeda42c1be8e1deeffcbe1c60a"
+    },
+    "mab_conflict_resolution_hippocampai": {
+      "dataset": "memoryagentbench",
+      "dirty": false,
+      "latency_ms": {
+        "count": 800,
+        "mean": 56.627420119039016,
+        "min": 27.188875013962388,
+        "p50": 37.902250012848526,
+        "p95": 51.7660372017417,
+        "p99": 75.45002206927148
+      },
+      "matches_existing_p50": true,
+      "matches_existing_p95": true,
+      "metrics_artifact": "docs/benchmarks/full-dataset-eval/memoryagentbench/mab_conflict_resolution_hippocampai_metrics.json",
+      "metrics_sha256": "ddd0eb021a4fdce6d9d33df67f4784bdc38aedf3a49b2571b330d001ae537eb0",
+      "questions": 800,
+      "raw_artifact": "docs/benchmarks/full-dataset-eval/memoryagentbench/mab_conflict_resolution_hippocampai.raw.json.gz",
+      "raw_sha256": "29ca17f70beacc306d23cb341d4c47a02fe3702848fe5ba360d0c58b45da1968",
+      "report_commit": "08cf29576955bcaeda42c1be8e1deeffcbe1c60a"
+    }
+  }
+}

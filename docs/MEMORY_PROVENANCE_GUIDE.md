@@ -7,7 +7,7 @@ Memory provenance is exposed through the SDK/API methods documented in
 generation/version identifiers, lineage status and bitemporal validity where
 configured; forget/retention workflows scrub content and derived references.
 
-The historical Phase 38/46–60 reports are archived under
-[archive/phases/](archive/phases/); see
-[PHASE62_70_CERTIFICATION.md](PHASE62_70_CERTIFICATION.md) for current
-certification status and [GAP_REGISTER.md](GAP_REGISTER.md) for limitations.
+Historical engineering reports and prior benchmark evidence are preserved in the
+[Engineering history index](ENGINEERING_HISTORY.md) and are not current status
+claims. Current benchmark results, limitations and gate outcomes are in
+[Benchmarks](benchmarks.md).

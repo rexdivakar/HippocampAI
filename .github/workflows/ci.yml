@@ -49,6 +49,8 @@ jobs:
       - name: Run frontend browser E2E smoke tests
         working-directory: frontend
         run: npm run test:e2e
+      - name: Validate public SVG assets render in Chromium
+        run: node scripts/check_svg_render.cjs
       - name: Build production frontend image
         run: docker build --file frontend/Dockerfile --tag hippocampai-frontend:ci frontend
 
@@ -284,15 +286,27 @@ jobs:
         run: |
           python scripts/check_docs.py
           python scripts/generate_config_reference.py --check
+          python scripts/generate_showcase_assets.py --check
           python -m bench.generate_readme_charts --check
-      - name: Execute primary SDK and REST quickstart examples
+          python scripts/validate_showcase.py
+      - name: Execute README, SDK and REST quickstart examples
         run: python scripts/verify_quickstart.py
 
   build:
     name: Build Package
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     needs: [lint, test, integration]
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.20.4
+        ports:
+          - 6333:6333
+          - 6334:6334
+    env:
+      QDRANT_URL: http://127.0.0.1:6333
+      LLM_PROVIDER: none
+      ALLOW_CLOUD: "false"
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -317,6 +331,21 @@ jobs:
           "$RUNNER_TEMP/wheel-test/bin/python" -m pip check
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/wheel-test/bin/python" -c 'from importlib.metadata import version; print(version("hippocampai")); import hippocampai; from hippocampai import MemoryClient, Config; from hippocampai.config import Config as CoreConfig; assert MemoryClient and Config and CoreConfig'
+      - name: Wait for disposable Qdrant for wheel quickstart
+        run: |
+          for attempt in $(seq 1 60); do
+            echo "Qdrant readiness check for wheel quickstart: $attempt/60"
+            if curl -fsS --max-time 2 "$QDRANT_URL/readyz" >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Disposable Qdrant did not become ready"
+          exit 1
+      - name: Execute README and SDK quickstarts against built wheel
+        run: |
+          "$RUNNER_TEMP/wheel-test/bin/python" "$GITHUB_WORKSPACE/scripts/verify_quickstart.py" \
+            --sdk-only --qdrant-url "$QDRANT_URL" --work-dir "$RUNNER_TEMP/wheel-quickstart"
       - name: Upload python-package-distributions
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:

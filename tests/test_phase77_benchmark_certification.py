@@ -14,7 +14,7 @@ from bench.eval.harness import EvalConfig, EvalHarness, QuestionResult
 from bench.p99_from_raw import compute_p99_summary
 
 ROOT = Path(__file__).resolve().parents[1]
-CERT = ROOT / "docs/benchmarks/phase62-70-certification"
+CERT = ROOT / "docs/archive/benchmarks/phase62-70-certification"
 
 
 def test_p99_latency_is_reported_in_overall_category_markdown_and_ci():
@@ -124,7 +124,7 @@ def test_clean_artifacts_honestly_fail_proposed_targets_not_stamped_pass(tmp_pat
 
 
 def test_phase77_docs_separate_retrieval_only_from_blocked_qa():
-    text = (ROOT / "docs/PHASE77_BENCHMARKS.md").read_text()
+    text = (ROOT / "docs/archive/engineering/PHASE77_BENCHMARKS.md").read_text()
     assert "retrieval-only" in text
     assert "BLOCKED" in text and "LongMemEval-M" in text and "MemoryAgentBench" in text
     assert "No QA score is fabricated" in text
@@ -143,4 +143,4 @@ def test_p99_supplemental_artifact_matches_clean_raw_and_metrics():
         assert report["matches_existing_p50"] is True
         assert report["matches_existing_p95"] is True
         assert latency["p50"] <= latency["p95"] <= latency["p99"]
-        assert report["raw_artifact"].startswith("docs/benchmarks/phase62-70-certification/")
+        assert report["raw_artifact"].startswith("docs/archive/benchmarks/phase62-70-certification/")
