@@ -52,6 +52,7 @@ class Reranker:
         backend: str = "torch",
         int8: bool = False,
         max_query_chars: Optional[int] = None,
+        fast_max_length: Optional[int] = None,
     ):
         self.model_name = model_name
         self._model = None
@@ -67,6 +68,9 @@ class Reranker:
             env_query = os.getenv("RERANK_MAX_QUERY_CHARS")
             max_query_chars = int(env_query) if env_query else 160
         self.max_query_chars = max(0, int(max_query_chars))
+        self.fast_max_length = (
+            max(16, int(fast_max_length)) if fast_max_length is not None else None
+        )
         self.backend = str(backend or "torch").lower()
         self.int8 = bool(int8)
         self._semaphore = threading.BoundedSemaphore(self.concurrency)
@@ -196,6 +200,7 @@ class Reranker:
         snapshot["queue_timeout_ms"] = self.queue_timeout_ms
         snapshot["max_pair_tokens"] = self.max_pair_tokens
         snapshot["max_query_chars"] = self.max_query_chars
+        snapshot["fast_max_length"] = self.fast_max_length
         snapshot["backend"] = self.backend
         snapshot["int8"] = self.int8
         model = self._model
@@ -587,7 +592,7 @@ class Reranker:
                 uncached_pairs,
                 deadline=deadline,
                 queue_timeout_ms=queue_timeout_ms,
-                max_length=pair_tokens,
+                max_length=self.fast_max_length,
             )
             if len(scores) != len(uncached_indices):
                 raise RuntimeError("Reranker returned unexpected number of scores")
@@ -656,7 +661,7 @@ class Reranker:
         if cached is not None:
             return float(cached)
         score = float(
-            self._predict([[text1, text2]], max_length=self.max_pair_tokens)[0]
+            self._predict([[text1, text2]], max_length=self.fast_max_length)[0]
         )
         self.cache.set(cache_key, score)
         return score

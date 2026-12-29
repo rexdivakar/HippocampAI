@@ -275,6 +275,17 @@ class Config(BaseSettings):
     rerank_max_pair_tokens: int = Field(
         default=64, ge=16, le=2048, validation_alias="RERANK_MAX_PAIR_TOKENS"
     )
+    rerank_fast_max_length: Optional[int] = Field(
+        default=None,
+        ge=16,
+        le=512,
+        validation_alias="RERANK_FAST_MAX_LENGTH",
+        description=(
+            "Optional fast cross-encoder tokenizer length ceiling. Unset preserves "
+            "the legacy tokenizer maximum; set e.g. 64 only after measuring quality "
+            "parity on the target corpus."
+        ),
+    )
     rerank_max_query_chars: int = Field(
         default=160, ge=0, le=4096, validation_alias="RERANK_MAX_QUERY_CHARS"
     )

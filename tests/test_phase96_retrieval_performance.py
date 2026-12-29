@@ -84,6 +84,7 @@ def test_reranker_fast_path_enforces_configured_max_pair_tokens(monkeypatch):
         cache_ttl=0,
         device="cpu",
         max_pair_tokens=64,
+        fast_max_length=48,
     )
     model = _CaptureCrossEncoder()
     reranker.model = model
@@ -91,15 +92,21 @@ def test_reranker_fast_path_enforces_configured_max_pair_tokens(monkeypatch):
     assert scores == [3.0, 4.0]
     assert model.tokenizer.max_lengths[-1] == 48
 
-    # Budget entrypoint passes the configured pair token budget through.
+    # Budget entrypoint uses the configured opt-in fast-path token ceiling.
     results = reranker.rerank_with_budget(
         "query",
         [("a", "doc a", 1.0), ("b", "doc b", 0.5)],
         top_k=2,
-        max_pair_tokens=32,
     )
     assert {item[0] for item in results} == {"a", "b"}
-    assert model.tokenizer.max_lengths[-1] == 32
+    assert model.tokenizer.max_lengths[-1] == 48
+
+    # Default (None) preserves the legacy tokenizer maximum.
+    legacy = Reranker(model_name="fake-fast-rerank", cache_ttl=0, device="cpu")
+    legacy_model = _CaptureCrossEncoder()
+    legacy.model = legacy_model
+    legacy._predict_in_worker([["q", "d1"]])
+    assert legacy_model.tokenizer.max_lengths[-1] == 128
 
 
 def test_harness_parallel_token_count_is_exact_and_matches_single_tokenizer_calls():
