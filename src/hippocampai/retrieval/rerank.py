@@ -74,6 +74,10 @@ class Reranker:
         self._executor: Optional[ThreadPoolExecutor] = None
         self._ready = False
         self._load_ms: Optional[float] = None
+        # Lazily detected direct-tokenizer path for stock CrossEncoder models.
+        self._fast_path: Optional[dict[str, Any]] = None
+        self._fast_checked = False
+        self._fast_disabled = False
         self._stats_lock = threading.Lock()
         self._stats: dict[str, Any] = {
             "calls": 0,
@@ -141,6 +145,9 @@ class Reranker:
                             self.int8 = False
                     self._load_ms = (time.perf_counter() - started) * 1000
                     self._ready = True
+                    self._fast_path = None
+                    self._fast_checked = False
+                    self._fast_disabled = False
                     with self._stats_lock:
                         self._stats["load_ms"] = float(self._load_ms)
                     logger.info("Loaded reranker: %s", self.model_name)
@@ -150,6 +157,9 @@ class Reranker:
     def model(self, value) -> None:
         self._model = value
         self._ready = value is not None
+        self._fast_path = None
+        self._fast_checked = False
+        self._fast_disabled = False
 
     def preload(self) -> bool:
         """Eagerly load and warm the model for readiness probes/predictable latency."""
@@ -276,8 +286,106 @@ class Reranker:
                 )
             return self._executor
 
+    def _discover_fast_path(self) -> Optional[dict[str, Any]]:
+        """Detect a stock CrossEncoder single-label layout for direct inference."""
+        model = self._model
+        if not isinstance(model, CrossEncoder):
+            return None
+        if type(model).__module__.startswith(("unittest.", "tests.")):
+            return None
+        try:
+            children = list(model.named_children())
+            if len(children) != 1:
+                return None
+            transformer = children[0][1]
+            inner = getattr(transformer, "model", None)
+            tokenizer = getattr(model, "tokenizer", None)
+            if inner is None or not callable(tokenizer):
+                return None
+            if type(inner).__name__ in {"MagicMock", "Mock"}:
+                return None
+            if int(getattr(model, "num_labels", 1) or 1) != 1:
+                return None
+            if getattr(model, "module_kwargs", None):
+                return None
+            if getattr(model, "compiled_call_impl", None) is not None or getattr(
+                model, "_compiled_call_impl", None
+            ) is not None:
+                return None
+
+            try:
+                forward_params = set(inspect.signature(inner.forward).parameters)
+            except (TypeError, ValueError):
+                forward_params = {"input_ids", "attention_mask", "token_type_ids"}
+            try:
+                import torch
+            except Exception:  # pragma: no cover - optional
+                return None
+            device = getattr(inner, "device", None) or next(
+                inner.parameters(), torch.empty(0)
+            ).device
+            max_length = int(
+                getattr(tokenizer, "model_max_length", 0)
+                or getattr(transformer, "max_seq_length", 0)
+                or 512
+            )
+            if max_length <= 0 or max_length > 1_000_000:
+                max_length = 512
+            return {
+                "torch": torch,
+                "tokenizer": tokenizer,
+                "inner": inner,
+                "device": device,
+                "forward_params": forward_params,
+                "max_length": max_length,
+                "activation_fn": getattr(model, "activation_fn", None),
+            }
+        except Exception:
+            return None
+
+    def _predict_fast(self, pairs: list[list[str]], path: dict[str, Any]) -> list[float]:
+        torch = path["torch"]
+        features = path["tokenizer"](
+            pairs,
+            padding=True,
+            truncation=True,
+            max_length=path["max_length"],
+            return_tensors="pt",
+        )
+        inputs = {
+            key: value.to(path["device"])
+            for key, value in features.items()
+            if key in path["forward_params"]
+        }
+        with torch.inference_mode():
+            output = path["inner"](**inputs, return_dict=True)
+            scores = getattr(output, "logits", None)
+            if scores is None:
+                scores = output[0]
+            activation_fn = path["activation_fn"]
+            if activation_fn is not None:
+                scores = activation_fn(scores)
+            if scores.ndim > 1:
+                scores = scores.squeeze(-1)
+            return [float(value) for value in scores.detach().cpu().float().tolist()]
+
     def _predict_in_worker(self, pairs: list[list[str]]) -> list[float]:
         model = self.model
+        predict_started = time.perf_counter()
+        if not self._fast_disabled:
+            if not self._fast_checked:
+                self._fast_path = self._discover_fast_path()
+                self._fast_checked = True
+            if self._fast_path is not None:
+                try:
+                    scores = self._predict_fast(pairs, self._fast_path)
+                    elapsed_ms = (time.perf_counter() - predict_started) * 1000
+                    with self._stats_lock:
+                        self._stats["predict_ms"] += elapsed_ms
+                    return scores
+                except Exception as exc:  # noqa: BLE001 - fall back safely
+                    logger.debug("Fast reranker path unavailable: %s", exc)
+                    self._fast_disabled = True
         kwargs: dict[str, object] = {"show_progress_bar": False}
         try:
             signature = inspect.signature(model.predict)
@@ -287,7 +395,6 @@ class Reranker:
                 kwargs["convert_to_numpy"] = True
         except (TypeError, ValueError):
             pass
-        predict_started = time.perf_counter()
         scores = model.predict(pairs, **kwargs)
         elapsed_ms = (time.perf_counter() - predict_started) * 1000
         with self._stats_lock:

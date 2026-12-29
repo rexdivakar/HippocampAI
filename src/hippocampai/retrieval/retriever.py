@@ -1878,7 +1878,7 @@ class HybridRetriever:
         with self._executor_lock:
             if self._io_executor is None:
                 self._io_executor = ThreadPoolExecutor(
-                    max_workers=max(1, self.search_workers),
+                    max_workers=max(2, self.search_workers),
                     thread_name_prefix="retrieval-vector",
                 )
             return self._io_executor
@@ -1910,6 +1910,60 @@ class HybridRetriever:
             filters=final_filters,
         )
 
+    def _fuse_collection_rankings(
+        self,
+        vector_ranking: list[tuple[str, float]],
+        bm25_ranking: list[tuple[str, float]],
+        search_mode: SearchMode,
+        limit: int,
+    ) -> list[tuple[str, float]]:
+        hybrid = search_mode in (SearchMode.HYBRID, SearchMode.GRAPH_HYBRID)
+        if hybrid:
+            rankings = [ranking for ranking in (vector_ranking, bm25_ranking) if ranking]
+            return reciprocal_rank_fusion(rankings, k=limit, c=self.rrf_k, normalize=True)
+        fused = self._fuse_rankings(vector_ranking, bm25_ranking, search_mode, depth=limit)
+        if search_mode == SearchMode.KEYWORD_ONLY and bm25_ranking:
+            fused = [(i, 1.0 / rank) for rank, (i, _) in enumerate(fused, start=1)]
+        return fused
+
+    def _precompute_deferred_lexical(
+        self,
+        collection: str,
+        query: str,
+        identifiers: list[str],
+        final_filters: dict,
+        limit: int,
+    ) -> Optional[tuple[list[tuple[str, float]], set[str]]]:
+        """Run deferred lexical ranking concurrently with query embedding."""
+        store = self._lexical_store
+        if store is None:
+            return None
+        stage_start = time.perf_counter()
+        try:
+            rows = store.search(
+                final_filters["user_id"],
+                collection,
+                query,
+                top_k=limit,
+                identifiers=identifiers,
+                include_payload=False,
+            )
+            ranking: list[tuple[str, float]] = []
+            exact_ids: set[str] = set()
+            for row in rows:
+                doc_id = str(row["doc_id"])
+                ranking.append((doc_id, float(row["score"])))
+                if float(row.get("exact", 0.0) or 0.0) > 0:
+                    exact_ids.add(doc_id)
+            return ranking, exact_ids
+        except Exception as exc:  # noqa: BLE001 - fallback search retries normally
+            logger.warning(
+                "Deferred lexical precompute failed for %s: %s", collection, exc
+            )
+            return None
+        finally:
+            _observe_retrieval_stage("bm25_search", stage_start)
+
     def _search_collection(
         self,
         collection: str,
@@ -1920,6 +1974,10 @@ class HybridRetriever:
         candidate_limit: Optional[int] = None,
         identifiers: Optional[list[str]] = None,
         lexical_query: Optional[str] = None,
+        hydrate_limit: Optional[int] = None,
+        deferred_lexical_precomputed: Optional[
+            tuple[list[tuple[str, float]], set[str]]
+        ] = None,
     ) -> list[tuple[str, dict]]:
         """Search a single collection and return candidates."""
         limit = max(1, int(candidate_limit or self.top_k_qdrant))
@@ -1961,30 +2019,53 @@ class HybridRetriever:
                 _observe_retrieval_stage("vector_search", stage_start)
             vector_ranking = [(r["id"], r["score"]) for r in vector_results]
 
+        deferred_lexical = bool(
+            deferred_lexical_precomputed is not None
+            or (
+                self._lexical_store is not None
+                and needs_lexical
+                and getattr(self._lexical_store, "supports_deferred_search", False)
+                and set(final_filters.keys()) <= {"user_id"}
+            )
+        )
         bm25_ranking: list[tuple[str, float]] = []
         lexical_payload_by_id: dict[str, dict] = {}
-        if needs_lexical:
+        exact_lexical_ids: set[str] = set()
+        if needs_lexical and deferred_lexical_precomputed is not None:
+            bm25_ranking, exact_lexical_ids = deferred_lexical_precomputed
+        elif needs_lexical:
             stage_start = time.perf_counter()
             try:
                 if self._lexical_store is not None:
                     if identifiers is None:
                         identifiers = extract_identifiers(query)
+                    search_kwargs: dict[str, Any] = {
+                        "top_k": limit,
+                        "identifiers": identifiers,
+                    }
+                    if deferred_lexical:
+                        search_kwargs["include_payload"] = False
                     lexical_rows = self._lexical_store.search(
                         final_filters["user_id"],
                         collection,
                         lexical_text,
-                        top_k=limit,
-                        identifiers=identifiers,
+                        **search_kwargs,
                     )
                     for row in lexical_rows:
                         doc_id = str(row["doc_id"])
+                        score = float(row["score"])
+                        if deferred_lexical:
+                            bm25_ranking.append((doc_id, score))
+                            if float(row.get("exact", 0.0) or 0.0) > 0:
+                                exact_lexical_ids.add(doc_id)
+                            continue
                         payload = row.get("payload")
                         if isinstance(payload, dict) and self._matches_filters(payload, final_filters):
-                            bm25_ranking.append((doc_id, float(row["score"])))
+                            bm25_ranking.append((doc_id, score))
                             lexical_payload_by_id[doc_id] = payload
                         elif not isinstance(payload, dict):
                             # Snapshot unavailable (legacy/edge mutation); hydrate below.
-                            bm25_ranking.append((doc_id, float(row["score"])))
+                            bm25_ranking.append((doc_id, score))
                 else:
                     bm25_ranking = self._perform_bm25_search(
                         collection,
@@ -2006,73 +2087,130 @@ class HybridRetriever:
         # to one bounded Qdrant get_many only for missing snapshots.
         stage_start = time.perf_counter()
         id_to_result: dict[str, dict] = {}
-        lexical_snapshot_by_id = dict(lexical_payload_by_id)
-        if self._lexical_store is not None and vector_results:
-            vector_ids = [
+        fused: list[tuple[str, float]] = []
+        if deferred_lexical:
+            if not vector_ranking and not bm25_ranking:
+                _observe_retrieval_stage("hydrate", stage_start)
+                return []
+            fused = self._fuse_collection_rankings(
+                vector_ranking, bm25_ranking, search_mode, limit
+            )
+            depth = limit if hydrate_limit is None else max(1, int(hydrate_limit))
+            depth = min(limit, depth)
+            selected_ids = [doc_id for doc_id, _score in fused[:depth]]
+            if exact_lexical_ids:
+                selected_set = set(selected_ids)
+                for doc_id in sorted(exact_lexical_ids):
+                    if doc_id not in selected_set:
+                        selected_ids.append(doc_id)
+                        selected_set.add(doc_id)
+            lexical_snapshot_by_id: dict[str, dict] = {}
+            if selected_ids:
+                lexical_snapshot_by_id.update(
+                    self._lexical_store.get_payload_many(  # type: ignore[union-attr]
+                        final_filters["user_id"], collection, selected_ids
+                    )
+                )
+            missing_deferred = [
+                doc_id
+                for doc_id in selected_ids
+                if not isinstance(lexical_snapshot_by_id.get(doc_id), dict)
+            ]
+            if missing_deferred:
+                try:
+                    for result in self.qdrant.get_many(collection, missing_deferred):
+                        payload = result.get("payload")
+                        if isinstance(payload, dict):
+                            lexical_snapshot_by_id[str(result["id"])] = payload
+                except Exception as exc:  # noqa: BLE001 - keep snapshots already hydrated
+                    logger.warning(
+                        "Candidate hydration failed for %s; keeping available candidates: %s",
+                        collection,
+                        exc,
+                    )
+            for doc_id in selected_ids:
+                payload = lexical_snapshot_by_id.get(doc_id)
+                if isinstance(payload, dict) and self._matches_filters(
+                    payload, final_filters
+                ):
+                    id_to_result[doc_id] = {
+                        "id": doc_id,
+                        "payload": payload,
+                        "score": 0.0,
+                    }
+            vector_ranking = [(i, score) for i, score in vector_ranking if i in id_to_result]
+            bm25_ranking = [(i, score) for i, score in bm25_ranking if i in id_to_result]
+            if not vector_ranking and not bm25_ranking:
+                _observe_retrieval_stage("hydrate", stage_start)
+                return []
+            if len(id_to_result) != len(selected_ids):
+                fused = self._fuse_collection_rankings(
+                    vector_ranking, bm25_ranking, search_mode, limit
+                )
+        else:
+            lexical_snapshot_by_id = dict(lexical_payload_by_id)
+            if self._lexical_store is not None and vector_results:
+                vector_ids = [
+                    str(r["id"])
+                    for r in vector_results
+                    if not isinstance(r.get("payload"), dict)
+                ]
+                if vector_ids:
+                    lexical_snapshot_by_id.update(
+                        self._lexical_store.get_payload_many(
+                            final_filters["user_id"], collection, vector_ids
+                        )
+                    )
+            for result in vector_results:
+                payload = result.get("payload")
+                if isinstance(payload, dict) and self._matches_filters(payload, final_filters):
+                    id_to_result[str(result["id"])] = {**result, "payload": payload}
+            for doc_id, payload in lexical_snapshot_by_id.items():
+                if doc_id not in id_to_result and self._matches_filters(payload, final_filters):
+                    id_to_result[doc_id] = {
+                        "id": doc_id,
+                        "payload": payload,
+                        "score": 0.0,
+                    }
+            vector_without_payload = [
                 str(r["id"])
                 for r in vector_results
                 if not isinstance(r.get("payload"), dict)
+                and str(r["id"]) not in lexical_snapshot_by_id
             ]
-            if vector_ids:
-                lexical_snapshot_by_id.update(
-                    self._lexical_store.get_payload_many(
-                        final_filters["user_id"], collection, vector_ids
-                    )
+            missing = list(
+                dict.fromkeys(
+                    vector_without_payload
+                    + [
+                        doc_id
+                        for doc_id, _ in bm25_ranking
+                        if doc_id not in id_to_result and doc_id not in lexical_snapshot_by_id
+                    ]
                 )
-        for result in vector_results:
-            payload = result.get("payload")
-            if isinstance(payload, dict) and self._matches_filters(payload, final_filters):
-                id_to_result[str(result["id"])] = {**result, "payload": payload}
-        for doc_id, payload in lexical_snapshot_by_id.items():
-            if doc_id not in id_to_result and self._matches_filters(payload, final_filters):
-                id_to_result[doc_id] = {
-                    "id": doc_id,
-                    "payload": payload,
-                    "score": 0.0,
-                }
-        vector_without_payload = [
-            str(r["id"])
-            for r in vector_results
-            if not isinstance(r.get("payload"), dict)
-            and str(r["id"]) not in lexical_snapshot_by_id
-        ]
-        missing = list(
-            dict.fromkeys(
-                vector_without_payload
-                + [
-                    doc_id
-                    for doc_id, _ in bm25_ranking
-                    if doc_id not in id_to_result and doc_id not in lexical_snapshot_by_id
-                ]
             )
-        )
-        if missing:
-            try:
-                for result in self.qdrant.get_many(collection, missing):
-                    if self._matches_filters(result["payload"], final_filters):
-                        id_to_result[result["id"]] = result
-            except Exception as exc:  # noqa: BLE001 - keep snapshots already hydrated
-                logger.warning(
-                    "Candidate hydration failed for %s; keeping available candidates: %s",
-                    collection,
-                    exc,
-                )
+            if missing:
+                try:
+                    for result in self.qdrant.get_many(collection, missing):
+                        if self._matches_filters(result["payload"], final_filters):
+                            id_to_result[result["id"]] = result
+                except Exception as exc:  # noqa: BLE001 - keep snapshots already hydrated
+                    logger.warning(
+                        "Candidate hydration failed for %s; keeping available candidates: %s",
+                        collection,
+                        exc,
+                    )
+            vector_ranking = [(i, score) for i, score in vector_ranking if i in id_to_result]
+            bm25_ranking = [(i, score) for i, score in bm25_ranking if i in id_to_result]
+            if not vector_ranking and not bm25_ranking:
+                _observe_retrieval_stage("hydrate", stage_start)
+                return []
         _observe_retrieval_stage("hydrate", stage_start)
 
-        vector_ranking = [(i, score) for i, score in vector_ranking if i in id_to_result]
-        bm25_ranking = [(i, score) for i, score in bm25_ranking if i in id_to_result]
-        if not vector_ranking and not bm25_ranking:
-            return []
-
         stage_start = time.perf_counter()
-        hybrid = search_mode in (SearchMode.HYBRID, SearchMode.GRAPH_HYBRID)
-        if hybrid:
-            rankings = [ranking for ranking in (vector_ranking, bm25_ranking) if ranking]
-            fused = reciprocal_rank_fusion(rankings, k=limit, c=self.rrf_k, normalize=True)
-        else:
-            fused = self._fuse_rankings(vector_ranking, bm25_ranking, search_mode, depth=limit)
-            if search_mode == SearchMode.KEYWORD_ONLY and bm25_ranking:
-                fused = [(i, 1.0 / rank) for rank, (i, _) in enumerate(fused, start=1)]
+        if not fused:
+            fused = self._fuse_collection_rankings(
+                vector_ranking, bm25_ranking, search_mode, limit
+            )
         _observe_retrieval_stage("fusion", stage_start)
 
         return [
@@ -2091,8 +2229,13 @@ class HybridRetriever:
         candidate_limit: Optional[int] = None,
         identifiers: Optional[list[str]] = None,
         lexical_query: Optional[str] = None,
+        hydrate_limit: Optional[int] = None,
+        deferred_lexical_by_collection: Optional[
+            dict[str, Optional[tuple[list[tuple[str, float]], set[str]]]]
+        ] = None,
     ) -> list[list[tuple[str, dict]]]:
         """Search collections with a reused bounded executor while preserving order."""
+        precomputed = deferred_lexical_by_collection or {}
         if self.search_workers <= 1 or len(collections) <= 1:
             return [
                 self._search_collection(
@@ -2104,6 +2247,8 @@ class HybridRetriever:
                     candidate_limit=candidate_limit,
                     identifiers=identifiers,
                     lexical_query=lexical_query,
+                    hydrate_limit=hydrate_limit,
+                    deferred_lexical_precomputed=precomputed.get(collection),
                 )
                 for collection in collections
             ]
@@ -2119,6 +2264,8 @@ class HybridRetriever:
                 candidate_limit,
                 identifiers,
                 lexical_query,
+                hydrate_limit,
+                precomputed.get(collection),
             )
             for collection in collections
         ]
@@ -2194,6 +2341,7 @@ class HybridRetriever:
         candidate_limit: int,
         identifiers: list[str],
         provenance: dict[str, list[str]],
+        hydrate_limit: Optional[int] = None,
     ) -> int:
         """Run bounded independent subquery/entity-conditioned searches + RRF fusion.
 
@@ -2312,21 +2460,78 @@ class HybridRetriever:
         new_candidates = 0
         executed: list[str] = []
         variant_max_score: dict[str, float] = {}
+        variant_needs_vector = search_mode in (
+            SearchMode.HYBRID,
+            SearchMode.VECTOR_ONLY,
+            SearchMode.GRAPH_HYBRID,
+        )
+        variant_limit = max(1, min(candidate_limit, max(20, candidate_limit // 2 + 10)))
+        variant_hydrate_limit = (
+            min(variant_limit, hydrate_limit) if hydrate_limit is not None else variant_limit
+        )
 
-        def _run_variant(label: str, text: str) -> int:
+        def _batch_embed_variant_texts(
+            variant_items: list[tuple[str, str]],
+        ) -> Optional[list[Optional[list[float]]]]:
+            if not variant_needs_vector or not variant_items:
+                return None
+            texts = [text for _label, text in variant_items]
+            encode_batch = getattr(self.embedder, "encode", None)
+            if len(texts) > 1 and callable(encode_batch):
+                embed_start = time.perf_counter()
+                try:
+                    embedded = encode_batch(texts)
+                    rows = list(embedded)
+                    if len(rows) == len(texts):
+                        _observe_retrieval_stage("subquery_embedding", embed_start)
+                        return [
+                            row.tolist() if hasattr(row, "tolist") else list(row)
+                            if row is not None
+                            else None
+                            for row in rows
+                        ]
+                except Exception as exc:  # noqa: BLE001 - fall back to single encode
+                    logger.debug("Batched subquery embedding failed: %s", exc)
+            vectors: list[Optional[list[float]]] = []
+            for text in texts:
+                embed_start = time.perf_counter()
+                try:
+                    embedded_single = self.embedder.encode_single(text)
+                    vectors.append(
+                        embedded_single.tolist() if embedded_single is not None else None
+                    )
+                except Exception as exc:  # noqa: BLE001 - degrade vector arm
+                    logger.warning("Subquery embedding failed; continuing degraded: %s", exc)
+                    vectors.append(None)
+                finally:
+                    _observe_retrieval_stage("subquery_embedding", embed_start)
+            return vectors
+
+        def _run_variant(
+            label: str,
+            text: str,
+            *,
+            precomputed_vector: Optional[list[float]] = None,
+            has_precomputed: bool = False,
+        ) -> int:
             nonlocal new_candidates
             vector_for_query: Optional[list[float]] = None
-            if search_mode in (
-                SearchMode.HYBRID,
-                SearchMode.VECTOR_ONLY,
-                SearchMode.GRAPH_HYBRID,
-            ):
-                embed_start = time.perf_counter()
-                embedded = self.embedder.encode_single(text)
-                vector_for_query = (
-                    embedded.tolist() if embedded is not None else None
-                )
-                _observe_retrieval_stage("subquery_embedding", embed_start)
+            if variant_needs_vector:
+                if has_precomputed:
+                    vector_for_query = precomputed_vector
+                else:
+                    embed_start = time.perf_counter()
+                    try:
+                        embedded = self.embedder.encode_single(text)
+                        vector_for_query = (
+                            embedded.tolist() if embedded is not None else None
+                        )
+                    except Exception as exc:  # noqa: BLE001 - degrade vector arm
+                        logger.warning(
+                            "Subquery embedding failed; continuing degraded: %s", exc
+                        )
+                        vector_for_query = None
+                    _observe_retrieval_stage("subquery_embedding", embed_start)
             variant_identifiers = extract_identifiers(text) or identifiers
             search_start = time.perf_counter()
             collection_results = self._search_collections(
@@ -2335,9 +2540,10 @@ class HybridRetriever:
                 vector_for_query,
                 final_filters,
                 search_mode,
-                candidate_limit=max(1, min(candidate_limit, max(20, candidate_limit // 2 + 10))),
+                candidate_limit=variant_limit,
                 identifiers=variant_identifiers,
                 lexical_query=text,
+                hydrate_limit=variant_hydrate_limit,
             )
             self._apply_collection_weights(collection_results, collections)
             _observe_retrieval_stage("subquery_search", search_start)
@@ -2375,8 +2581,17 @@ class HybridRetriever:
             executed.append(label)
             return len(ordered_found)
 
-        for label, text in bounded_variants:
-            _run_variant(label, text)
+        first_hop_vectors = _batch_embed_variant_texts(bounded_variants)
+        for index, (label, text) in enumerate(bounded_variants):
+            if first_hop_vectors is not None:
+                _run_variant(
+                    label,
+                    text,
+                    precomputed_vector=first_hop_vectors[index],
+                    has_precomputed=True,
+                )
+            else:
+                _run_variant(label, text)
 
         # Bounded entity-conditioned second hop using aliases resolved from
         # first-hop evidence (e.g. Caroline -> Caroline Smith).
@@ -2424,8 +2639,18 @@ class HybridRetriever:
                     alias_variants.append(variants[-1])
                 if len(alias_variants) >= 2:
                     break
-        for label, text in alias_variants[:2]:
-            _run_variant(label, text)
+        bounded_alias_variants = alias_variants[:2]
+        alias_vectors = _batch_embed_variant_texts(bounded_alias_variants)
+        for index, (label, text) in enumerate(bounded_alias_variants):
+            if alias_vectors is not None:
+                _run_variant(
+                    label,
+                    text,
+                    precomputed_vector=alias_vectors[index],
+                    has_precomputed=True,
+                )
+            else:
+                _run_variant(label, text)
 
         # Evidence fusion: normalized RRF over main + independent variant
         # rankings, preserving main score tiers while rewarding consensus.
@@ -2741,18 +2966,39 @@ class HybridRetriever:
         candidate_limit, initial_rerank, escalation_cap = self._profile_budget(
             k, effective_profile, plan
         )
+        # Deferred lexical hydration only materializes the bounded finalist page
+        # that can survive global candidate pruning/rerank escalation. When
+        # candidate pruning is explicitly disabled, hydrate the full fused page.
+        if self.candidate_prune_limit <= 0:
+            base_hydrate_limit = candidate_limit
+        else:
+            base_hydrate_limit = max(
+                1,
+                int(k),
+                int(initial_rerank),
+                int(self.candidate_prune_limit),
+                int(self.rerank_escalation_max_candidates)
+                if self.adaptive_rerank_escalation
+                else 0,
+            )
+        hydrate_limit = min(candidate_limit, base_hydrate_limit)
         identifiers = extract_identifiers(query)
 
         query_vector = None
+        embedding_stage_start: Optional[float] = None
+        embedding_future: Any = None
         if search_mode in [SearchMode.HYBRID, SearchMode.VECTOR_ONLY, SearchMode.GRAPH_HYBRID]:
-            stage_start = time.perf_counter()
+            embedding_stage_start = time.perf_counter()
             embedding_text = (
                 plan.lexical_query
                 if plan.multi_hop and plan.lexical_query and plan.lexical_query != query
                 else query
             )
-            query_vector = self.embedder.encode_single(embedding_text)
-            _observe_retrieval_stage("embedding", stage_start)
+            # Overlap query encoding with lexical sync/ranking work below; the
+            # vector is awaited only before Qdrant/search-stage consumers need it.
+            embedding_future = self._get_io_executor().submit(
+                self.embedder.encode_single, embedding_text
+            )
 
         graph_scores: dict[str, float] = {}
         graph_top_k = min(candidate_limit, max(k * 4, 20))
@@ -2779,9 +3025,6 @@ class HybridRetriever:
         if session_id:
             base_filters["session_id"] = session_id
         final_filters = {**filters, **base_filters} if filters else base_filters
-        vector_list: Optional[list[float]] = (
-            query_vector.tolist() if query_vector is not None else None
-        )
 
         if self._lexical_store is not None:
             stage_start = time.perf_counter()
@@ -2802,12 +3045,65 @@ class HybridRetriever:
                     )
                 except Exception:  # noqa: BLE001
                     pass
+
+        lexical_precomputed: dict[str, Optional[tuple[list[tuple[str, float]], set[str]]]] = {}
+        lexical_futures: list[tuple[str, Any]] = []
+        needs_lexical_mode = search_mode in (
+            SearchMode.HYBRID,
+            SearchMode.KEYWORD_ONLY,
+            SearchMode.GRAPH_HYBRID,
+        )
+        if (
+            self._lexical_store is not None
+            and needs_lexical_mode
+            and getattr(self._lexical_store, "supports_deferred_search", False)
+            and set(final_filters.keys()) <= {"user_id"}
+        ):
+            lexical_text_for_search = (
+                plan.lexical_query
+                if plan.multi_hop and plan.lexical_query
+                else query
+            )
+            io_executor = self._get_io_executor()
+            for collection in primary_collections:
+                lexical_futures.append(
+                    (
+                        collection,
+                        io_executor.submit(
+                            self._precompute_deferred_lexical,
+                            collection,
+                            lexical_text_for_search,
+                            identifiers,
+                            final_filters,
+                            candidate_limit,
+                        ),
+                    )
+                )
+
+        if embedding_future is not None and embedding_stage_start is not None:
+            query_vector = embedding_future.result()
+            _observe_retrieval_stage("embedding", embedding_stage_start)
+
+        for collection, future in lexical_futures:
+            try:
+                lexical_precomputed[collection] = future.result()
+            except Exception as exc:  # noqa: BLE001 - fallback search recomputes lexical
+                logger.warning("Deferred lexical precompute failed for %s: %s", collection, exc)
+                lexical_precomputed[collection] = None
+
+        vector_list: Optional[list[float]] = (
+            query_vector.tolist() if query_vector is not None else None
+        )
         max_replenish_budget = min(max(self.top_k_qdrant * 4, candidate_limit), 2000)
         all_candidates: list[tuple[str, dict]] = []
         span_hits_by_doc: dict[str, list[dict[str, Any]]] = {}
         subquery_provenance: dict[str, list[str]] = {}
         replenish_rounds = 0
         while True:
+            round_hydrate_limit = min(
+                candidate_limit,
+                base_hydrate_limit * (replenish_rounds + 1),
+            )
             collection_results = self._search_collections(
                 primary_collections,
                 query,
@@ -2817,6 +3113,10 @@ class HybridRetriever:
                 candidate_limit=candidate_limit,
                 identifiers=identifiers,
                 lexical_query=(plan.lexical_query if plan.multi_hop else None),
+                hydrate_limit=round_hydrate_limit,
+                deferred_lexical_by_collection=(
+                    lexical_precomputed if replenish_rounds == 0 else None
+                ),
             )
             self._apply_collection_weights(collection_results, primary_collections)
             all_candidates = []
@@ -2847,6 +3147,7 @@ class HybridRetriever:
                     candidate_limit=max(candidate_limit, k),
                     identifiers=identifiers,
                     lexical_query=(plan.lexical_query if plan.multi_hop else None),
+                    hydrate_limit=max(hydrate_limit, min(max(candidate_limit, k), base_hydrate_limit)),
                 )
                 self._apply_collection_weights(fallback_results, fallback_collections)
                 searched_collections.extend(fallback_collections)
@@ -2877,6 +3178,7 @@ class HybridRetriever:
                     candidate_limit,
                     identifiers,
                     subquery_provenance,
+                    hydrate_limit=hydrate_limit,
                 )
                 _observe_retrieval_stage("subquery_fusion", stage_start)
 
@@ -3047,6 +3349,15 @@ class HybridRetriever:
             if len(ordered) > keep_limit:
                 candidate_prune_dropped = len(ordered) - keep_limit
                 ordered = ordered[:keep_limit]
+        feedback_scores_future: Any = None
+        feedback_candidate_ids = [doc_id for doc_id, *_ in ordered]
+        if self.feedback_manager is not None and feedback_candidate_ids:
+            # Overlap the durable bulk feedback read with cross-encoder work.
+            feedback_scores_future = self._get_io_executor().submit(
+                self._feedback_scores_bulk,
+                feedback_candidate_ids,
+                user_id,
+            )
         if requested_reranking and effective_profile == "fast":
             rerank_skipped = "fast_profile"
         elif requested_reranking and ordered:
@@ -3196,7 +3507,17 @@ class HybridRetriever:
         results: list[RetrievalResult] = []
         stage_start = time.perf_counter()
         candidate_map = {candidate[0]: candidate[1]["payload"] for candidate in all_candidates}
-        feedback_scores = self._feedback_scores_bulk([doc_id for doc_id, *_ in reranked], user_id)
+        if feedback_scores_future is not None:
+            try:
+                feedback_scores = feedback_scores_future.result()
+            except Exception:  # noqa: BLE001 - faulty feedback degrades scoring
+                feedback_scores = self._feedback_scores_bulk(
+                    [doc_id for doc_id, *_ in reranked], user_id
+                )
+        else:
+            feedback_scores = self._feedback_scores_bulk(
+                [doc_id for doc_id, *_ in reranked], user_id
+            )
         entity_aliases: dict[str, str] = {}
         if plan.entities and reranked:
             entity_aliases = resolve_entity_aliases(

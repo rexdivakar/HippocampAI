@@ -93,6 +93,7 @@ not current status claims.
 - [Phase 86 final recertification narrative](PHASE86_FINAL_CERTIFICATION.md)
 - [Phase 85 testing and certification evidence](PHASE85_TESTING_CERTIFICATION.md)
 - [Phase 87 data integrity and disaster recovery](PHASE87_DATA_INTEGRITY_DR.md)
+- [Phase 88 retrieval latency optimization](PHASE88_LATENCY_OPTIMIZATION.md)
 - [Phase 62–70 certification narrative](PHASE62_70_CERTIFICATION.md)
 - [Master implementation checklist](MASTER_PLAN_IMPLEMENTATION_CHECKLIST.md)
 - [Historical phase reports archive](archive/README.md)

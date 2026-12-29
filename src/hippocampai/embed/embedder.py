@@ -1,5 +1,6 @@
 """Embedder with batching and quantization."""
 
+import inspect
 import ipaddress
 import logging
 import os
@@ -52,9 +53,111 @@ class Embedder:
         if quantized:
             logger.info("Quantized mode enabled - embeddings will use lower precision")
         self.lock = threading.Lock()
+        # Fast single-query path for the stock CLS+Normalize SentenceTransformer
+        # layout (used by BGE-small): bypasses sentence-transformers encode()
+        # batching/dataset setup while producing bit-identical embeddings. It is
+        # detected lazily and falls back to ``encode([text])`` for other models.
+        self._fast_single_path: Optional[dict[str, Any]] = None
+        self._fast_single_checked = False
+        self._fast_single_disabled = False
         logger.info(
             f"Loaded embedder: {model_name}, quantized={quantized}, device={self.device or 'default'}"
         )
+
+    def _discover_fast_single_path(self) -> Optional[dict[str, Any]]:
+        """Detect a stock SentenceTransformer layout safe for direct inference.
+
+        Only models with a HuggingFace text transformer, CLS pooling and
+        L2 normalization are eligible; prompts/pooling variants or custom
+        loaders stay on the canonical ``encode`` path.
+        """
+        model = self.model
+        if (
+            not isinstance(model, SentenceTransformer)
+            or type(model).__module__.startswith("unittest.")
+            or type(model).__module__.startswith("tests.")
+        ):
+            return None
+        try:
+            modules = list(model.named_children())
+            if len(modules) != 3:
+                return None
+            transformer = modules[0][1]
+            pooling = modules[1][1]
+            normalize = modules[2][1]
+            if getattr(pooling, "pooling_mode", None) != "cls":
+                return None
+            if type(normalize).__name__ != "Normalize":
+                return None
+            inner = getattr(transformer, "model", None)
+            tokenizer = getattr(model, "tokenizer", None)
+            if inner is None or not callable(tokenizer):
+                return None
+            if type(inner).__name__ in {"MagicMock", "Mock"}:
+                return None
+
+            try:
+                forward_params = set(inspect.signature(inner.forward).parameters)
+            except (TypeError, ValueError):
+                forward_params = {"input_ids", "attention_mask", "token_type_ids"}
+            try:
+                import torch
+            except Exception:  # pragma: no cover - optional
+                return None
+            device = getattr(inner, "device", None) or next(
+                inner.parameters(), torch.empty(0)
+            ).device
+            return {
+                "torch": torch,
+                "tokenizer": tokenizer,
+                "inner": inner,
+                "device": device,
+                "forward_params": forward_params,
+                "max_length": int(
+                    self.max_seq_length
+                    or getattr(tokenizer, "model_max_length", 512)
+                    or 512
+                ),
+            }
+        except Exception:
+            return None
+
+    def _encode_single_fast(self, text: str, path: dict[str, Any]) -> np.ndarray:
+        torch = path["torch"]
+        tokenizer = path["tokenizer"]
+        inner = path["inner"]
+        device = path["device"]
+        max_chars = path["max_length"] * 6
+        trimmed = text if len(text) <= max_chars else text[:max_chars]
+        with self.lock:
+            features = tokenizer(
+                trimmed,
+                return_tensors="pt",
+                truncation=True,
+                max_length=path["max_length"],
+                padding=False,
+            )
+            inputs = {
+                key: value.to(device)
+                for key, value in features.items()
+                if key in path["forward_params"]
+            }
+            with torch.inference_mode():
+                output = inner(**inputs, return_dict=True)
+                hidden = getattr(output, "last_hidden_state", None)
+                if hidden is None:
+                    hidden = output[0]
+                attention_mask = inputs.get("attention_mask")
+                if attention_mask is not None:
+                    indices = attention_mask.to(torch.int).argmax(dim=1)
+                    cls = hidden[torch.arange(hidden.shape[0], device=hidden.device), indices]
+                else:
+                    cls = hidden[:, 0]
+                vector = torch.nn.functional.normalize(cls, p=2, dim=1)
+                return cast(
+                    np.ndarray[Any, Any],
+                    vector[0].detach().to("cpu", dtype=torch.float32).numpy(),
+                )
 
     def encode(self, texts: list[str]) -> np.ndarray:
         """Encode texts to embeddings."""
@@ -80,6 +183,16 @@ class Embedder:
 
     def encode_single(self, text: str) -> np.ndarray:
         """Encode single text."""
+        if not self._fast_single_disabled:
+            if not self._fast_single_checked:
+                self._fast_single_path = self._discover_fast_single_path()
+                self._fast_single_checked = True
+            if self._fast_single_path is not None:
+                try:
+                    return self._encode_single_fast(text, self._fast_single_path)
+                except Exception as exc:  # noqa: BLE001 - fall back safely
+                    logger.debug("Fast single embedding path unavailable: %s", exc)
+                    self._fast_single_disabled = True
         result: np.ndarray = self.encode([text])[0]
         return result
 

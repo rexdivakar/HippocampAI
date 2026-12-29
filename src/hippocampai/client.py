@@ -5,6 +5,9 @@ import json
 import logging
 import os
 import socket
+import threading
+import time
+from collections import OrderedDict
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
@@ -232,6 +235,12 @@ class MemoryClient:
         )
 
         # Initialize components
+        self._query_result_cache: OrderedDict[str, tuple[float, list[Any]]] = OrderedDict()
+        self._query_result_cache_lock = threading.RLock()
+        self._query_result_cache_max = max(
+            16, min(int(getattr(self.config, "local_cache_max_entries", 10000)), 2048)
+        )
+        self._query_result_cache_ttl = 60.0
         self.mutation_coordinator: Optional[MemoryMutationCoordinator] = None
         self.lifecycle_store: Optional[LifecycleStateStore] = None
         if getattr(self.config, "enable_mutation_coordination", True):
@@ -1532,6 +1541,154 @@ class MemoryClient:
         )
         return memory
 
+    def _sync_query_cache_key(
+        self,
+        query: str,
+        user_id: str,
+        session_id: Optional[str],
+        k: int,
+        filters: Optional[dict[str, Any]],
+        durable_version: float,
+    ) -> Optional[str]:
+        if durable_version <= 0:
+            return None
+        profile_name = getattr(self.retriever, "profile", "balanced")
+        payload = {
+            "query": query,
+            "user_id": user_id,
+            "session_id": session_id,
+            "k": int(k),
+            "filters": filters or {},
+            "profile": profile_name,
+            "enable_reranking": bool(getattr(self.config, "enable_reranking", True)),
+            "weights": self.config.get_weights(),
+            "version": durable_version,
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode()
+        ).hexdigest()
+        return f"sync-query:{user_id}:{digest}"
+
+    def _sync_query_cache_get(
+        self, key: str, *, user_id: str
+    ) -> Optional[list[RetrievalResult]]:
+        now = time.monotonic()
+        with self._query_result_cache_lock:
+            entry = self._query_result_cache.get(key)
+            if entry is None:
+                return None
+            expires_at, serialized_results = entry
+            if expires_at <= now:
+                self._query_result_cache.pop(key, None)
+                return None
+            self._query_result_cache.move_to_end(key)
+        try:
+            results = [RetrievalResult(**result) for result in serialized_results]
+        except Exception:  # noqa: BLE001 - corrupt cache entry falls through
+            with self._query_result_cache_lock:
+                self._query_result_cache.pop(key, None)
+            return None
+        excluded = self._visibility_excluded_ids(
+            user_id, [result.memory.id for result in results]
+        )
+        if not all(
+            result.memory.user_id == user_id
+            and result.memory.id not in excluded
+            and not result.memory.is_expired()
+            and not result.memory.is_archived
+            and not result.memory.metadata.get("retracted")
+            and not result.memory.metadata.get("quarantined")
+            and not result.memory.metadata.get("lineage_invalid")
+            and result.memory.metadata.get("lineage_status") != "invalid"
+            for result in results
+        ):
+            with self._query_result_cache_lock:
+                self._query_result_cache.pop(key, None)
+            return None
+        if not self._sync_query_cache_live_state_matches(results, user_id=user_id):
+            with self._query_result_cache_lock:
+                self._query_result_cache.pop(key, None)
+            return None
+        return results
+
+    def _sync_query_cache_live_state_matches(
+        self, results: list[RetrievalResult], *, user_id: str
+    ) -> bool:
+        """Re-validate cached hits against current durable Qdrant payload state.
+
+        Write-version keys catch API mutations; this bounded live check also
+        catches lifecycle/expiry payload changes made by maintenance paths or
+        outside the coordinator so cached results never resurrect inactive
+        memories.
+        """
+        qdrant = getattr(self, "qdrant", None)
+        if qdrant is None or not results:
+            return qdrant is not None and not results
+        grouped: dict[str, list[str]] = {}
+        for result in results:
+            try:
+                collection = result.memory.collection_name(
+                    self.config.collection_facts, self.config.collection_prefs
+                )
+            except Exception:  # noqa: BLE001 - unvalidatable hit fails closed
+                return False
+            grouped.setdefault(collection, []).append(result.memory.id)
+        live_payloads: dict[str, dict[str, Any]] = {}
+        try:
+            for collection, ids in grouped.items():
+                points = qdrant.get_many(collection, ids)
+                for point in points:
+                    payload = point.get("payload")
+                    point_id = str(point.get("id") or "")
+                    if point_id and isinstance(payload, dict):
+                        live_payloads[point_id] = payload
+        except Exception:  # noqa: BLE001 - storage unavailable fails closed
+            return False
+        for result in results:
+            memory = result.memory
+            payload = live_payloads.get(memory.id)
+            if (
+                not isinstance(payload, dict)
+                or not is_active_payload(payload)
+                or payload.get("user_id") != user_id
+                or payload.get("user_id") != memory.user_id
+                or payload.get("session_id") != memory.session_id
+            ):
+                return False
+            mem_type = memory.type.value if hasattr(memory.type, "value") else str(memory.type)
+            if str(payload.get("type") or "fact") != mem_type:
+                return False
+            from hippocampai.utils.time import parse_iso_datetime
+
+            live_updated = payload.get("updated_at")
+            if live_updated is not None and parse_iso_datetime(
+                str(live_updated)
+            ) != memory.updated_at:
+                return False
+            live_expires = payload.get("expires_at")
+            cached_expires = memory.expires_at
+            if (live_expires is None) != (cached_expires is None):
+                return False
+            if live_expires is not None and parse_iso_datetime(
+                str(live_expires)
+            ) != parse_iso_datetime(str(cached_expires)):
+                return False
+        return True
+
+    def _sync_query_cache_set(
+        self, key: str, results: list[RetrievalResult], *, version: float
+    ) -> None:
+        try:
+            serialized_results = [result.model_dump(mode="json") for result in results]
+        except Exception:  # noqa: BLE001 - uncacheable results are returned directly
+            return
+        expires_at = time.monotonic() + self._query_result_cache_ttl
+        with self._query_result_cache_lock:
+            self._query_result_cache[key] = (expires_at, serialized_results)
+            self._query_result_cache.move_to_end(key)
+            while len(self._query_result_cache) > self._query_result_cache_max:
+                self._query_result_cache.popitem(last=False)
+
     def recall(
         self,
         query: str,
@@ -1550,16 +1707,29 @@ class MemoryClient:
             k=k,
         )
 
+        durable_version = 0.0
+        query_cache_key: Optional[str] = None
         try:
             # Rebuild BM25 if needed (sync client is single-process; no Redis
             # version check required pass last_write_ts=0.0 so only None-check fires)
             coordinator = getattr(self, "mutation_coordinator", None)
-            durable_version = 0.0
             if coordinator is not None:
                 try:
                     durable_version = float(coordinator.store.get_user_write_version(user_id))
                 except Exception:  # noqa: BLE001
                     durable_version = 0.0
+            query_cache_key = self._sync_query_cache_key(
+                query, user_id, session_id, k, filters, durable_version
+            )
+            if query_cache_key is not None:
+                cached_results = self._sync_query_cache_get(query_cache_key, user_id=user_id)
+                if cached_results is not None:
+                    self.telemetry.end_trace(
+                        trace_id,
+                        status="success",
+                        result={"count": len(cached_results), "k": k, "cache": "hit"},
+                    )
+                    return cached_results[:k]
             if self.retriever.needs_bm25_rebuild(user_id, durable_version):
                 self.telemetry.add_event(trace_id, "bm25_rebuild", status="in_progress")
                 self.retriever.rebuild_bm25(user_id, durable_version)
@@ -1682,6 +1852,10 @@ class MemoryClient:
                 except Exception as prosp_err:
                     logger.warning(f"Prospective memory evaluation failed: {prosp_err}")
 
+            if query_cache_key is not None and durable_version > 0:
+                self._sync_query_cache_set(
+                    query_cache_key, results, version=durable_version
+                )
             return results
         except Exception as e:
             self.telemetry.end_trace(trace_id, status="error", result={"error": str(e)})
@@ -1714,6 +1888,8 @@ class MemoryClient:
             feedback_type=ft,
             query=query,
         )
+        with self._query_result_cache_lock:
+            self._query_result_cache.clear()
         return {
             "memory_id": memory_id,
             "feedback_type": event.feedback_type.value,

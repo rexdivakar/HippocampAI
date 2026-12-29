@@ -103,6 +103,8 @@ def _tenant_token(user_id: str, collection: str) -> str:
 class PersistentLexicalStore:
     """Disk-backed FTS5 lexical index scoped by ``(user_id, collection)``."""
 
+    supports_deferred_search = True
+
     def __init__(
         self,
         db_path: str,
@@ -936,6 +938,7 @@ class PersistentLexicalStore:
         *,
         top_k: int = 100,
         identifiers: Optional[list[str]] = None,
+        include_payload: bool = True,
     ) -> list[dict[str, Any]]:
         """Search one tenant/collection and return ranked candidates with snapshots."""
         limit = max(1, int(top_k))
@@ -1035,6 +1038,19 @@ class PersistentLexicalStore:
             ]
             combined.sort(key=lambda item: (item[1], item[0]), reverse=True)
             selected = combined[:limit]
+            if not include_payload:
+                # Deferred hydration: callers fuse rankings first and fetch only
+                # the bounded finalist payloads in one indexed query.
+                return [
+                    {
+                        "doc_id": doc_id,
+                        "score": float(score),
+                        "text": "",
+                        "payload": None,
+                        "exact": exact_hits.get(doc_id, 0.0),
+                    }
+                    for doc_id, score in selected
+                ]
 
             # Fetch text/payload only for the final bounded page instead of
             # materializing payloads for every FTS candidate row.
