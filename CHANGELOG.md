@@ -109,7 +109,7 @@ All notable changes to HippocampAI. Dates use UTC.
   unique P95 566.8 ms failed 300 ms threshold (recorded). 1M/10M BLOCKED; not a
   production SLA or ingestion/model-quality certification for 100K.
 - **Phase 98 coverage / retrieval quality diagnosis** (PR #142,
-  `FINAL_VERIFY_COMMIT`): 5 meaningful behavioral tests for collaboration,
+  `5370335`): 5 meaningful behavioral tests for collaboration,
   memory health, memory quality, memory operations and tiered storage; fixed
   `StorageTier` lexicographic ordering bug (frozen demotions misclassified as
   promotions) while keeping COLD/FROZEN demotion metadata-only so Semgrep's

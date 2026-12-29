@@ -35,17 +35,17 @@ evaluation, and merges used required checks without admin bypass.
   `main`.
 - Phase 98 coverage additions / tier-order fix / retrieval-quality diagnosis PR
   [#142](https://github.com/rexdivakar/HippocampAI/pull/142) merged as
-  `FINAL_VERIFY_COMMIT` (full hash recorded in final verification evidence).
+  `537033501a73348ac416d019574f8f050f0435d4`.
 - Verified non-secret `.gitleaksignore` fingerprints for the Phase 92/95
   squash-merge false positives are included; no source code changed after the
   final verification commit for certification docs-only PR.
-- Final verification commit/base for this report: `FINAL_VERIFY_COMMIT`.
+- Final verification commit/base for this report: `537033501a73348ac416d019574f8f050f0435d4`.
 - Worktree status at local verification: clean (`git status --porcelain` empty).
 
 ## Local clean-tree verification
 
 - `python scripts/check_docs.py`: all Markdown files and local links/anchors
-  valid (FINAL_DOC_COUNT).
+  valid (246 Markdown files / 719 local links).
 - `python scripts/generate_config_reference.py --check`: configuration
   reference up to date, including Phase 94 `CONTROL_DB_PATH` and Phase 96
   `RERANK_FAST_MAX_LENGTH` (`RERANK_FAST_MAX_LENGTH` default unset); Qdrant +
@@ -89,11 +89,27 @@ evaluation, and merges used required checks without admin bypass.
   `security.yml`. Service containers use version-pinned upstream images
   (`qdrant/qdrant:v1.20.4`, `redis:7.2-alpine`, `postgres:17-alpine`,
   `neo4j:5.26-community` — version tags, not digest pins; unchanged policy).
-- **Final commit CI**: `CI_RUN_SUMMARY`.
-- **Final commit security**: `SECURITY_RUN_SUMMARY`.
-- **Final commit integration**: included in CI required checks above;
-  PostgreSQL/Qdrant/Redis integration tests passed (`INTEGRATION_STATUS`).
-- **Final commit core stack / benchmark gates**: `CORE_AND_BENCH_STATUS`.
+- **Final commit CI**: [CI run 52595979677](https://github.com/rexdivakar/HippocampAI/actions/runs/52595979677)
+  completed **success** on `5370335` (frontend lint/unit/a11y/Playwright/build
+  and npm audit; ruff/mypy; Python 3.11 and 3.12 unit matrices; integration
+  suite; documentation/config/chart validation; wheel/sdist build + clean-venv
+  smoke).
+- **Final commit security**: [Security run 52595979539](https://github.com/rexdivakar/HippocampAI/actions/runs/52595979539)
+  completed **success** on `5370335` (blocking gitleaks history scan,
+  actionlint, Zizmor, pip-audit and Trivy; no leaks), and CodeQL "Push on main"
+  run 52595978230 completed success for actions/python/rust/javascript-typescript.
+- **Final commit integration**: CI Integration job in run 52595979677 completed
+  **success** on `5370335` (real PostgreSQL/Qdrant/Redis integration tests);
+  Phase 94 additionally ran real local PostgreSQL+Qdrant backup/barrier/deletion
+  replay integration and Phase 82/87 suites locally.
+- **Final commit core stack / benchmark gates**: triggered on `5370335` via
+  `workflow_dispatch` and both completed **success**:
+  [Core stack validation run 52597922576](https://github.com/rexdivakar/HippocampAI/actions/runs/52597922576)
+  (Docker Compose core stack build/start, HTTP remember/recall and tenant
+  isolation, Redis-outage readiness, cleanup) and
+  [Benchmark quality gates run 52597926846](https://github.com/rexdivakar/HippocampAI/actions/runs/52597926846)
+  (pinned BEIR SciFact BM25 + native HippocampAI gates and dashboard smoke).
+  Earlier triggered runs on intermediate main commits also passed.
 - **SonarQube**: `workflow_run` after successful main CI (`sonar_scan.yml`)
   selects the exact trusted main commit/CI run, merges unit+integration coverage,
   and enforces `sonar.qualitygate.wait=true` in the Sonar job; it is not a
@@ -103,11 +119,16 @@ evaluation, and merges used required checks without admin bypass.
   `AssertionError` in `tests/test_phase95_cache_context.py`); the other
   new-code conditions passed (`new_coverage` 81.3% >=80, duplicated lines
   1.32% <=3). That violation was removed in the Phase 98 test commit. Latest
-  final-commit run status: `SONAR_STATUS`. Overall combined coverage target
+  final-commit run status: **SUCCESS** — [SonarQube Scan run 52597628035](https://github.com/rexdivakar/HippocampAI/actions/runs/52597628035)
+  completed success on `5370335` (quality gate passed after the Phase 95 test
+  violation fix; no new-code violation). Overall combined coverage target
   >= 85% remains **UNMET** (Phase 91 trusted baseline: unit 32,720/49,738 =
   65.78%, combined unit+integration 33,819/49,738 = 67.99% on `95a5326`;
-  final measured coverage: `FINAL_COVERAGE_STATUS`; Sonar is not used to claim
-  the target passed).
+  final measured coverage on `5370335`: unit 34,271/50,752 = 67.53%,
+  combined unit+integration line union 35,394/50,752 = **69.74%** (+1.75
+  points; Sonar new-code coverage 81.3% >=80 passed on the intermediate main
+  run); overall >=85% remains **UNMET** and Sonar is not used to claim the
+  target passed).
 
 ## Release-readiness updates from verified artifacts
 
@@ -150,7 +171,7 @@ were blocked; delivered work and honest partial outcomes are recorded explicitly
 | 95 Cache / context correctness | Durable cross-worker cache generations (`memory_cache_generations` SQLite/PG), content-version/live payload revalidation on sync/service/Redis cache hits, out-of-band stale-text prevention, hard formatted-output token budgets across SDK/REST/MCP with read-only `assemble_context` tool (PR #138, `d3fa8a8`). | 11 Phase 95 unit tests (stale text, cross-process generation visibility, restore/rollback bumps, concurrent fills/mutations, tokenizer/fallback budgets, REST 400, MCP budget); affected context/MCP/cache/reliability suites pass; ruff/mypy/docs clean. | Tokenizer discovery uses configured client/embedder tokenizer and labels fallback rather than claiming an answer-model tokenizer; Phase 92 unmet targets/blockers unchanged. |
 | 96 Retrieval / ingestion performance | Exact parallel/overlapped harness token accounting, exact semantic/quality ingestion fast paths, lock schema/version caches, thread-local SQLite read-connection reuse for query-time lookups, opt-in `RERANK_FAST_MAX_LENGTH` (default unset after quality regression; PR #139, `59abaf0`). | Clean LongMemEval full default (`a0fb14e`): quality unchanged (R@5 0.9533, complete evidence 0.9106, complete session 0.8936) with ingestion 100.8 vs 79.6 rec/s (+26.6%), P50/P95 81.3/143.9 ms; rejected ceiling-64 run R@5 0.9441 documented. Final clean LoCoMo (`76e4c1c`, `dirty=False`): R@5 0.6120, multi-hop 0.3651, complete evidence 0.5682 (quality FAIL), P95 48.3 ms PASS, ingestion 257.2 rec/s PASS, 0 failures. 8 unit tests + docs/config/gitleaks clean. | LME P95 <=100 ms and ingestion >=200 rec/s remain **UNMET**; LME/LoCoMo quality targets remain **UNMET**; BGE-base/ONNX/sparse/late-interaction ablations no gain/unavailable; no threshold weakened. |
 | 97 Load generators / real tiers | Real local `k6 v2.4.0` + `Locust 2.49.0` scripts/runner for isolated 1K/10K/100K tiers with multi-tenant/multi-worker reads, cold/warm cache scenarios, mixed CRUD, Prometheus cache counters, server CPU/RSS, index lag, disk, recovery and explicit 1M/10M blocked artifacts; fixed async SQLite metadata-pool autocommit deadlock found under mixed load (`auth/db.py`; PR #143, `2f788b8`). | 1K: k6 cold 94.1 rps P95 78.1 ms 0 errors; warm 270.5 rps P95 12.3 ms cache hit 99.45%; Locust mixed 655 req 0 failures P95 200 ms; recovery 269.8 ms; RSS 1.24 GB. 10K: cold 89.5 rps P95 95.9 ms; warm 248.1 rps P95 17.0 ms hit 99.36%; mixed 757 req 0 failures P95 170 ms; recovery 256.5 ms; RSS 1.19 GB. 100K synthetic direct-Qdrant read tier: warm 265.3 rps/99.7% cache hit, Locust read 141.3 rps 0 failures, cold unique P95 566.8 ms failed 300 ms k6 threshold (recorded). 3 load-runner tests + 16 SQLite auth tests + Phase 91 script contracts pass. | 100K is synthetic-vector scale/read evidence (not ingestion/model-quality certification) with cold threshold failure; 1M/10M remain **BLOCKED** with no fabricated metrics; numbers are single-host local, not production capacity SLA. |
-| 98 Coverage / retrieval quality diagnosis | 5 meaningful behavioral tests for collaboration spaces/permissions/conflicts/notifications, memory health, quality, memory operations and tiered storage; fixed real `StorageTier` lexicographic ordering bug misclassifying frozen demotions as promotions; addressed Semgrep high finding by keeping COLD/FROZEN demotion metadata-only so source text is never overwritten before durable restore exists; removed Sonar `python:S5779` assert-in-try violation in Phase 95 concurrency test; retrieval-quality candidate-vs-ranking/NFCorpus/blocker diagnosis (PR #142, `FINAL_VERIFY_COMMIT`). | 5 Phase 98 tests + 16 Phase 95 tests pass; clean retrieval ablations documented (deep depth/profile, BGE-base no gain, multi-hop evidence coverage limits); docs/ruff/mypy/gitleaks clean. | Combined meaningful coverage >=85% remains **UNMET** (Phase 91 baseline 67.99%; final coverage recorded above); LoCoMo/LME quality targets remain **UNMET**; sparse/late-interaction models and official QA/competitor evaluations remain **BLOCKED**. |
+| 98 Coverage / retrieval quality diagnosis | 5 meaningful behavioral tests for collaboration spaces/permissions/conflicts/notifications, memory health, quality, memory operations and tiered storage; fixed real `StorageTier` lexicographic ordering bug misclassifying frozen demotions as promotions; addressed Semgrep high finding by keeping COLD/FROZEN demotion metadata-only so source text is never overwritten before durable restore exists; removed Sonar `python:S5779` assert-in-try violation in Phase 95 concurrency test; retrieval-quality candidate-vs-ranking/NFCorpus/blocker diagnosis (PR #142, `5370335`). | 5 Phase 98 tests + 16 Phase 95 tests pass; clean retrieval ablations documented (deep depth/profile, BGE-base no gain, multi-hop evidence coverage limits); docs/ruff/mypy/gitleaks clean. | Combined meaningful coverage >=85% remains **UNMET** (Phase 91 baseline 67.99%; final coverage recorded above); LoCoMo/LME quality targets remain **UNMET**; sparse/late-interaction models and official QA/competitor evaluations remain **BLOCKED**. |
 | 93 Final certification | This report, README/docs/config/changelog updates from verified manifest artifacts, CI stale-metric check, final clean-commit verification. | Local docs/config/chart/tests/lint checks plus final-commit CI/security/integration/Core stack/Sonar and branch-protection verification recorded above. | Same unchanged unmet targets/blockers above; Phases 90–92 and 96–98 performance/reliability/coverage/quality goals are honestly partial, not claimed fully passed. |
 
 ## Blocked external evaluations (no scores claimed)
