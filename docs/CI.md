@@ -69,6 +69,7 @@ mypy src --ignore-missing-imports
 pytest tests/ -m "not integration and not benchmark" -q --timeout=60
 
 # Actual BEIR SciFact BM25 sanity gate (needs full local SciFact export)
+python -m bench.generate_readme_charts --check  # manifest-driven charts/tables stale check
 python -m bench.eval.run_beir --path /data/scifact --engine bm25_sparse \
   --cutoffs 1,5,10 --stats-samples 50 --result-label adapted \
   --fairness-track A_controlled_retrieval --output /tmp/beir_scifact
