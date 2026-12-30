@@ -255,8 +255,8 @@ AutoGen) remain lazy-imported and are installed separately as documented in
   when single-owner SQLite jobs are used).
 - `hippocampai-metadata` (`python -m hippocampai.deployment`) exposes `profile`,
   `status`, `migrate`, `rollback`, `backup`, `restore` for SQLite metadata and
-  PostgreSQL migration tracking. See `docs/PHASE4_DEPLOYMENT_PACKAGING.md` and
-  `docs/BACKUP_RECOVERY.md`.
+  PostgreSQL migration tracking. See [Deployment](DEPLOYMENT.md) and
+  [Backup and recovery](BACKUP_RECOVERY.md).
 
 ## Migration Guide
 

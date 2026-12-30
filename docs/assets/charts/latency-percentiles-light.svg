@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="1030" viewBox="0 0 460 1030" role="img" aria-labelledby="chart-title chart-desc" data-theme="light" style="max-width:100%;height:auto">
+<title id="chart-title">Retrieval latency — P50 / P95 / P99 (ms, lower is better)</title>
+<desc id="chart-desc">Full-dataset retrieval latency at P50, P95 and P99 in milliseconds for native engine and BM25 control on four datasets; lower is better.</desc>
+<rect width="460" height="1030" fill="#FFFFFF"/>
+<text x="18.0" y="30.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="17" fill="#0F172A" font-weight="700">Retrieval latency — P50 / P95 / P99 (ms,</text>
+<text x="18.0" y="52.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="17" fill="#0F172A" font-weight="700">lower is better)</text>
+<text x="18.0" y="76.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">Full-dataset retrieval evaluation · commit 08cf295 · local</text>
+<text x="18.0" y="92.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">Apple M2 Pro 16 GB · Qdrant 1.20.4 · retrieval-only adapted</text>
+<text x="18.0" y="108.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">· lower is better</text>
+<rect x="18.0" y="118.0" width="10.0" height="10.0" fill="#1D4ED8" rx="2"/>
+<text x="34.0" y="127.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#0F172A">HippocampAI native</text>
+<rect x="177.6" y="118.0" width="10.0" height="10.0" fill="#0F766E" rx="2"/>
+<text x="193.6" y="127.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#0F172A">BM25 sparse control</text>
+<rect x="18.0" y="142.0" width="424.0" height="176.0" fill="#F8FAFC" rx="10" stroke="#CBD5E1" stroke-width="1"/>
+<text x="30.0" y="162.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#0F172A" font-weight="700">LongMemEval-S · full 500 questions</text>
+<line x1="62.0" y1="284.0" x2="430.0" y2="284.0" stroke="#E2E8F0" stroke-width="1"/>
+<text x="55.0" y="288.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">0</text>
+<line x1="62.0" y1="258.5" x2="430.0" y2="258.5" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="262.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">50</text>
+<line x1="62.0" y1="233.0" x2="430.0" y2="233.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="237.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">100</text>
+<line x1="62.0" y1="207.5" x2="430.0" y2="207.5" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="211.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">150</text>
+<line x1="62.0" y1="182.0" x2="430.0" y2="182.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="186.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">200</text>
+<text x="55.0" y="174.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569">ms</text>
+<rect x="97.8" y="239.6" width="24.0" height="44.4" fill="#1D4ED8" rx="2"/>
+<line x1="109.8" y1="240.8" x2="109.8" y2="238.0" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="106.8" y1="240.8" x2="112.8" y2="240.8" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="106.8" y1="238.0" x2="112.8" y2="238.0" stroke="#0F172A" stroke-width="1.1"/>
+<rect x="124.8" y="279.7" width="24.0" height="4.3" fill="#0F766E" rx="2"/>
+<line x1="136.8" y1="279.7" x2="136.8" y2="279.7" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="133.8" y1="279.7" x2="139.8" y2="279.7" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="133.8" y1="279.7" x2="139.8" y2="279.7" stroke="#0F172A" stroke-width="1.1"/>
+<text x="123.3" y="300.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">P50</text>
+<rect x="220.5" y="205.9" width="24.0" height="78.1" fill="#1D4ED8" rx="2"/>
+<line x1="232.5" y1="211.9" x2="232.5" y2="199.7" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="229.5" y1="211.9" x2="235.5" y2="211.9" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="229.5" y1="199.7" x2="235.5" y2="199.7" stroke="#0F172A" stroke-width="1.1"/>
+<rect x="247.5" y="279.3" width="24.0" height="4.7" fill="#0F766E" rx="2"/>
+<line x1="259.5" y1="279.4" x2="259.5" y2="279.3" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="256.5" y1="279.4" x2="262.5" y2="279.4" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="256.5" y1="279.3" x2="262.5" y2="279.3" stroke="#0F172A" stroke-width="1.1"/>
+<text x="246.0" y="300.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">P95</text>
+<rect x="343.2" y="183.3" width="24.0" height="100.7" fill="#1D4ED8" rx="2"/>
+<line x1="355.2" y1="193.3" x2="355.2" y2="182.0" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="352.2" y1="193.3" x2="358.2" y2="193.3" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="352.2" y1="182.0" x2="358.2" y2="182.0" stroke="#0F172A" stroke-width="1.1"/>
+<rect x="370.2" y="278.6" width="24.0" height="5.4" fill="#0F766E" rx="2"/>
+<line x1="382.2" y1="279.2" x2="382.2" y2="270.8" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="379.2" y1="279.2" x2="385.2" y2="279.2" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="379.2" y1="270.8" x2="385.2" y2="270.8" stroke="#0F172A" stroke-width="1.1"/>
+<text x="368.7" y="300.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">P99</text>
+<rect x="18.0" y="330.0" width="424.0" height="176.0" fill="#F8FAFC" rx="10" stroke="#CBD5E1" stroke-width="1"/>
+<text x="30.0" y="350.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#0F172A" font-weight="700">LoCoMo · 10 conversations / 1,986 QA</text>
+<line x1="62.0" y1="472.0" x2="430.0" y2="472.0" stroke="#E2E8F0" stroke-width="1"/>
+<text x="55.0" y="476.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">0</text>
+<line x1="62.0" y1="446.5" x2="430.0" y2="446.5" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="450.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">25</text>
+<line x1="62.0" y1="421.0" x2="430.0" y2="421.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="425.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">50</text>
+<line x1="62.0" y1="395.5" x2="430.0" y2="395.5" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="399.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">75</text>
+<line x1="62.0" y1="370.0" x2="430.0" y2="370.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="374.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">100</text>
+<text x="55.0" y="362.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569">ms</text>
+<rect x="97.8" y="437.5" width="24.0" height="34.5" fill="#1D4ED8" rx="2"/>
+<line x1="109.8" y1="438.5" x2="109.8" y2="436.3" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="106.8" y1="438.5" x2="112.8" y2="438.5" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="106.8" y1="436.3" x2="112.8" y2="436.3" stroke="#0F172A" stroke-width="1.1"/>
+<rect x="124.8" y="467.5" width="24.0" height="4.5" fill="#0F766E" rx="2"/>
+<line x1="136.8" y1="467.5" x2="136.8" y2="467.4" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="133.8" y1="467.5" x2="139.8" y2="467.5" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="133.8" y1="467.4" x2="139.8" y2="467.4" stroke="#0F172A" stroke-width="1.1"/>
+<text x="123.3" y="488.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">P50</text>
+<rect x="220.5" y="422.9" width="24.0" height="49.1" fill="#1D4ED8" rx="2"/>
+<line x1="232.5" y1="425.7" x2="232.5" y2="419.2" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="229.5" y1="425.7" x2="235.5" y2="425.7" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="229.5" y1="419.2" x2="235.5" y2="419.2" stroke="#0F172A" stroke-width="1.1"/>
+<rect x="247.5" y="466.6" width="24.0" height="5.4" fill="#0F766E" rx="2"/>
+<line x1="259.5" y1="466.7" x2="259.5" y2="466.6" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="256.5" y1="466.7" x2="262.5" y2="466.7" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="256.5" y1="466.6" x2="262.5" y2="466.6" stroke="#0F172A" stroke-width="1.1"/>
+<text x="246.0" y="488.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">P95</text>
+<rect x="343.2" y="390.4" width="24.0" height="81.6" fill="#1D4ED8" rx="2"/>
+<line x1="355.2" y1="394.5" x2="355.2" y2="371.9" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="352.2" y1="394.5" x2="358.2" y2="394.5" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="352.2" y1="371.9" x2="358.2" y2="371.9" stroke="#0F172A" stroke-width="1.1"/>
+<rect x="370.2" y="466.3" width="24.0" height="5.7" fill="#0F766E" rx="2"/>
+<line x1="382.2" y1="466.4" x2="382.2" y2="466.1" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="379.2" y1="466.4" x2="385.2" y2="466.4" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="379.2" y1="466.1" x2="385.2" y2="466.1" stroke="#0F172A" stroke-width="1.1"/>
+<text x="368.7" y="488.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">P99</text>
+<rect x="18.0" y="518.0" width="424.0" height="176.0" fill="#F8FAFC" rx="10" stroke="#CBD5E1" stroke-width="1"/>
+<text x="30.0" y="538.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#0F172A" font-weight="700">BEIR SciFact · 5,183 docs / 300 queries</text>
+<line x1="62.0" y1="660.0" x2="430.0" y2="660.0" stroke="#E2E8F0" stroke-width="1"/>
+<text x="55.0" y="664.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">0</text>
+<line x1="62.0" y1="626.0" x2="430.0" y2="626.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="630.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">100</text>
+<line x1="62.0" y1="592.0" x2="430.0" y2="592.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="596.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">200</text>
+<line x1="62.0" y1="558.0" x2="430.0" y2="558.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="562.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">300</text>
+<text x="55.0" y="550.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569">ms</text>
+<rect x="97.8" y="641.6" width="24.0" height="18.4" fill="#1D4ED8" rx="2"/>
+<line x1="109.8" y1="642.1" x2="109.8" y2="641.0" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="106.8" y1="642.1" x2="112.8" y2="642.1" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="106.8" y1="641.0" x2="112.8" y2="641.0" stroke="#0F172A" stroke-width="1.1"/>
+<rect x="124.8" y="603.5" width="24.0" height="56.5" fill="#0F766E" rx="2"/>
+<line x1="136.8" y1="603.7" x2="136.8" y2="603.4" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="133.8" y1="603.7" x2="139.8" y2="603.7" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="133.8" y1="603.4" x2="139.8" y2="603.4" stroke="#0F172A" stroke-width="1.1"/>
+<text x="123.3" y="676.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">P50</text>
+<rect x="220.5" y="635.5" width="24.0" height="24.5" fill="#1D4ED8" rx="2"/>
+<line x1="232.5" y1="636.8" x2="232.5" y2="634.9" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="229.5" y1="636.8" x2="235.5" y2="636.8" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="229.5" y1="634.9" x2="235.5" y2="634.9" stroke="#0F172A" stroke-width="1.1"/>
+<rect x="247.5" y="599.6" width="24.0" height="60.4" fill="#0F766E" rx="2"/>
+<line x1="259.5" y1="600.7" x2="259.5" y2="562.2" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="256.5" y1="600.7" x2="262.5" y2="600.7" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="256.5" y1="562.2" x2="262.5" y2="562.2" stroke="#0F172A" stroke-width="1.1"/>
+<text x="246.0" y="676.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">P95</text>
+<rect x="343.2" y="615.9" width="24.0" height="44.1" fill="#1D4ED8" rx="2"/>
+<line x1="355.2" y1="634.9" x2="355.2" y2="558.0" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="352.2" y1="634.9" x2="358.2" y2="634.9" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="352.2" y1="558.0" x2="358.2" y2="558.0" stroke="#0F172A" stroke-width="1.1"/>
+<rect x="370.2" y="559.7" width="24.0" height="100.3" fill="#0F766E" rx="2"/>
+<line x1="382.2" y1="561.9" x2="382.2" y2="558.0" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="379.2" y1="561.9" x2="385.2" y2="561.9" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="379.2" y1="558.0" x2="385.2" y2="558.0" stroke="#0F172A" stroke-width="1.1"/>
+<text x="368.7" y="676.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">P99</text>
+<rect x="18.0" y="706.0" width="424.0" height="176.0" fill="#F8FAFC" rx="10" stroke="#CBD5E1" stroke-width="1"/>
+<text x="30.0" y="726.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#0F172A" font-weight="700">BEIR NFCorpus · 3,633 docs / 323 queries</text>
+<line x1="62.0" y1="848.0" x2="430.0" y2="848.0" stroke="#E2E8F0" stroke-width="1"/>
+<text x="55.0" y="852.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">0</text>
+<line x1="62.0" y1="814.0" x2="430.0" y2="814.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="818.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">50</text>
+<line x1="62.0" y1="780.0" x2="430.0" y2="780.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="784.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">100</text>
+<line x1="62.0" y1="746.0" x2="430.0" y2="746.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="55.0" y="750.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569" text-anchor="end">150</text>
+<text x="55.0" y="738.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569">ms</text>
+<rect x="97.8" y="820.7" width="24.0" height="27.3" fill="#1D4ED8" rx="2"/>
+<line x1="109.8" y1="823.5" x2="109.8" y2="819.4" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="106.8" y1="823.5" x2="112.8" y2="823.5" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="106.8" y1="819.4" x2="112.8" y2="819.4" stroke="#0F172A" stroke-width="1.1"/>
+<rect x="124.8" y="767.4" width="24.0" height="80.6" fill="#0F766E" rx="2"/>
+<line x1="136.8" y1="767.8" x2="136.8" y2="767.2" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="133.8" y1="767.8" x2="139.8" y2="767.8" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="133.8" y1="767.2" x2="139.8" y2="767.2" stroke="#0F172A" stroke-width="1.1"/>
+<text x="123.3" y="864.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">P50</text>
+<rect x="220.5" y="807.6" width="24.0" height="40.4" fill="#1D4ED8" rx="2"/>
+<line x1="232.5" y1="809.4" x2="232.5" y2="779.1" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="229.5" y1="809.4" x2="235.5" y2="809.4" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="229.5" y1="779.1" x2="235.5" y2="779.1" stroke="#0F172A" stroke-width="1.1"/>
+<rect x="247.5" y="763.9" width="24.0" height="84.1" fill="#0F766E" rx="2"/>
+<line x1="259.5" y1="764.6" x2="259.5" y2="763.1" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="256.5" y1="764.6" x2="262.5" y2="764.6" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="256.5" y1="763.1" x2="262.5" y2="763.1" stroke="#0F172A" stroke-width="1.1"/>
+<text x="246.0" y="864.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">P95</text>
+<rect x="343.2" y="751.0" width="24.0" height="97.0" fill="#1D4ED8" rx="2"/>
+<line x1="355.2" y1="778.1" x2="355.2" y2="746.0" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="352.2" y1="778.1" x2="358.2" y2="778.1" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="352.2" y1="746.0" x2="358.2" y2="746.0" stroke="#0F172A" stroke-width="1.1"/>
+<rect x="370.2" y="755.7" width="24.0" height="92.3" fill="#0F766E" rx="2"/>
+<line x1="382.2" y1="762.5" x2="382.2" y2="746.0" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="379.2" y1="762.5" x2="385.2" y2="762.5" stroke="#0F172A" stroke-width="1.1"/>
+<line x1="379.2" y1="746.0" x2="385.2" y2="746.0" stroke="#0F172A" stroke-width="1.1"/>
+<text x="368.7" y="864.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" text-anchor="middle">P99</text>
+<text x="18.0" y="934.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">Lower is better. Each dataset panel has its own zero-based</text>
+<text x="18.0" y="950.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">millisecond scale; P95 whiskers are 95% bootstrap CIs where</text>
+<text x="18.0" y="966.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">available.</text>
+<text x="18.0" y="982.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">Conditions: single local host, fresh disposable Qdrant</text>
+<text x="18.0" y="998.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">storage and SQLite state per run, batch 128, LLM disabled;</text>
+<text x="18.0" y="1014.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">latency is hardware-dependent and not a universal guarantee.</text>
+</svg>

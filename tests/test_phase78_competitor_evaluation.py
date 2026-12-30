@@ -19,10 +19,10 @@ REQUIRED = {
 
 def test_phase78_probe_artifacts_cover_required_engines_and_match_cli():
     status = json.loads(
-        (ROOT / "docs/benchmarks/phase62-70-certification/competitors/engine_status.json").read_text()
+        (ROOT / "docs/archive/benchmarks/phase62-70-certification/competitors/engine_status.json").read_text()
     )
     protocol = json.loads(
-        (ROOT / "docs/benchmarks/phase62-70-certification/competitors/protocol.json").read_text()
+        (ROOT / "docs/archive/benchmarks/phase62-70-certification/competitors/protocol.json").read_text()
     )
     assert REQUIRED <= set(status)
     assert protocol["claims"]["real_competitor_scores_claimed_locally"] is False
@@ -37,7 +37,7 @@ def test_phase78_probe_artifacts_cover_required_engines_and_match_cli():
             assert info["status"] == "BLOCKED"
             assert info["adapter_status"] == "blocked_unverified"
             assert info["available"] is False
-    doc = (ROOT / "docs/PHASE78_COMPETITOR_EVALUATION.md").read_text()
+    doc = (ROOT / "docs/archive/engineering/PHASE78_COMPETITOR_EVALUATION.md").read_text()
     assert "No competitor scores" in doc.replace("no competitor scores", "No competitor scores")
     assert "engine_status.json" in doc
     assert "MemOS" in doc and "Supermemory" in doc

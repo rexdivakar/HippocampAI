@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="816" viewBox="0 0 460 816" role="img" aria-labelledby="chart-title chart-desc" data-theme="light" style="max-width:100%;height:auto">
+<title id="chart-title">Ingestion throughput — actual memory ingestion vs sparse lexical control</title>
+<desc id="chart-desc">Separate zero-based horizontal scales comparing native HippocampAI memory ingestion and sparse BM25 lexical indexing across four datasets.</desc>
+<rect width="460" height="816" fill="#FFFFFF"/>
+<text x="18.0" y="30.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="17" fill="#0F172A" font-weight="700">Ingestion throughput — actual memory</text>
+<text x="18.0" y="52.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="17" fill="#0F172A" font-weight="700">ingestion vs sparse lexical control</text>
+<text x="18.0" y="76.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">Full-dataset retrieval evaluation · commit 08cf295 ·</text>
+<text x="18.0" y="92.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">separate panels and scales · higher is better · actual</text>
+<text x="18.0" y="108.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">memory ingestion is not sparse lexical indexing</text>
+<rect x="18.0" y="118.0" width="10.0" height="10.0" fill="#1D4ED8" rx="2"/>
+<text x="34.0" y="127.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#0F172A">Native ingestion</text>
+<rect x="163.2" y="118.0" width="10.0" height="10.0" fill="#0F766E" rx="2"/>
+<text x="179.2" y="127.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#0F172A">BM25 lexical control</text>
+<polygon points="342.2,119.0 347.2,124.0 342.2,129.0 337.2,124.0" fill="#B45309"/>
+<text x="353.2" y="127.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#0F172A">Target</text>
+<rect x="18.0" y="142.0" width="424.0" height="246.0" fill="#F8FAFC" rx="10" stroke="#CBD5E1" stroke-width="1"/>
+<text x="30.0" y="162.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#0F172A" font-weight="700">Native engine — actual memory ingestion (records/sec)</text>
+<text x="30.0" y="180.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">Embedding + lifecycle + durable writes · scale 0–300</text>
+<line x1="150.0" y1="208.0" x2="150.0" y2="368.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="150.0" y="380.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="middle">0</text>
+<line x1="242.0" y1="208.0" x2="242.0" y2="368.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="242.0" y="380.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="middle">100</text>
+<line x1="334.0" y1="208.0" x2="334.0" y2="368.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="334.0" y="380.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="middle">200</text>
+<line x1="426.0" y1="208.0" x2="426.0" y2="368.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="426.0" y="380.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="middle">300</text>
+<text x="30.0" y="228.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13" fill="#0F172A" font-weight="600">LongMemEval-S</text>
+<line x1="242.0" y1="213.0" x2="242.0" y2="239.0" stroke="#B45309" stroke-width="1.5" stroke-dasharray="4,3"/>
+<polygon points="242.0,207.5 245.5,211.0 242.0,214.5 238.5,211.0" fill="#B45309"/>
+<rect x="150.0" y="217.0" width="73.3" height="18.0" fill="#1D4ED8" rx="2"/>
+<text x="226.3" y="247.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" font-weight="600" text-anchor="end">79.6</text>
+<text x="30.0" y="268.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13" fill="#0F172A" font-weight="600">LoCoMo</text>
+<line x1="380.0" y1="253.0" x2="380.0" y2="279.0" stroke="#B45309" stroke-width="1.5" stroke-dasharray="4,3"/>
+<polygon points="380.0,247.5 383.5,251.0 380.0,254.5 376.5,251.0" fill="#B45309"/>
+<rect x="150.0" y="257.0" width="238.8" height="18.0" fill="#1D4ED8" rx="2"/>
+<text x="391.8" y="287.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" font-weight="600" text-anchor="end">259.6</text>
+<text x="30.0" y="308.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13" fill="#0F172A" font-weight="600">BEIR SciFact</text>
+<rect x="150.0" y="297.0" width="34.7" height="18.0" fill="#1D4ED8" rx="2"/>
+<text x="189.7" y="310.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" font-weight="600">37.7</text>
+<text x="30.0" y="348.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13" fill="#0F172A" font-weight="600">BEIR NFCorpus</text>
+<rect x="150.0" y="337.0" width="34.9" height="18.0" fill="#1D4ED8" rx="2"/>
+<text x="189.9" y="350.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" font-weight="600">37.9</text>
+<rect x="18.0" y="400.0" width="424.0" height="246.0" fill="#F8FAFC" rx="10" stroke="#CBD5E1" stroke-width="1"/>
+<text x="30.0" y="420.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#0F172A" font-weight="700">BM25 sparse control — lexical indexing only (records/sec)</text>
+<text x="30.0" y="438.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">Raw lexical indexing only · scale 0–300k</text>
+<line x1="150.0" y1="466.0" x2="150.0" y2="626.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="150.0" y="638.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="middle">0</text>
+<line x1="242.0" y1="466.0" x2="242.0" y2="626.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="242.0" y="638.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="middle">100k</text>
+<line x1="334.0" y1="466.0" x2="334.0" y2="626.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="334.0" y="638.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="middle">200k</text>
+<line x1="426.0" y1="466.0" x2="426.0" y2="626.0" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="426.0" y="638.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#475569" text-anchor="middle">300k</text>
+<text x="30.0" y="486.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13" fill="#0F172A" font-weight="600">LongMemEval-S</text>
+<rect x="150.0" y="475.0" width="5.1" height="18.0" fill="#0F766E" rx="2"/>
+<text x="160.1" y="488.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" font-weight="600">5551.5</text>
+<text x="30.0" y="526.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13" fill="#0F172A" font-weight="600">LoCoMo</text>
+<rect x="150.0" y="515.0" width="194.5" height="18.0" fill="#0F766E" rx="2"/>
+<text x="349.5" y="528.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" font-weight="600">211387.9</text>
+<text x="30.0" y="566.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13" fill="#0F172A" font-weight="600">BEIR SciFact</text>
+<rect x="150.0" y="555.0" width="35.3" height="18.0" fill="#0F766E" rx="2"/>
+<text x="190.3" y="568.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" font-weight="600">38395.5</text>
+<text x="30.0" y="606.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="13" fill="#0F172A" font-weight="600">BEIR NFCorpus</text>
+<rect x="150.0" y="595.0" width="34.5" height="18.0" fill="#0F766E" rx="2"/>
+<text x="189.5" y="608.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#0F172A" font-weight="600">37531.1</text>
+<text x="18.0" y="704.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">Zero-based bars; the two panels use different linear scales.</text>
+<text x="18.0" y="720.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">Native ingestion includes embedding, memory lifecycle, graph</text>
+<text x="18.0" y="736.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">and durable ledger writes; BM25 indexes raw text only.</text>
+<text x="18.0" y="752.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">The 100K synthetic read-scale tier is shown only in the</text>
+<text x="18.0" y="768.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">scalability chart and is not memory ingestion evidence.</text>
+<text x="18.0" y="784.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">Performance targets are plotted only where defined for the</text>
+<text x="18.0" y="800.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#475569">native engine; unmet targets remain FAIL in the gates table.</text>
+</svg>

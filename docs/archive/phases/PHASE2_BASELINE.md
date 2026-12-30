@@ -9,7 +9,7 @@
 
 Current benchmark publications use actual datasets only:
 [`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](PHASE26_BENCHMARK_CERTIFICATION.md)
-and [`docs/benchmarks/phase26-certification/`](../../benchmarks/phase26-certification).
+and [`docs/benchmarks/phase26-certification/`](../benchmarks/phase26-certification).
 
 The guarded runner `bench/run_isolated_baseline.py` remains available for
 internal smoke checks (requires `BASELINE_ALLOW_REMOTE=1` for non-loopback

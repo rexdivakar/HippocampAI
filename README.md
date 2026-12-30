@@ -1,188 +1,154 @@
 # HippocampAI
 
-**Self-hosted long-term memory for AI agents and applications.** HippocampAI
-combines hybrid retrieval, typed memory, lifecycle/truth-maintenance and durable
-storage behind a Python SDK, REST API and MCP server.
+![HippocampAI — Persistent Memory for Intelligent AI Agents](docs/assets/brand/banner.svg)
+
+**Self-hosted persistent memory for AI agents and applications.** Hybrid
+retrieval, typed memory, truth maintenance, temporal facts and durable storage
+behind a Python SDK, REST API, MCP server and React dashboard.
 
 [![PyPI version](https://badge.fury.io/py/hippocampai.svg)](https://pypi.org/project/hippocampai/)
 [![Python versions](https://img.shields.io/pypi/pyversions/hippocampai.svg)](https://pypi.org/project/hippocampai/)
-[![Downloads](https://pepy.tech/badge/hippocampai)](https://pepy.tech/project/hippocampai)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/rexdivakar/HippocampAI/ci.yml?branch=main&label=CI)](https://github.com/rexdivakar/HippocampAI/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-index-brightgreen.svg)](docs/README.md)
+[![Downloads](https://pepy.tech/badge/hippocampai)](https://pepy.tech/project/hippocampai)
 
-## Quickstart (SDK, ~2 minutes)
+## Benchmark highlights
 
-**Prerequisites:** Python 3.11+, a reachable Qdrant server, and network access
-(or a local Hugging Face cache) for first-run model downloads. Optional Redis,
-PostgreSQL and an LLM provider are not required for local SDK use.
+**Full-dataset retrieval evaluation** at clean commit `08cf295` (HippocampAI
+0.6.1, Apple M2 Pro 16 GB, Qdrant 1.20.4, `LLM_PROVIDER=none`, retrieval-only
+adapted protocol, no QA judge). LongMemEval-S, LoCoMo and BEIR SciFact/NFCorpus
+gate outcomes are **17 PASS / 13 FAIL**; unmet targets remain visible.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/charts/retrieval-quality-dark.svg">
+  <img src="docs/assets/charts/retrieval-quality-light.svg" alt="Grouped zero-based bars of Recall@5, Recall@10 and Recall@20 for HippocampAI native engine and BM25 sparse control across LongMemEval-S, LoCoMo, BEIR SciFact and BEIR NFCorpus." width="720">
+</picture>
+
+<!-- BENCHMARK_HIGHLIGHTS_TABLE_START -->
+| Dataset | Engine | Recall@5 | Recall@20 | P95 latency (ms) | Ingestion (records/s) |
+| --- | --- | --- | --- | --- | --- |
+| LongMemEval-S | HippocampAI native engine | 0.9533 | 0.9935 | 153.0 | 79.6 |
+| LongMemEval-S | BM25 sparse control | 0.9180 | 0.9809 | 9.2 | 5551.5 |
+| LoCoMo | HippocampAI native engine | 0.6178 | 0.6920 | 48.1 | 259.6 |
+| LoCoMo | BM25 sparse control | 0.4853 | 0.6358 | 5.3 | 211387.9 |
+<!-- BENCHMARK_HIGHLIGHTS_TABLE_END -->
+
+Artifacts record commit/version, dataset checksums, timestamp, hardware/OS,
+models, DB versions, retrieval config, token budgets, protocol, counts, failures,
+repeated runs and 95% CIs. Official QA, LongMemEval-M, competitors and 1M/10M
+tiers are **BLOCKED**; 1K/10K and synthetic 100K read-scale tiers are separate.
+Details: [Benchmarks](docs/benchmarks.md) · [Methodology](docs/benchmarks/METHODOLOGY.md).
+
+## Quickstart
+
+**Prerequisites:** Python 3.11+ and local Qdrant; no LLM, Redis or PostgreSQL is
+required for local SDK use.
 
 ```bash
 pip install hippocampai
-docker run -d --name qdrant -p 6333:6333 qdrant/qdrant
+docker run -d --name hippocampai-qdrant \
+  -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 \
+  qdrant/qdrant:v1.20.4@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439
+export LLM_PROVIDER=none
 ```
 
 ```python
 from hippocampai import MemoryClient
 
-client = MemoryClient(qdrant_url="http://localhost:6333")
-
+# Reads Qdrant URL and settings from the environment; explicit override below.
+client = MemoryClient(qdrant_url="http://127.0.0.1:6333")
 memory = client.remember(
     "Alice prefers oat milk and works remotely on Tuesdays",
     user_id="alice",
     type="preference",
 )
-results = client.recall("Alice's work and coffee preferences", user_id="alice", k=5)
-print(results[0].memory.text, results[0].score)
+results = client.recall(
+    "Where does Alice work and what does she drink?",
+    user_id="alice",
+    k=5,
+)
+if results:
+    top = results[0]
+    print(f"Found {len(results)} memories; top score {top.score:.3f}: {top.memory.text}")
+else:
+    print("No memories found")
 ```
 
-**First-run downloads:** the default embedding model
-(`BAAI/bge-small-en-v1.5`) and cross-encoder reranker
-(`cross-encoder/ms-marco-MiniLM-L-6-v2`) are downloaded from Hugging Face on
-first use unless already cached. Configure `EMBED_MODEL`/`RERANKER_MODEL`, or
-set `ENABLE_RERANKING=false` to skip the reranker. Set `LLM_PROVIDER=none` for
-retrieval-only operation without any LLM service.
-
-See the [Quickstart guide](docs/QUICKSTART.md) for REST API, MCP and remote-mode
-startup, and [Troubleshooting](docs/TROUBLESHOOTING.md) for common setup issues.
+**First-run downloads:** the embedding (`BAAI/bge-small-en-v1.5`) and reranker
+(`cross-encoder/ms-marco-MiniLM-L-6-v2`) models are downloaded from Hugging Face
+on first use unless cached. `LLM_PROVIDER=none` disables LLM calls but not these
+downloads; set `ENABLE_RERANKING=false` or override `EMBED_MODEL`/`RERANKER_MODEL`.
+See [Quickstart](docs/QUICKSTART.md) and [Troubleshooting](docs/TROUBLESHOOTING.md).
 
 ## Core capabilities
 
-- **Hybrid retrieval:** dense vectors + persistent SQLite FTS5/BM25 + RRF fusion
-  + cross-encoder reranking, with query planning, multi-hop expansion, temporal
-  matching and bounded candidate limits.
-- **Typed long-term memory:** facts, preferences, goals, habits, events and
-  context, with importance scoring/decay, deduplication, TTL/retention policies
-  and evidence-preserving consolidation.
-- **Truth maintenance and history:** contradiction detection, retraction,
-  bi-temporal fact queries, user-scoped isolation and staged deletion /
-  hard-forget workflows with tombstones.
-- **Durable consistency and recovery:** mutation outbox/replay, optimistic
-  versions and idempotency keys (SQLite or PostgreSQL), backup/restore
-  validation, job leases/fencing and hidden-appended child-span indexing
-  (opt-in; disabled by default).
-- **Sessions, graph and context:** conversation sessions/summaries, knowledge
-  graph links, token-budgeted context assembly and relevance feedback.
-- **Self-hosted platform APIs:** FastAPI REST API with auth/tenant scoping and
-  rate limits, async Python client, MCP server, multi-agent collaboration and
-  React operations dashboard.
-- **Observability and deployment modes:** Prometheus metrics, OTLP trace/metrics
-  export, structured logs with redaction, and embedded, standalone or
-  distributed PostgreSQL/Redis deployments.
+- **Hybrid retrieval:** dense vectors + SQLite FTS5/BM25, RRF fusion, cross-encoder reranking, query planning, bounded multi-hop/temporal matching and token-budgeted context.
+- **Typed memory & lifecycle:** facts, preferences, goals, habits, events and context with importance/decay, dedup, TTL/retention and consolidation.
+- **Truth maintenance & history:** contradiction detection/retraction, bi-temporal facts, tenant isolation and tombstoned hard-forget workflows.
+- **Durable consistency:** outbox/replay, versions, idempotency, job leases/fencing, backup/restore validation and optional PostgreSQL/Redis.
+- **Sessions, graph & context:** sessions, graph links, collaboration, prospective/procedural memory, feedback and token-budgeted context packs.
+- **Platform interfaces:** sync/async SDK, FastAPI REST API with auth/rate limits, MCP server, framework adapters and React dashboard with metrics/OTLP.
 
-## Architecture
+## Architecture overview
 
-```mermaid
-flowchart LR
-    Apps["Apps, agents and MCP hosts"] --> SDK["Python SDK / Async SDK"]
-    Apps --> API["FastAPI REST API"]
-    API --> SDK
-    Dashboard["React dashboard"] --> API
-    SDK --> Retrieval["Hybrid retrieval<br/>vector + BM25/FTS5 + RRF + rerank"]
-    SDK --> Lifecycle["Memory lifecycle, TMS, graph, sessions"]
-    SDK -. optional cache .-> Redis[("Redis")]
-    Retrieval --> Qdrant[("Qdrant vectors")]
-    Retrieval --> Lexical[("SQLite lexical/state")]
-    Lifecycle --> Meta[("SQLite or PostgreSQL<br/>metadata, outbox, jobs")]
-    Lifecycle --> Qdrant
-    Workers["SQLite jobs / Celery / RQ workers"] --> Meta
-    SDK -. optional LLM .-> LLM["Ollama or hosted LLM"]
-    SDK -. metrics/traces .-> Obs["Prometheus / OTLP"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture/overview-dark.svg">
+  <img src="docs/assets/architecture/overview-light.svg" alt="HippocampAI architecture: apps and agents connect through the Python SDK, REST API or MCP server to the memory engine, which uses hybrid retrieval, lifecycle/truth-maintenance, temporal and session/graph subsystems backed by Qdrant and SQLite or PostgreSQL; optional LLM, Redis and observability services are secondary." width="560">
+</picture>
 
-Detailed component design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Apps and agents enter through the SDK, REST API or MCP server. The engine routes
+retrieval, lifecycle/TMS, temporal facts and session/graph context, persisting
+vectors in Qdrant and metadata/lexical/jobs/outbox in SQLite (default) or
+PostgreSQL (distributed); LLM, Redis and observability are optional. See
+[Architecture](docs/ARCHITECTURE.md) and [detailed architecture](docs/ARCHITECTURE_DETAILED.md).
 
-## Benchmark summary
+<picture>
+  <img src="docs/assets/screenshots/dashboard-memories.png" alt="HippocampAI React dashboard showing memory search results and a selected memory inspection panel populated with disposable local demo data." width="900">
+</picture>
 
-Actual-dataset retrieval-only measurements (adapted protocol, no answer/judge
-LLM; Track A controlled baselines and Track B native engine are kept separate).
-Phase 92 clean-commit run on `08cf295` (`dirty=False`): Apple M2 Pro 16 GB,
-local Qdrant `v1.20.4`, `LLM_PROVIDER=none`, `ENABLE_TELEMETRY=false`,
-`ENABLE_SPAN_VECTORS=false`, batch 128, plus fresh BEIR NFCorpus and
-MemoryAgentBench Conflict Resolution adaptation. Detailed metrics, 95%
-confidence intervals, two-run variability, gate outcomes, raw artifacts and
-commands are in [docs/benchmarks.md](docs/benchmarks.md),
-[docs/PHASE92_BENCHMARK_EVALUATION.md](docs/PHASE92_BENCHMARK_EVALUATION.md),
-[docs/benchmarks/phase92-benchmarks/README.md](docs/benchmarks/phase92-benchmarks/README.md),
-[docs/PHASE96_RETRIEVAL_PERFORMANCE.md](docs/PHASE96_RETRIEVAL_PERFORMANCE.md),
-[docs/PHASE97_LOAD_TESTING.md](docs/PHASE97_LOAD_TESTING.md) and
-[docs/PHASE98_COVERAGE_RETRIEVAL.md](docs/PHASE98_COVERAGE_RETRIEVAL.md).
+The React dashboard provides search/inspection, graph/temporal views, analytics
+and observability; more screenshots are in the [UI guide](docs/UI_GUIDE.md).
 
-![Benchmark summary](docs/assets/charts/benchmark-summary.svg)
+## Benchmark comparison
 
-<!-- BENCHMARK_SUMMARY_TABLE_START -->
-| Dataset / track | Engine | Recall@5 | Recall@20 | Complete evidence@5 | P50 / P95 / P99 ms | Ingestion rec/s |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| LongMemEval-S full 500 | HippocampAI native | 0.9533 | 0.9935 | 0.9106 | 87.1 / 153.0 / 197.4 | 79.6 |
-| LongMemEval-S full 500 | BM25 sparse control | 0.9180 | 0.9809 | 0.8511 | 8.5 / 9.2 / 10.5 | 5551.5 |
-| LoCoMo full 1,986 QA | HippocampAI native | 0.6178 | 0.6920 | 0.5743 | 33.9 / 48.1 / 80.0 | 259.6 |
-| LoCoMo full 1,986 QA | BM25 sparse control | 0.4853 | 0.6358 | 0.4541 | 4.4 / 5.3 / 5.6 | 211387.9 |
-| BEIR SciFact full (5,183 docs / 300 q) | HippocampAI native (adapted) | 0.7343 | 0.8602 | 0.7100 | 54.3 / 72.0 / 129.7 | 37.7 |
-| BEIR SciFact full (5,183 docs / 300 q) | BM25 sparse control | 0.7226 | 0.8259 | 0.7000 | 166.2 / 177.7 / 295.0 | 38395.5 |
-| BEIR NFCorpus full (3,633 docs / 323 q) | HippocampAI native (adapted) | 0.1215 | 0.1812 | 0.0372 | 40.1 / 59.5 / 142.6 | 37.9 |
-| BEIR NFCorpus full (3,633 docs / 323 q) | BM25 sparse control | 0.1204 | 0.1775 | 0.0402 | 118.5 / 123.6 / 135.8 | 37531.1 |
-| MemoryAgentBench Conflict Resolution (8 rows / 800 q; retrieval-only, QA blocked) | HippocampAI native (adapted) | unevaluated | unevaluated | unevaluated | 37.9 / 51.8 / 75.5 | 115.6 |
-| MemoryAgentBench Conflict Resolution (8 rows / 800 q; retrieval-only, QA blocked) | BM25 sparse control | unevaluated | unevaluated | unevaluated | 5.1 / 29.6 / 31.0 | 38261.0 |
-<!-- BENCHMARK_SUMMARY_TABLE_END -->
+Track A (controlled BM25) and Track B (native HippocampAI engine) share
+datasets, commit and retrieval-only adapted protocol but are **never pooled into
+one leaderboard**. On LongMemEval-S and LoCoMo the native engine trades latency
+for recall; BM25 is a lexical-only control. BEIR SciFact adapted native and BM25
+gates pass; NFCorpus is informational.
 
-**Honest status (clean commit `08cf295`, `dirty=False`):** gate outcomes are
-reported verbatim (including every FAIL) in the generated tables in
-[docs/benchmarks.md](docs/benchmarks.md); no threshold was weakened. Official QA
-answer/judge accuracy, LongMemEval-M, full MemoryAgentBench QA/remaining
-competencies, competitor engine runs and 1M/10M real-infrastructure tiers remain
-**BLOCKED** with no fabricated scores; Phase 97 records real local k6/Locust
-1K/10K/100K tier evidence (100K synthetic read-scale only).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/charts/recall-latency-pareto-dark.svg">
+  <img src="docs/assets/charts/recall-latency-pareto-light.svg" alt="Scatter plot of Recall@5 percent against log-scale P95 latency in milliseconds for HippocampAI native engine and BM25 sparse control across four datasets using matched protocols." width="720">
+</picture>
 
-## Deployment options
+Published separately on their own clean commits: optimized defaults for
+LongMemEval-S/LoCoMo, a rejected fast-ceiling ablation, and load tiers (1K/10K
+durable plus synthetic 100K read-scale; 1M/10M unavailable, not zero).
+Competitors appear only in the methodology/status table. Full gate outcomes, CIs,
+variability, CSV data and blockers: [Benchmarks](docs/benchmarks.md).
 
-- **Embedded SDK:** `pip install hippocampai`; connect directly to Qdrant
-  (SQLite metadata/local cache by default).
-- **Standalone API:** `pip install "hippocampai[saas]"` and
-  `hippocampai-api`, or the isolated Compose stack
-  `docker compose -f compose.core.yml up -d` (SQLite metadata, local cache,
-  SQLite durable jobs, Qdrant).
-- **Distributed platform:** PostgreSQL metadata, Redis cache/coordination and
-  Celery/RQ workers; see [Deployment](docs/DEPLOYMENT.md) and
-  [SaaS Guide](docs/SAAS_GUIDE.md).
-- **Frontend dashboard:** `frontend/` ships a React UI (`npm install && npm run
-  build`); operations/deployment guidance is in [UI Guide](docs/UI_GUIDE.md)
-  and [Deployment](docs/DEPLOYMENT.md).
-- **MCP:** `hippocampai-mcp` exposes memory tools to MCP hosts; see
-  [MCP Server](docs/MCP_SERVER.md).
+## Deployment
 
-## Documentation
+- **Embedded SDK:** `pip install hippocampai`; connect to Qdrant with local SQLite metadata/cache by default.
+- **Standalone API:** `pip install "hippocampai[saas]"`; run `uvicorn hippocampai.api.async_app:app --host 127.0.0.1 --port 8000 --workers 1` with `DEPLOYMENT_PROFILE=standalone DB_TYPE=sqlite CACHE_BACKEND=local`.
+- **Distributed platform:** `docker compose -f compose.core.yml up --build -d` is PostgreSQL + Redis + Qdrant staging (not SQLite standalone) on `127.0.0.1:18000`; `docker-compose.yml` adds frontend, Celery/Flower and monitoring. See [Deployment](docs/DEPLOYMENT.md).
+- **Dashboard & MCP:** build `frontend/` (`npm install && npm run build`) or use Compose; `hippocampai-mcp` exposes memory tools to MCP hosts. See [UI guide](docs/UI_GUIDE.md) and [MCP server](docs/MCP_SERVER.md).
+
+## Documentation & integrations
 
 Start at the canonical [Documentation index](docs/README.md).
 
-- **Getting started:** [Quickstart](docs/QUICKSTART.md) ·
-  [Getting started](docs/GETTING_STARTED.md) ·
-  [Simple API](docs/QUICK_START_SIMPLE.md)
-- **Concepts & SDK:** [Architecture](docs/ARCHITECTURE.md) ·
-  [Features](docs/FEATURES.md) · [Python API](docs/API_REFERENCE.md) ·
-  [Library reference](docs/LIBRARY_COMPLETE_REFERENCE.md)
-- **API & integrations:** [REST API reference](docs/SAAS_API_COMPLETE_REFERENCE.md) ·
-  [Providers](docs/PROVIDERS.md) · [MCP](docs/MCP_SERVER.md) ·
-  [Integrations](docs/INTEGRATIONS.md)
-- **Deployment & operations:** [Deployment](docs/DEPLOYMENT.md) ·
-  [Configuration reference](docs/CONFIGURATION.md) ·
-  [Security](docs/SECURITY.md) · [Backup & recovery](docs/BACKUP_RECOVERY.md) ·
-  [Telemetry](docs/TELEMETRY.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
-- **Benchmarks & engineering:** [Benchmarks](docs/benchmarks.md) ·
-  [Phase 92 evaluation](docs/PHASE92_BENCHMARK_EVALUATION.md) ·
-  [Phase 96 performance](docs/PHASE96_RETRIEVAL_PERFORMANCE.md) ·
-  [Phase 97 load tiers](docs/PHASE97_LOAD_TESTING.md) ·
-  [Phase 98 coverage/quality](docs/PHASE98_COVERAGE_RETRIEVAL.md) ·
-  [Phase 91 reliability](docs/PHASE91_RELIABILITY_CERTIFICATION.md) ·
-  [Phase 93 final certification](docs/PHASE93_FINAL_CERTIFICATION.md) ·
-  [Gap register](docs/GAP_REGISTER.md) · [Engineering progress](docs/ENGINEERING_PROGRESS.md) ·
-  [Changelog](CHANGELOG.md)
+- **Start & concepts:** [Quickstart](docs/QUICKSTART.md) · [Getting started](docs/GETTING_STARTED.md) · [Features](docs/FEATURES.md) · [Memory management](docs/MEMORY_MANAGEMENT.md)
+- **Interfaces:** [Python SDK](docs/API_REFERENCE.md) · [REST API](docs/SAAS_API_COMPLETE_REFERENCE.md) · [MCP server](docs/MCP_SERVER.md) · [Integrations](docs/INTEGRATIONS.md)
+- **Operations:** [Architecture](docs/ARCHITECTURE.md) · [Configuration](docs/CONFIGURATION.md) · [Deployment](docs/DEPLOYMENT.md) · [Security](docs/SECURITY.md) · [Observability](docs/MONITORING_INTEGRATION_GUIDE.md) · [Benchmarks](docs/benchmarks.md)
 
-## Community & contributing
+## Community, contributing & license
 
-- [Contributing guide](docs/CONTRIBUTING.md) · [Testing guide](docs/TESTING_GUIDE.md)
-- [GitHub Issues](https://github.com/rexdivakar/HippocampAI/issues) ·
-  [GitHub Discussions](https://github.com/rexdivakar/HippocampAI/discussions) ·
-  [Discord](https://discord.gg/pPSNW9J7gB)
+- [Contributing guide](docs/CONTRIBUTING.md) · [Testing guide](docs/TESTING_GUIDE.md) · [Changelog](CHANGELOG.md)
+- [GitHub Issues](https://github.com/rexdivakar/HippocampAI/issues) · [GitHub Discussions](https://github.com/rexdivakar/HippocampAI/discussions) · [Discord](https://discord.gg/pPSNW9J7gB)
 
-Apache 2.0 licensed. Historical phase reports and superseded snapshots live
-under [docs/archive/](docs/archive/README.md) and are not current status claims.
+Apache 2.0 licensed. Historical implementation reports and superseded snapshots
+are preserved behind the [Engineering history index](docs/ENGINEERING_HISTORY.md)
+and are not current status claims.

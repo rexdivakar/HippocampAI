@@ -735,41 +735,12 @@ Warning: "Too many actions"
 
 ---
 
-## 🔮 **Roadmap**
-
-### Phase 1: Backend (Completed ✅)
-- [x] Collaboration models and manager
-- [x] Predictive analytics engine
-- [x] Auto-healing engine
-- [x] Scheduled maintenance tasks
-- [x] Example demonstrations
-
-### Phase 2: API & WebSocket (Next)
-- [ ] REST API endpoints for all features
-- [ ] WebSocket support for real-time updates
-- [ ] Server-Sent Events (SSE) for notifications
-- [ ] API documentation and OpenAPI specs
-
-### Phase 3: Frontend (Upcoming)
-- [ ] React-based conversation UI
-- [ ] Agent collaboration dashboard
-- [ ] Health monitoring dashboard
-- [ ] Real-time visualization components
-
-### Phase 4: Advanced Features (Future)
-- [ ] Machine learning model training
-- [ ] Custom prediction models
-- [ ] Advanced conflict resolution strategies
-- [ ] Multi-user collaboration spaces
-
----
-
 ## 📞 **Support**
 
 - **Documentation**: See `/docs` directory
 - **Examples**: See `/examples` directory
-- **Issues**: https://github.com/anthropics/HippocampAI/issues
-- **Discussions**: https://github.com/anthropics/HippocampAI/discussions
+- **Issues**: https://github.com/rexdivakar/HippocampAI/issues
+- **Discussions**: https://github.com/rexdivakar/HippocampAI/discussions
 
 ---
 

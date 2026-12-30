@@ -174,7 +174,7 @@ def test_local_loadtest_helpers_validate_percentiles_and_artifact_contract():
     artifact = json.loads(
         (
             Path(__file__).resolve().parents[1]
-            / "docs/benchmarks/phase91/loadtest_local_api_qdrant.json"
+            / "docs/archive/benchmarks/phase91/loadtest_local_api_qdrant.json"
         ).read_text(encoding="utf-8")
     )
     assert artifact["schema_version"] == 1

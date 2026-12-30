@@ -157,8 +157,8 @@ Advanced features are documented in [FEATURES.md](FEATURES.md),
 - Run examples from [`examples/`](../examples/README.md), for example
   `python examples/01_basic_usage.py` (requires local Qdrant).
 - Configure providers: [PROVIDERS.md](PROVIDERS.md)
-- Inspect benchmarks and known blockers: [benchmarks.md](benchmarks.md),
-  [GAP_REGISTER.md](GAP_REGISTER.md)
+- Inspect benchmarks and known blockers: [Benchmarks](benchmarks.md) and
+  [Benchmark methodology](benchmarks/METHODOLOGY.md)
 - Deploy: [DEPLOYMENT.md](DEPLOYMENT.md) and [SECURITY.md](SECURITY.md)
 
 For troubleshooting, see [TROUBLESHOOTING.md](TROUBLESHOOTING.md). Historical

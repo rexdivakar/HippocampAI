@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="860" viewBox="0 0 460 860" role="img" aria-labelledby="chart-title chart-desc" data-theme="dark" style="max-width:100%;height:auto">
+<title id="chart-title">Release 0.6.1 evolution — equivalent defaults</title>
+<desc id="chart-desc">Range and dot panels comparing baseline commit 08cf295 two-run ranges with standalone optimized clean commits for equivalent default configurations.</desc>
+<rect width="460" height="860" fill="#0B1220"/>
+<text x="18.0" y="30.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="17" fill="#F8FAFC" font-weight="700">Release 0.6.1 evolution — equivalent</text>
+<text x="18.0" y="52.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="17" fill="#F8FAFC" font-weight="700">defaults</text>
+<text x="18.0" y="76.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">Equivalent default retrieval configuration · baseline</text>
+<text x="18.0" y="92.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">08cf295 (two clean-state runs) vs standalone optimized clean</text>
+<text x="18.0" y="108.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">commits · different commits shown separately, not pooled</text>
+<circle cx="23.0" cy="124.0" r="4.5" fill="#93C5FD" stroke="#0B1220" stroke-width="2"/>
+<text x="34.0" y="127.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#F8FAFC">Baseline default (08cf295, two-run range)</text>
+<polygon points="23.0,139.0 28.0,144.0 23.0,149.0 18.0,144.0" fill="#60A5FA"/>
+<text x="34.0" y="147.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#F8FAFC">Optimized default (separate clean commit)</text>
+<rect x="18.0" y="162.0" width="424.0" height="152.0" fill="#111C2F" rx="10" stroke="#334155" stroke-width="1"/>
+<text x="30.0" y="182.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#F8FAFC" font-weight="700">P95 latency (ms, lower is better)</text>
+<line x1="64.0" y1="268.0" x2="428.0" y2="268.0" stroke="#263449" stroke-width="1"/>
+<text x="57.0" y="272.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#CBD5E1" text-anchor="end">0</text>
+<line x1="64.0" y1="251.5" x2="428.0" y2="251.5" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="57.0" y="255.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#CBD5E1" text-anchor="end">50</text>
+<line x1="64.0" y1="235.0" x2="428.0" y2="235.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="57.0" y="239.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#CBD5E1" text-anchor="end">100</text>
+<line x1="64.0" y1="218.5" x2="428.0" y2="218.5" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="57.0" y="222.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#CBD5E1" text-anchor="end">150</text>
+<line x1="64.0" y1="202.0" x2="428.0" y2="202.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="57.0" y="206.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#CBD5E1" text-anchor="end">200</text>
+<line x1="109.5" y1="217.5" x2="109.5" y2="226.0" stroke="#93C5FD" stroke-width="2"/>
+<line x1="103.5" y1="217.5" x2="115.5" y2="217.5" stroke="#93C5FD" stroke-width="2"/>
+<line x1="103.5" y1="226.0" x2="115.5" y2="226.0" stroke="#93C5FD" stroke-width="2"/>
+<circle cx="109.5" cy="221.8" r="5" fill="#93C5FD" stroke="#0B1220" stroke-width="2"/>
+<text x="109.5" y="211.8" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" font-weight="600" text-anchor="middle">140.1</text>
+<text x="109.5" y="283.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">LME baseline</text>
+<text x="109.5" y="296.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">· 08cf295</text>
+<polygon points="200.5,215.0 206.0,220.5 200.5,226.0 195.0,220.5" fill="#60A5FA"/>
+<text x="200.5" y="210.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" font-weight="600" text-anchor="middle">143.9</text>
+<text x="200.5" y="283.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">LME</text>
+<text x="200.5" y="296.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">optimized ·</text>
+<line x1="291.5" y1="252.1" x2="291.5" y2="252.6" stroke="#93C5FD" stroke-width="2"/>
+<line x1="285.5" y1="252.1" x2="297.5" y2="252.1" stroke="#93C5FD" stroke-width="2"/>
+<line x1="285.5" y1="252.6" x2="297.5" y2="252.6" stroke="#93C5FD" stroke-width="2"/>
+<circle cx="291.5" cy="252.3" r="5" fill="#93C5FD" stroke="#0B1220" stroke-width="2"/>
+<text x="291.5" y="212.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" font-weight="600" text-anchor="middle">47.4</text>
+<text x="291.5" y="283.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">LoCoMo</text>
+<text x="291.5" y="296.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">baseline ·</text>
+<polygon points="382.5,246.5 388.0,252.0 382.5,257.5 377.0,252.0" fill="#60A5FA"/>
+<text x="382.5" y="212.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" font-weight="600" text-anchor="middle">48.3</text>
+<text x="382.5" y="283.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">LoCoMo</text>
+<text x="382.5" y="296.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">optimized ·</text>
+<rect x="18.0" y="324.0" width="424.0" height="152.0" fill="#111C2F" rx="10" stroke="#334155" stroke-width="1"/>
+<text x="30.0" y="344.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#F8FAFC" font-weight="700">Ingestion throughput (records/sec, higher is better)</text>
+<line x1="64.0" y1="430.0" x2="428.0" y2="430.0" stroke="#263449" stroke-width="1"/>
+<text x="57.0" y="434.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#CBD5E1" text-anchor="end">0</text>
+<line x1="64.0" y1="408.0" x2="428.0" y2="408.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="57.0" y="412.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#CBD5E1" text-anchor="end">100</text>
+<line x1="64.0" y1="386.0" x2="428.0" y2="386.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="57.0" y="390.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#CBD5E1" text-anchor="end">200</text>
+<line x1="64.0" y1="364.0" x2="428.0" y2="364.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="57.0" y="368.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#CBD5E1" text-anchor="end">300</text>
+<line x1="109.5" y1="412.5" x2="109.5" y2="411.7" stroke="#93C5FD" stroke-width="2"/>
+<line x1="103.5" y1="412.5" x2="115.5" y2="412.5" stroke="#93C5FD" stroke-width="2"/>
+<line x1="103.5" y1="411.7" x2="115.5" y2="411.7" stroke="#93C5FD" stroke-width="2"/>
+<circle cx="109.5" cy="412.1" r="5" fill="#93C5FD" stroke="#0B1220" stroke-width="2"/>
+<text x="109.5" y="374.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" font-weight="600" text-anchor="middle">81.3</text>
+<text x="109.5" y="445.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">LME baseline</text>
+<text x="109.5" y="458.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">· 08cf295</text>
+<polygon points="200.5,402.3 206.0,407.8 200.5,413.3 195.0,407.8" fill="#60A5FA"/>
+<text x="200.5" y="374.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" font-weight="600" text-anchor="middle">100.8</text>
+<text x="200.5" y="445.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">LME</text>
+<text x="200.5" y="458.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">optimized ·</text>
+<line x1="291.5" y1="372.9" x2="291.5" y2="372.3" stroke="#93C5FD" stroke-width="2"/>
+<line x1="285.5" y1="372.9" x2="297.5" y2="372.9" stroke="#93C5FD" stroke-width="2"/>
+<line x1="285.5" y1="372.3" x2="297.5" y2="372.3" stroke="#93C5FD" stroke-width="2"/>
+<circle cx="291.5" cy="372.6" r="5" fill="#93C5FD" stroke="#0B1220" stroke-width="2"/>
+<text x="291.5" y="362.6" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" font-weight="600" text-anchor="middle">260.9</text>
+<text x="291.5" y="445.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">LoCoMo</text>
+<text x="291.5" y="458.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">baseline ·</text>
+<polygon points="382.5,367.9 388.0,373.4 382.5,378.9 377.0,373.4" fill="#60A5FA"/>
+<text x="382.5" y="363.4" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" font-weight="600" text-anchor="middle">257.2</text>
+<text x="382.5" y="445.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">LoCoMo</text>
+<text x="382.5" y="458.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">optimized ·</text>
+<rect x="18.0" y="486.0" width="424.0" height="152.0" fill="#111C2F" rx="10" stroke="#334155" stroke-width="1"/>
+<text x="30.0" y="506.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="14" fill="#F8FAFC" font-weight="700">Recall@5 (0–100%, higher is better)</text>
+<line x1="64.0" y1="592.0" x2="428.0" y2="592.0" stroke="#263449" stroke-width="1"/>
+<text x="57.0" y="596.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#CBD5E1" text-anchor="end">0%</text>
+<line x1="64.0" y1="575.5" x2="428.0" y2="575.5" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="57.0" y="579.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#CBD5E1" text-anchor="end">25%</text>
+<line x1="64.0" y1="559.0" x2="428.0" y2="559.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="57.0" y="563.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#CBD5E1" text-anchor="end">50%</text>
+<line x1="64.0" y1="542.5" x2="428.0" y2="542.5" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="57.0" y="546.5" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#CBD5E1" text-anchor="end">75%</text>
+<line x1="64.0" y1="526.0" x2="428.0" y2="526.0" stroke="#263449" stroke-width="1" stroke-dasharray="2,4"/>
+<text x="57.0" y="530.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#CBD5E1" text-anchor="end">100%</text>
+<line x1="109.5" y1="529.1" x2="109.5" y2="529.0" stroke="#93C5FD" stroke-width="2"/>
+<line x1="103.5" y1="529.1" x2="115.5" y2="529.1" stroke="#93C5FD" stroke-width="2"/>
+<line x1="103.5" y1="529.0" x2="115.5" y2="529.0" stroke="#93C5FD" stroke-width="2"/>
+<circle cx="109.5" cy="529.1" r="5" fill="#93C5FD" stroke="#0B1220" stroke-width="2"/>
+<text x="109.5" y="519.1" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" font-weight="600" text-anchor="middle">95.4%</text>
+<text x="109.5" y="607.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">LME baseline</text>
+<text x="109.5" y="620.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">· 08cf295</text>
+<polygon points="200.5,523.6 206.0,529.1 200.5,534.6 195.0,529.1" fill="#60A5FA"/>
+<text x="200.5" y="519.1" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" font-weight="600" text-anchor="middle">95.3%</text>
+<text x="200.5" y="607.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">LME</text>
+<text x="200.5" y="620.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">optimized ·</text>
+<line x1="291.5" y1="551.2" x2="291.5" y2="551.2" stroke="#93C5FD" stroke-width="2"/>
+<line x1="285.5" y1="551.2" x2="297.5" y2="551.2" stroke="#93C5FD" stroke-width="2"/>
+<line x1="285.5" y1="551.2" x2="297.5" y2="551.2" stroke="#93C5FD" stroke-width="2"/>
+<circle cx="291.5" cy="551.2" r="5" fill="#93C5FD" stroke="#0B1220" stroke-width="2"/>
+<text x="291.5" y="536.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" font-weight="600" text-anchor="middle">61.8%</text>
+<text x="291.5" y="607.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">LoCoMo</text>
+<text x="291.5" y="620.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">baseline ·</text>
+<polygon points="382.5,546.1 388.0,551.6 382.5,557.1 377.0,551.6" fill="#60A5FA"/>
+<text x="382.5" y="536.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" font-weight="600" text-anchor="middle">61.2%</text>
+<text x="382.5" y="607.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">LoCoMo</text>
+<text x="382.5" y="620.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#F8FAFC" text-anchor="middle">optimized ·</text>
+<text x="18.0" y="668.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">Baseline circles show min–max ranges of two independent</text>
+<text x="18.0" y="684.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">clean-state runs at 08cf295; optimized diamonds are single</text>
+<text x="18.0" y="700.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">clean-commit standalone runs (LongMemEval db2cfe0, LoCoMo</text>
+<text x="18.0" y="716.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">76e4c1cb).</text>
+<text x="18.0" y="732.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">Only equivalent default configs are shown (same</text>
+<text x="18.0" y="748.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">embedding/re-ranker models, ingestion modes, cutoffs, batch</text>
+<text x="18.0" y="764.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">size and token budgets; collection names excluded). The</text>
+<text x="18.0" y="780.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">rejected fast-ceiling-64 ablation is excluded.</text>
+<text x="18.0" y="796.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">No benchmarks exist on earlier release tags, so no</text>
+<text x="18.0" y="812.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">earlier-version trend is implied. Baselines and standalone</text>
+<text x="18.0" y="828.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">follow-ups are not pooled into a single comparison or</text>
+<text x="18.0" y="844.0" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="12.5" fill="#CBD5E1">leaderboard.</text>
+</svg>

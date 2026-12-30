@@ -1,11 +1,11 @@
 # ADR 0002 — Retrieval performance, persistent lexical change tracking and benchmark fairness
 
-Status: Accepted (PR #95 branch, pending CI verification)
+Status: Accepted
 Date: 2026-12-27
 
 ## Context
 
-PR #95 review requested Phase A–F follow-up: repair CI baseline defects, make
+An earlier review requested follow-up: repair CI baseline defects, make
 reranking/lexical indexing/routing/ingestion measurably faster without losing
 retrieval quality, and publish honest before/after evidence on matched hardware,
 models and corpora. Initial review findings included:
@@ -105,7 +105,7 @@ safeguards, or cache-hit-only latency claims.
   statistically limited), mixed fact/preference workloads (95/5, 80/20), scale
   tiers (`--scale N`), concurrency (`--concurrency N`) and batch ingestion.
 - Evidence IDs are stable stored `session_id`/`id_map`, never text matching.
-- `bench/phasef_report.py` renders before/after rows only from measured
+- The retrieval report script renders before/after rows only from measured
   `perf.json` files, labels six benchmark tracks and competitor fairness
   limitations, and never claims unavailable competitor results.
 - Before measurements run in a detached `ac72bca` worktree using the same

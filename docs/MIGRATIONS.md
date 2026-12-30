@@ -141,32 +141,33 @@ tombstones. Configuration:
 - `TOMBSTONE_RETENTION_DAYS` (default 0 = retain tombstones indefinitely)
 - `MUTATION_PRUNE_INTERVAL_SECONDS` (default 86400)
 
-## Benchmark certification changes (no schema migration)
+## Benchmark and retrieval behavior changes (no schema migration)
 
-The Phase 26 benchmark harness/retrieval fixes (`464facd`, `aeeea1c`,
-`52e5c2b`) and Phase 28 correctness hardening (write-lock indexes, lexical
-checkpoint safety, lifecycle canonicalization) do not add or modify metadata
-schema migrations. No `migrate`/rollback step is required for existing
-SQLite/PostgreSQL deployments and migration `0005` remains the current head.
-Phase 28 write-lock indexes are additive runtime Qdrant payload indexes created
-idempotently on existing lock collections (`holder` keyword, `beat` integer);
-they require no data rewrite and no vector/Qdrant collection recreation. The
-lexical SQLite change is behavior-only and safely retries without advancing the
-checkpoint on transient failures.
+Benchmark harness/retrieval behavior fixes and correctness hardening
+(write-lock indexes, lexical checkpoint safety, lifecycle canonicalization) do
+not add or modify metadata schema migrations. No `migrate`/rollback step is
+required for existing SQLite/PostgreSQL deployments and migration `0005`
+remains the current head. Write-lock indexes are additive runtime Qdrant
+payload indexes created idempotently on existing lock collections (`holder`
+keyword, `beat` integer); they require no data rewrite and no vector/Qdrant
+collection recreation. The lexical SQLite change is behavior-only and safely
+retries without advancing the checkpoint on transient failures.
 
 Benchmark runs are isolated and disposable:
 
 - Use temporary `SQLITE_PATH`, `JOBS_SQLITE_PATH`, `LEXICAL_DB_PATH` and
   prefixed `COLLECTION_FACTS`/`COLLECTION_PREFS`/`COLLECTION_SESSIONS` on a
   disposable Qdrant instance; never point at production data.
-- Published artifacts under `docs/benchmarks/phase26-certification/` are
-  immutable report JSON/Markdown/CSV files, not database migrations.
+- Published benchmark artifacts are immutable report JSON/Markdown/CSV files,
+  not database migrations; current evidence lives in
+  [`benchmarks.md`](benchmarks.md) and historical campaigns are preserved under
+  the [engineering history archive](ENGINEERING_HISTORY.md).
 - Rollback for benchmark/routing changes is limited to reverting the relevant
   application commits; deleting disposable benchmark collections or temporary
   state does not affect production memory data. Existing application data and
   migration `0005` lexical state require no rollback.
 
-### Phase 31 lexical index and retrieval behavior (runtime self-healing)
+### Lexical index and retrieval behavior (runtime self-healing)
 
 - **Dual FTS5 postings:** existing persistent lexical SQLite databases gain a
   `lexical_fts_stem` (`porter unicode61`) virtual table on first open, populated
@@ -185,7 +186,7 @@ Benchmark runs are isolated and disposable:
   and provenance in `breakdown["excerpted"]`/`original_text_chars`. Set
   `RETRIEVAL_EXCERPT_MAX_CHARS=0` to return full raw texts.
 
-### Phase 33 canonical hierarchy payload field (additive, runtime backfill)
+### Canonical hierarchy payload field (additive, runtime backfill)
 
 - New optional payload field `hierarchy` (default `None` for old payloads) stores
   exact character-offset span metadata, session link and content-indexing
@@ -198,7 +199,7 @@ Benchmark runs are isolated and disposable:
   `GRAPH_EXTRACTION_MAX_CHARS` and `EMBED_MAX_SEQ_LENGTH` remain configurable
   and are recorded in `hierarchy["content_indexing"]`.
 
-### Phase 34 durable global job checkpoints
+### Durable global job checkpoints
 
 - Uses existing `lifecycle_state` storage under new namespace `job_checkpoints`
   (keys are global job names). No SQL schema migration is required on SQLite or
@@ -206,7 +207,7 @@ Benchmark runs are isolated and disposable:
 - First run creates checkpoints automatically; rollback simply ignores the
   namespace. Corrupt checkpoint rows fall back to a fresh job run.
 
-### Phase 35 lexical schema v2 and retrieval defaults
+### Lexical schema v2 and retrieval defaults
 
 - `lexical_docs` gains `tenant_token`; `lexical_fts`/`lexical_fts_stem` rebuild
   with `(text, tenant_token)` on first open (`PRAGMA user_version = 2`). This
@@ -223,7 +224,7 @@ Benchmark runs are isolated and disposable:
   new `RERANK_MAX_QUERY_CHARS=160` (`0` disables query truncation), and
   `ENABLE_TELEMETRY` is now read by `Config`.
 
-### Phase 36 batched ingestion mutations
+### Batched ingestion mutations
 
 - Uses existing `memory_mutations`, `memory_entity_versions`, `memory_change_log`
   and `memory_tenant_versions` tables; no schema migration required.
@@ -231,7 +232,7 @@ Benchmark runs are isolated and disposable:
   semantics. Existing pending mutation rows remain compatible.
 
 
-### Phase 38 Qdrant span index, durable outbox, PG batch and calibration (no auth schema migration)
+### Qdrant span index, durable outbox, PG batch and calibration (no auth schema migration)
 
 - `ENABLE_SPAN_VECTORS=true` uses a dedicated Qdrant child-span collection
   (default `<COLLECTION_FACTS>__span_vectors`, override `SPAN_VECTOR_COLLECTION`)
@@ -265,11 +266,10 @@ Benchmark runs are isolated and disposable:
   override. Rollback is `RERANK_GATING=false`.
 - **Observability/readiness**: `MemoryClient.span_index_status()` and
   `reconcile_span_index()` expose explicit readiness/outbox reconciliation; no
-  schema change for existing deployments. Tests: `tests/test_phase38_security_correctness.py`,
-  `tests/test_phase40_retrieval_intelligence.py`, optional live
-  `tests/test_phase38_postgres_batch.py`.
+  schema change for existing deployments; existing security, retrieval and
+  optional live PostgreSQL tests cover these paths.
 
-### Phase 37 lexical schema v3, span-vector index and correctness hardening
+### Lexical schema v3, span-vector index and correctness hardening
 
 - `lexical_docs` gains a nullable `session_id` column and
   `idx_lexical_docs_session` index; existing rows are populated once from the
@@ -295,13 +295,13 @@ Benchmark runs are isolated and disposable:
   validate the entire batch atomically, and compensate partial reservations in
   non-batch/PostgreSQL fallback; existing tables/rows require no migration.
 
-### Phase 46 span-index schema v2, streaming generations and PG coordination
+### Span-index schema v2, streaming generations and PG coordination
 
 - The derived Qdrant child-span payload is now schema version 2 and includes an
   `index_generation` integer payload field/index alongside existing
   tenant/collection/memory/span/model/dimension metadata. Existing child-span
-  points from Phase 38 (schema version 1, no generation) are filtered out and
-  not mixed into generation-aware results; rebuild/re-sync affected scopes via
+  points from schema version 1 (no generation) are filtered out and not mixed
+  into generation-aware results; rebuild/re-sync affected scopes via
   the normal span-index reconciliation path or delete the derived span
   collection and let the background/sync worker rebuild it. No parent-memory,
   lexical schema or auth metadata migration (`0005` remains head) is required.
@@ -327,7 +327,7 @@ Benchmark runs are isolated and disposable:
   (`SPAN_INDEX_SYNC_*`, `SPAN_INDEX_REBUILD_PAGE_SIZE`,
   `SPAN_INDEX_EMBED_BATCH_*`) are additive config fields with safe defaults; no
   data migration is required to roll them back to defaults.
-- Phase 48 query-planning/collection-weight fields (`RETRIEVAL_FACTS_WEIGHT`,
+- Query-planning/collection-weight fields (`RETRIEVAL_FACTS_WEIGHT`,
   `RETRIEVAL_PREFS_WEIGHT`) default to equal weighting `1.0`; query facet plans
   are metadata-only and disabled for retrieval expansion by default. Rollback
   is config-only.

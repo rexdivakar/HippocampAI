@@ -29,7 +29,7 @@ Canonical current scope for SDK (`MemoryClient` / `AsyncMemoryClient`), REST
 - Background job recovery/coordination/backpressure applies to durable job queues
   (SQLite/PostgreSQL) and is exposed through REST admin endpoints plus status
   endpoints; SDK/REST/MCP parity is tested for the core CRUD surface in
-  `tests/test_phase79_production_readiness.py` and existing contract tests.
+  the production-readiness and existing contract test suites.
 
 ## Explicitly out of scope for MCP parity
 

@@ -94,6 +94,103 @@ def run_sdk_quickstart(qdrant_url: str, tmp: Path) -> None:
     print("PASS: SDK quickstart execute/recall/update/delete")
 
 
+def _extract_readme_quickstart() -> tuple[str, str]:
+    """Return the README quickstart bash and python fenced blocks."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    quickstart = readme.split("## Quickstart", 1)[1]
+    blocks: dict[str, list[str]] = {}
+    current: list[str] | None = None
+    language = ""
+    for line in quickstart.splitlines():
+        if line.strip().startswith("```"):
+            if current is None:
+                language = line.strip()[3:].strip()
+                current = []
+            else:
+                blocks.setdefault(language, []).extend(current)
+                current = None
+                language = ""
+            continue
+        if current is not None:
+            current.append(line)
+    bash_block = "\n".join(blocks.get("bash", []))
+    python_block = "\n".join(blocks.get("python", []))
+    if not bash_block or not python_block:
+        raise RuntimeError("README Quickstart must contain bash and python code blocks")
+    return bash_block, python_block
+
+
+def run_readme_quickstart(qdrant_url: str, tmp: Path) -> None:
+    """Execute the README Quickstart snippet against disposable state."""
+    bash_block, python_block = _extract_readme_quickstart()
+    expected_digest = "sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439"
+    for required in (
+        "pip install hippocampai",
+        "qdrant/qdrant:v1.20.4@" + expected_digest,
+        "127.0.0.1:6333:6333",
+        "LLM_PROVIDER=none",
+    ):
+        assert required in bash_block, f"README bash quickstart missing: {required}"
+    for required in (
+        "MemoryClient",
+        "client.remember",
+        "client.recall",
+        "if results:",
+        "top.memory.text",
+    ):
+        assert required in python_block, f"README python quickstart missing: {required}"
+    assert "client = MemoryClient(qdrant_url=" in python_block
+    # Substitute only the host URL so the same snippet runs against --qdrant-url.
+    code = python_block.replace("http://127.0.0.1:6333", qdrant_url)
+    suffix = uuid.uuid4().hex[:8]
+    facts = f"quickreadme_facts_{suffix}"
+    prefs = f"quickreadme_prefs_{suffix}"
+    sessions = f"quickreadme_sessions_{suffix}"
+    env = {
+        **os.environ,
+        "QDRANT_URL": qdrant_url,
+        "QDRANT_API_KEY": os.getenv("QDRANT_API_KEY", ""),
+        "CACHE_BACKEND": "local",
+        "LLM_PROVIDER": "none",
+        "ALLOW_CLOUD": "false",
+        "ENABLE_TELEMETRY": "false",
+        "ENABLE_RERANKING": "false",
+        "ENABLE_SPAN_VECTORS": "false",
+        "SQLITE_PATH": str(tmp / f"readme_auth_{suffix}.db"),
+        "JOBS_SQLITE_PATH": str(tmp / f"readme_jobs_{suffix}.db"),
+        "LEXICAL_DB_PATH": str(tmp / f"readme_lexical_{suffix}.db"),
+        "COLLECTION_FACTS": facts,
+        "COLLECTION_PREFS": prefs,
+        "COLLECTION_SESSIONS": sessions,
+    }
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"README quickstart failed ({result.returncode}): {result.stdout}\n{result.stderr}"
+            )
+        assert "Found " in result.stdout and "oat milk" in result.stdout, result.stdout
+        print("PASS: README Quickstart snippet (LLM-free remember/recall/result handling)")
+    finally:
+        try:
+            from qdrant_client import QdrantClient
+
+            qc = QdrantClient(url=qdrant_url, api_key=os.getenv("QDRANT_API_KEY") or None, timeout=10)
+            for name in (facts, prefs, sessions, f"{facts}__span_vectors", f"{prefs}__span_vectors"):
+                if qc.collection_exists(name):
+                    qc.delete_collection(name)
+        except Exception:
+            pass
+
+
 def run_rest_quickstart(qdrant_url: str, tmp: Path) -> None:
     suffix = uuid.uuid4().hex[:8]
     facts = f"quickrest_facts_{suffix}"
@@ -194,6 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     tmp = Path(args.work_dir) / f"quickstart-{uuid.uuid4().hex[:8]}"
     tmp.mkdir(parents=True, exist_ok=True)
     run_sdk_quickstart(args.qdrant_url, tmp)
+    run_readme_quickstart(args.qdrant_url, tmp)
     if not args.sdk_only:
         run_rest_quickstart(args.qdrant_url, tmp)
     print("QUICKSTART VALIDATION PASSED")

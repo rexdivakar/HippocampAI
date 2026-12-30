@@ -16,24 +16,36 @@ def test_readme_is_concise_landing_page_with_verified_sections():
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     lines = text.splitlines()
     words = text.split()
-    assert 150 <= len(lines) <= 250
-    assert 800 <= len(words) <= 1300
+    assert 120 <= len(lines) <= 180
+    assert len(words) <= 1000
     assert text.startswith("# HippocampAI\n")
     assert len(re.findall(r"\[!\[", text)) <= 6
     for required in (
-        "Quickstart (SDK",
+        "docs/assets/brand/banner.svg",
+        "Persistent Memory for Intelligent AI Agents",
+        "## Benchmark highlights",
+        "## Quickstart",
+        "## Core capabilities",
+        "## Architecture overview",
+        "## Benchmark comparison",
+        "## Deployment",
+        "## Documentation & integrations",
+        "## Community, contributing & license",
         "First-run downloads",
-        "Qdrant",
-        "```mermaid",
-        "Core capabilities",
-        "Deployment options",
-        "benchmark-summary.svg",
-        "docs/QUICKSTART.md",
+        "LLM_PROVIDER=none",
+        "qdrant/qdrant:v1.20.4@sha256:",
+        "127.0.0.1:6333:6333",
+        "compose.core.yml",
+        "not SQLite standalone",
+        "docs/assets/architecture/overview-light.svg",
+        "docs/benchmarks.md",
         "docs/README.md",
+        "17 PASS / 13 FAIL",
     ):
-        assert required in text
-    for stale in ("⭐ NEW", "**NEW", "102+", "Phases 61–70\n", "5360"):
+        assert required in text, required
+    for stale in ("⭐ NEW", "**NEW", "102+", "Phase 92", "Phase 96", "full certification", "full_certification"):
         assert stale not in text
+    assert "engine_parallel" not in text
 
 
 def test_documentation_has_zero_broken_links_and_anchors():
@@ -52,25 +64,39 @@ def test_canonical_docs_index_and_required_pages_exist():
         "docs/SAAS_API_COMPLETE_REFERENCE.md",
         "docs/DEPLOYMENT.md",
         "docs/README.md",
+        "docs/ARCHITECTURE.md",
+        "docs/ARCHITECTURE_DETAILED.md",
+        "docs/ENGINEERING_HISTORY.md",
+        "docs/benchmarks.md",
+        "docs/benchmarks/METHODOLOGY.md",
+        "docs/assets/brand/banner.svg",
+        "docs/assets/screenshots/dashboard-memories.png",
         "docs/archive/README.md",
         "docs/archive/phases/PHASE26_BENCHMARK_CERTIFICATION.md",
-        "docs/PHASE62_70_CERTIFICATION.md",
-        "docs/PHASE61_70_PRODUCTION_CHECKLIST.md",
+        "docs/archive/engineering/PHASE62_70_CERTIFICATION.md",
+        "docs/archive/engineering/PHASE61_70_PRODUCTION_CHECKLIST.md",
     ):
         assert (ROOT / path).is_file(), path
     index = (ROOT / "docs/README.md").read_text(encoding="utf-8")
     for section in (
-        "Getting started",
-        "Core concepts",
-        "SDK and API reference",
-        "Integrations",
+        "Getting Started",
+        "Memory Concepts",
+        "Python SDK",
+        "REST API",
+        "MCP",
+        "Framework Integrations",
         "Architecture",
+        "Configuration",
         "Deployment",
-        "Security and operations",
+        "Security",
+        "Observability",
         "Benchmarks",
+        "Contributing",
         "Engineering history",
     ):
         assert f"## {section}" in index
+    for forbidden in ("PHASE61_70", "PHASE93_FINAL_CERTIFICATION", "GAP_REGISTER", "Phase 92"):
+        assert forbidden not in index
 
 
 def test_generated_config_reference_matches_schemas():

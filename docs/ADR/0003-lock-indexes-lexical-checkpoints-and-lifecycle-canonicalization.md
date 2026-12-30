@@ -1,6 +1,6 @@
 # ADR 0003: Distributed lock indexes, lexical checkpoint safety and lifecycle canonicalization
 
-Status: Accepted (implemented on Phase 28 branch, locally tested)
+Status: Accepted
 Date: 2026-12-27
 Context: Production correctness hardening for Qdrant distributed locking,
 persistent lexical synchronization, background lifecycle maintenance and the

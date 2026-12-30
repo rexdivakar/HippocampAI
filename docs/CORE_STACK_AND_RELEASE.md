@@ -7,9 +7,9 @@ is the optional distributed metadata backend and Redis is an optional cache /
 coordination / broker service. PostgreSQL is not the authoritative memory store.
 Do not introduce another vector or graph database just for a benchmark. A future
 ontology layer should be a separate extension with stable entity and relationship
-identifiers. See `docs/PHASE4_DEPLOYMENT_PACKAGING.md` for the
-`embedded`/`standalone`/`distributed` profiles and `docs/GAP_REGISTER.md` for
-remaining production gaps.
+identifiers. See [Deployment](DEPLOYMENT.md) for the
+`embedded`/`standalone`/`distributed` profiles and [Security](SECURITY.md) /
+[Benchmarks](benchmarks.md) for remaining operational and measured limitations.
 
 ## Target architecture
 
@@ -62,9 +62,8 @@ new staging file.
 
 ## Provider configuration
 
-PR #54 proposes a shared SDK and classifier provider factory. After that PR is
-validated and merged, SDK and classifier selection use the same factory. The existing Ollama,
-OpenAI, Groq, and Anthropic adapters are retained. `LLM_PROVIDER=none` selects a
+SDK and classifier provider selection share one provider factory. The existing
+Ollama, OpenAI, Groq, and Anthropic adapters are retained. `LLM_PROVIDER=none` selects a
 no-LLM engine; `ALLOW_CLOUD=false` blocks hosted adapters, but configured Ollama
 can still be reached over the network. For this isolated stack the default
 Ollama URL is `http://host.docker.internal:11434`; configure `LLM_BASE_URL` to
@@ -90,13 +89,13 @@ dimension checks; do not mix incompatible vectors in a collection.
 ## Benchmarks and performance
 
 Published results are restricted to actual benchmark datasets with recorded
-provenance: [`docs/PHASE26_BENCHMARK_CERTIFICATION.md`](archive/phases/PHASE26_BENCHMARK_CERTIFICATION.md)
-and the generated artifacts/dashboard under `docs/benchmarks/phase26-certification/`.
-Synthetic fixtures and the retired `benchmark-results` / `comparison-results`
-publication workflows are internal engineering diagnostics only and are not
-published benchmark claims. Keep tracks A (controlled retrieval), B (native
-engine) and C (end-to-end QA) and protocol adaptations on separate boards. Do
-not equate evidence recall with answer accuracy.
+provenance: see [Benchmarks](benchmarks.md) and
+[Benchmark methodology](benchmarks/METHODOLOGY.md) for current evidence,
+categories A–E, known blockers and historical archive pointers. Synthetic
+fixtures and retired fixed-subset publication workflows are internal engineering
+diagnostics only and are not published benchmark claims. Keep controlled
+baselines, native engine, official QA and protocol adaptations separate. Do not
+equate evidence recall with answer accuracy.
 
 The CI benchmark gate (`.github/workflows/benchmark-gates.yml`) runs the actual
 BEIR SciFact controlled baseline and fails on regressions or missing provenance.
@@ -107,18 +106,17 @@ failure counts before any benchmark claim:
 gh workflow run benchmark-gates.yml --repo rexdivakar/HippocampAI --ref main
 ```
 
-The native Rust RRF experiment is already separate from the SDK. Adopt a native
+The native Rust RRF experiment is separate from the SDK. Adopt a native
 implementation only when exact parity, packaging on supported platforms and an
-end-to-end improvement have been demonstrated. Phase 20's bounded per-tenant
-BM25 cache, paginated `scroll_all` rebuilds, monotonic Redis versions, bounded
-reranking and graph hydration remain internal engineering infrastructure;
-`bench/scalable_retrieval.py` is not published as an industry benchmark.
+end-to-end improvement have been demonstrated. Bounded per-tenant BM25 cache,
+paginated rebuilds, monotonic cache versions, bounded reranking and graph
+hydration remain internal engineering infrastructure; `bench/scalable_retrieval.py`
+is not published as an industry benchmark.
 
 ## Release gates
 
-1. Review PR #53, #54, #55 and the staging stack independently. Resolve UI and database
-   branch conflicts without overwriting current authentication, MCP, or memory
-   retention features. Review Dependabot #39 package-by-package.
+1. Review the staging stack and dependency updates independently without
+   overwriting current authentication, MCP or memory retention features.
 2. Require passing CI across Python 3.11–3.12, frontend Docker build, security
    (Gitleaks/actionlint/Zizmor/pip-audit/Trivy/CodeQL), core stack integration
    and the actual-dataset benchmark gate when benchmark files change. Optional

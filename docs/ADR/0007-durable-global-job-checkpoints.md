@@ -1,6 +1,6 @@
 # ADR 0007: Durable per-user checkpoints for global lifecycle maintenance jobs
 
-Status: Accepted (Phase 34)
+Status: Accepted
 Date: 2026-12-27
 
 ## Context
@@ -9,7 +9,7 @@ Global Celery maintenance tasks (deduplication, consolidation, TTL expiration,
 importance decay) previously scanned/enumerated all users and accumulated stats
 only in memory. A worker crash, hard abort, or per-user failure restarted the
 job from the beginning, repeated already-completed work, and lost progress
-accounting. Phase 27/28 provided coordinated per-memory mutations and a durable
+accounting. Earlier work provided coordinated per-memory mutations and a durable
 SQLite background job queue, but global maintenance tasks did not persist
 resumable per-user state.
 
@@ -52,8 +52,8 @@ resumable per-user state.
 - `decay_memory_importance` now performs per-user batched update calls via the
   coordinated `MemoryManagementService.update_memory` path instead of bypassing
   mutation coordination.
-- Tests: `tests/test_phase34_job_checkpoints.py` covers resume/skip/fresh-run
+- Unit tests cover resume/skip/fresh-run
   semantics, TTL compatible result shape, protected-record expiry, decay
   updates, corrupt checkpoint state, and hard-abort resume.
 - Remaining scale/fault certification: multi-process kill/restart tests under
-  concurrent workers and larger user counts are tracked under Phase G.
+  concurrent workers and larger user counts remain tracked follow-up work.
