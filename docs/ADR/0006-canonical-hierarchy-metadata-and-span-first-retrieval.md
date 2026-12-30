@@ -1,11 +1,11 @@
 # ADR 0006: Canonical hierarchy metadata and span-first retrieval excerpts
 
-Status: Accepted (Phase 33)
+Status: Accepted
 Date: 2026-12-27
 
 ## Context
 
-Phase 31 added a session-neighbour score boost and query-window excerpts but
+An earlier change added a session-neighbour score boost and query-window excerpts but
 that was not canonical hierarchical indexing. Long memories had no durable
 parent/child span metadata with exact character offsets, no explicit session
 link, and no backfill path for existing payloads. Long-document context was

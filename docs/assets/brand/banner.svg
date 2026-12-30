@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="300" viewBox="0 0 1280 300" role="img" aria-labelledby="banner-title banner-desc">
+<title id="banner-title">HippocampAI — Persistent Memory for Intelligent AI Agents</title>
+<desc id="banner-desc">HippocampAI banner: self-hosted persistent memory engine for AI agents and applications with hybrid retrieval, typed memory, temporal truth maintenance and durable storage.</desc>
+<rect width="1280" height="300" fill="#172554"/>
+<rect x="0" y="296" width="1280" height="4" fill="#0F766E"/>
+<rect x="58" y="66" width="168" height="168" rx="28" fill="#1E3A8A" stroke="#60A5FA" stroke-width="2"/>
+<line x1="98" y1="104" x2="186" y2="104" stroke="#2DD4BF" stroke-width="3"/>
+<line x1="98" y1="150" x2="186" y2="150" stroke="#60A5FA" stroke-width="3"/>
+<line x1="98" y1="196" x2="186" y2="196" stroke="#2DD4BF" stroke-width="3"/>
+<line x1="142" y1="104" x2="98" y2="150" stroke="#CBD5E1" stroke-width="2"/>
+<line x1="142" y1="104" x2="186" y2="150" stroke="#CBD5E1" stroke-width="2"/>
+<line x1="142" y1="150" x2="98" y2="196" stroke="#CBD5E1" stroke-width="2"/>
+<line x1="142" y1="150" x2="186" y2="196" stroke="#CBD5E1" stroke-width="2"/>
+<circle cx="98" cy="104" r="12" fill="#2DD4BF"/>
+<circle cx="142" cy="104" r="9" fill="#FFFFFF"/>
+<circle cx="186" cy="104" r="12" fill="#60A5FA"/>
+<circle cx="98" cy="150" r="12" fill="#60A5FA"/>
+<circle cx="142" cy="150" r="16" fill="#FFFFFF"/>
+<circle cx="186" cy="150" r="12" fill="#2DD4BF"/>
+<circle cx="98" cy="196" r="12" fill="#2DD4BF"/>
+<circle cx="142" cy="196" r="9" fill="#FFFFFF"/>
+<circle cx="186" cy="196" r="12" fill="#60A5FA"/>
+<text x="262" y="86" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" fill="#2DD4BF" letter-spacing="2">OPEN-SOURCE MEMORY ENGINE</text>
+<text x="262" y="152" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="64" font-weight="700" fill="#FFFFFF">HippocampAI —</text>
+<text x="262" y="204" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="36" font-weight="600" fill="#E2E8F0">Persistent Memory for Intelligent AI Agents</text>
+<text x="262" y="248" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="20" font-weight="400" fill="#CBD5E1">Self-hosted · hybrid retrieval · typed memory · temporal truth maintenance</text>
+</svg>

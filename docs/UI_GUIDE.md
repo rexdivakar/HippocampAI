@@ -1,7 +1,7 @@
 # HippocampAI Dashboard - Complete UI Guide
 
 **Version**: v0.6.1
-**Last Updated**: 2026-12-28
+**Last Updated**: 2026-12-29
 
 ---
 
@@ -58,6 +58,30 @@ After authentication, you are redirected to the Dashboard.
 - A running HippocampAI backend (API server at port 8000)
 - The frontend dev server (`npm run dev`) or a production build served via Nginx/CDN
 - A modern browser (Chrome, Firefox, Safari, Edge)
+
+### Dashboard screenshots (disposable demo data)
+
+The screenshots in `docs/assets/screenshots/` were captured from the latest
+React dashboard against a local disposable backend (`LLM_PROVIDER=none`,
+localhost Qdrant with unique demo collections, temporary SQLite state and
+24 synthetic demo memories for a demo user). No production, private or customer
+data or credentials were used.
+
+**Memories search and inspection** (also shown in the README):
+
+![HippocampAI dashboard — memory search results and selected memory inspection panel](assets/screenshots/dashboard-memories.png)
+
+**Knowledge graph view** (24 memories, 25 entities, 45 concepts, 30 tags):
+
+![HippocampAI dashboard — knowledge graph with memories, entities, concepts and tags](assets/screenshots/dashboard-graph.png)
+
+**Analytics** (memory velocity, type evolution, importance vs access, tags):
+
+![HippocampAI dashboard — analytics page with memory timeline, type evolution and lifecycle cards](assets/screenshots/dashboard-analytics.png)
+
+**Observability** (runtime health, memory types, creation activity and retrieval configuration):
+
+![HippocampAI dashboard — observability page with health cards, memory types and tenant totals](assets/screenshots/dashboard-observability.png)
 
 ---
 

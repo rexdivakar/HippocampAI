@@ -11,10 +11,10 @@ with native reranking defaults, no cloud calls.
 Synthetic fixtures, generated documents and synthetic microbenchmarks are
 internal test/profiling utilities and are not published benchmark results.
 
-Generated dashboard: [`dashboard.md`](../../benchmarks/phase26-certification/dashboard.md)
+Generated dashboard: [`dashboard.md`](../benchmarks/phase26-certification/dashboard.md)
 · `dashboard.json` · `dashboard.csv` · `dashboard_categories.csv`  
 All source reports (JSON, Markdown, CSV, bootstrap summary CSV): artifacts under
-[`docs/benchmarks/phase26-certification/artifacts/`](../../benchmarks/phase26-certification/artifacts).
+[`docs/benchmarks/phase26-certification/artifacts/`](../benchmarks/phase26-certification/artifacts).
 
 ## Dataset provenance, licenses and labels
 
@@ -67,9 +67,9 @@ Session-mode and turn-mode are separate protocol boards and are **not** merged.
 
 | Artifact / track | Mode | Recall@1 | Recall@5 | Recall@10 | Recall@20 | MRR | nDCG@10 | Complete evidence@5 / @20 | Complete session@5 / @20 | Context tokens | P50/P95 ms | Failures |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | --- | ---: |
-| HippocampAI, Track B native ([report](../../benchmarks/phase26-certification/artifacts/longmemeval_full_engine/report.md)) | session | 0.5482 | **0.9273** | 0.9659 | **0.9908** | 0.9020 | 0.8958 | 0.8830 / 0.9830 | 0.8681 / 0.9766 | 31,142 | 202.0 / 264.9 | 0 |
-| BM25 sparse controlled, Track A ([report](../../benchmarks/phase26-certification/artifacts/longmemeval_full_bm25_session/report.md)) | session | 0.5602 | **0.9180** | 0.9533 | **0.9809** | 0.8975 | 0.8928 | 0.8511 / 0.9617 | 0.8340 / 0.9553 | 32,464 | 8.4 / 9.0 | 0 |
-| BM25 sparse controlled, Track A ([report](../../benchmarks/phase26-certification/artifacts/longmemeval_full_bm25_turn/report.md)) | turn | 0.3720 | 0.6662 | 0.7705 | 0.8358 | 0.6575 | 0.6415 | 0.5511 / 0.7660 | 0.7277 / 0.9064 | 2,678 | 12.7 / 14.2 | 0 |
+| HippocampAI, Track B native ([report](../benchmarks/phase26-certification/artifacts/longmemeval_full_engine/report.md)) | session | 0.5482 | **0.9273** | 0.9659 | **0.9908** | 0.9020 | 0.8958 | 0.8830 / 0.9830 | 0.8681 / 0.9766 | 31,142 | 202.0 / 264.9 | 0 |
+| BM25 sparse controlled, Track A ([report](../benchmarks/phase26-certification/artifacts/longmemeval_full_bm25_session/report.md)) | session | 0.5602 | **0.9180** | 0.9533 | **0.9809** | 0.8975 | 0.8928 | 0.8511 / 0.9617 | 0.8340 / 0.9553 | 32,464 | 8.4 / 9.0 | 0 |
+| BM25 sparse controlled, Track A ([report](../benchmarks/phase26-certification/artifacts/longmemeval_full_bm25_turn/report.md)) | turn | 0.3720 | 0.6662 | 0.7705 | 0.8358 | 0.6575 | 0.6415 | 0.5511 / 0.7660 | 0.7277 / 0.9064 | 2,678 | 12.7 / 14.2 | 0 |
 
 Per-category metrics, bootstrap CIs, question-level raw measurements and
 failure lists are in the artifact JSON/CSV and dashboard category CSV. All 470
@@ -96,8 +96,8 @@ items without evidence excluded from retrieval scoring). Turn-mode ingestion:
 
 | Artifact / track | Recall@1 | Recall@5 | Recall@10 | Recall@20 | MRR | nDCG@10 | Complete evidence@5 / @20 | Complete session@5 / @20 | Context tokens | P50/P95 ms | Ingest rec/s |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | --- | ---: |
-| HippocampAI Track B ([report](../../benchmarks/phase26-certification/artifacts/locomo_full_engine/report.md)) | 0.3425 | 0.4286 | 0.4472 | 0.6035 | 0.4261 | 0.4107 | 0.3898 / 0.5530 | 0.8120 / 0.9199 | 440 | 56.0 / 70.9 | 200.2 (batch 128) |
-| BM25 available-text baseline Track A ([report](../../benchmarks/phase26-certification/artifacts/locomo_full_bm25/report.md)) | 0.2731 | 0.4853 | 0.5640 | 0.6358 | 0.3954 | 0.4232 | 0.4541 / 0.5930 | 0.7628 / 0.8834 | 475 | 4.4 / 5.2 | in-memory |
+| HippocampAI Track B ([report](../benchmarks/phase26-certification/artifacts/locomo_full_engine/report.md)) | 0.3425 | 0.4286 | 0.4472 | 0.6035 | 0.4261 | 0.4107 | 0.3898 / 0.5530 | 0.8120 / 0.9199 | 440 | 56.0 / 70.9 | 200.2 (batch 128) |
+| BM25 available-text baseline Track A ([report](../benchmarks/phase26-certification/artifacts/locomo_full_bm25/report.md)) | 0.2731 | 0.4853 | 0.5640 | 0.6358 | 0.3954 | 0.4232 | 0.4541 / 0.5930 | 0.7628 / 0.8834 | 475 | 4.4 / 5.2 | in-memory |
 
 Category labels use official LoCoMo encoding: multi-hop `0.206` Recall@5
 (278 scored), temporal `0.437` (320), open-domain `0.165` (89), single-hop
@@ -113,10 +113,10 @@ records/model/hardware; Track B uses the native HippocampAI lifecycle.
 
 | Artifact / track | Recall@1 | Recall@5 | Recall@10 | Recall@20 | MRR | nDCG@10 | Complete evidence@5 / @20 | Context tokens | P50/P95 ms | Failures |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | --- | ---: |
-| BM25 sparse Track A ([report](../../benchmarks/phase26-certification/artifacts/beir_scifact_bm25/report.md)) | 0.5248 | 0.7226 | 0.7849 | 0.8259 | 0.6325 | 0.6645 | 0.7000 / 0.8067 | 7,909 | 171.3 / 180.0 | 0 |
-| Qdrant dense-only Track A ([report](../../benchmarks/phase26-certification/artifacts/beir_scifact_dense_qdrant/report.md)) | 0.5787 | 0.7653 | 0.8452 | 0.8753 | 0.6845 | 0.7200 | 0.7400 / 0.8700 | 8,136 | 34.0 / 38.5 | 0 |
-| Dense+BM25 hybrid Track A ([report](../../benchmarks/phase26-certification/artifacts/beir_scifact_hybrid/report.md)) | 0.5765 | 0.7961 | 0.8428 | 0.8786 | 0.6858 | 0.7199 | 0.7733 / 0.8633 | 8,048 | 241.7 / 255.6 | 0 |
-| HippocampAI Track B native ([report](../../benchmarks/phase26-certification/artifacts/beir_scifact_hippocampai/report.md)) | 0.4746 | 0.7386 | 0.7844 | 0.8386 | 0.6053 | 0.6458 | 0.7133 / 0.8200 | 8,067 | 80.3 / 192.6 | 0 |
+| BM25 sparse Track A ([report](../benchmarks/phase26-certification/artifacts/beir_scifact_bm25/report.md)) | 0.5248 | 0.7226 | 0.7849 | 0.8259 | 0.6325 | 0.6645 | 0.7000 / 0.8067 | 7,909 | 171.3 / 180.0 | 0 |
+| Qdrant dense-only Track A ([report](../benchmarks/phase26-certification/artifacts/beir_scifact_dense_qdrant/report.md)) | 0.5787 | 0.7653 | 0.8452 | 0.8753 | 0.6845 | 0.7200 | 0.7400 / 0.8700 | 8,136 | 34.0 / 38.5 | 0 |
+| Dense+BM25 hybrid Track A ([report](../benchmarks/phase26-certification/artifacts/beir_scifact_hybrid/report.md)) | 0.5765 | 0.7961 | 0.8428 | 0.8786 | 0.6858 | 0.7199 | 0.7733 / 0.8633 | 8,048 | 241.7 / 255.6 | 0 |
+| HippocampAI Track B native ([report](../benchmarks/phase26-certification/artifacts/beir_scifact_hippocampai/report.md)) | 0.4746 | 0.7386 | 0.7844 | 0.8386 | 0.6053 | 0.6458 | 0.7133 / 0.8200 | 8,067 | 80.3 / 192.6 | 0 |
 
 Ingestion throughput: dense/hybrid `~97–98 docs/s` single-record embedding,
 HippocampAI `19.1 docs/s` single-record ingestion. These are adapted BEIR
@@ -128,7 +128,7 @@ Actual `MemoryAgentBench` conflict-resolution Parquet rows (2 rows / 10
 questions, 137 context chunks) were ingested and queried through the real
 HippocampAI engine with zero failures (`71.7 chunks/s`, P50/P95 24.0/144.2 ms
 latency) in
-[`memoryagentbench_conflict_smoke`](../../benchmarks/phase26-certification/artifacts/memoryagentbench_conflict_smoke/report.md).
+[`memoryagentbench_conflict_smoke`](../benchmarks/phase26-certification/artifacts/memoryagentbench_conflict_smoke/report.md).
 The dataset has no per-chunk evidence annotations (retrieval metrics null), and
 the competency QA metric requires an LLM judge that is unavailable locally.
 Full Accurate Retrieval / Test-Time Learning / Long-Range Understanding /
@@ -158,7 +158,7 @@ warm steady-state latency benchmark.
 ## Optional P1/P2 suites and honest blockers
 
 Availability status artifacts are committed under
-[`optional_suite_status/`](../../benchmarks/phase26-certification/optional_suite_status).
+[`optional_suite_status/`](../benchmarks/phase26-certification/optional_suite_status).
 
 - MTEB, VectorDBBench, ANN-Benchmarks, SWE-bench Verified: **BLOCKED** locally
   (packages/datasets/Docker harness unavailable); runners write explicit

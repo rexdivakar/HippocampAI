@@ -1,0 +1,5 @@
+dataset,engine,recall_at_5,recall_at_20,p95_ms,records_per_sec,commit,protocol
+LongMemEval-S,HippocampAI native engine,0.9533,0.9935,153.0,79.6,08cf29576955bcaeda42c1be8e1deeffcbe1c60a,retrieval-only adapted
+LongMemEval-S,BM25 sparse control,0.9180,0.9809,9.2,5551.5,08cf29576955bcaeda42c1be8e1deeffcbe1c60a,retrieval-only adapted
+LoCoMo,HippocampAI native engine,0.6178,0.6920,48.1,259.6,08cf29576955bcaeda42c1be8e1deeffcbe1c60a,retrieval-only adapted
+LoCoMo,BM25 sparse control,0.4853,0.6358,5.3,211387.9,08cf29576955bcaeda42c1be8e1deeffcbe1c60a,retrieval-only adapted

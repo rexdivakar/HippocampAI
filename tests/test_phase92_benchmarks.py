@@ -1,4 +1,4 @@
-"""Phase 92 benchmark publication, provenance, uncertainty and stale-check tests."""
+"""Benchmark publication provenance, uncertainty, honesty and stale-check tests."""
 
 from __future__ import annotations
 
@@ -21,68 +21,76 @@ from bench.eval.stats import latency_summary  # noqa: E402
 pytestmark = pytest.mark.unit
 
 
-def _report(path: Path) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))
+def _report(path: Path | str) -> dict:
+    return json.loads((ROOT / path).read_text(encoding="utf-8"))
 
 
 def _resolved() -> dict:
     return charts.load_manifest(ROOT, ROOT / "bench/benchmark_manifest.json")
 
 
-def test_phase92_manifest_primary_artifacts_have_clean_provenance_and_cis():
+def test_manifest_primary_artifacts_have_clean_provenance_and_cis():
     resolved = _resolved()
     manifest = resolved["manifest"]
-    assert manifest["benchmark_set"] == "phase92-benchmarks"
-    assert "bench/benchmark_manifest.json" not in str(manifest)
-    primary = {
-        "longmemeval": ("recall_at_5", "complete_evidence_coverage_at_5"),
-        "locomo": ("recall_at_5", "complete_evidence_coverage_at_5"),
-        "beir_native": ("recall_at_5", "ndcg_at_k"),
-    }
+    assert manifest["benchmark_set"] == "hippocampai-public-benchmarks"
+    assert manifest["schema_version"] == 2
+    assert [c["id"] for c in manifest["categories"]] == ["A", "B", "C", "D", "E"]
+    assert "bench/benchmark_manifest.json" not in json.dumps(manifest["artifacts"])
     commits = set()
-    for key, metrics in primary.items():
-        report = _report(resolved[key])
-        provenance = report["provenance"]
-        assert provenance["evaluation_class"] == "full_certification"
-        assert provenance["git"]["dirty"] is False
-        commits.add(provenance["git"]["commit"])
-        assert provenance["command"]
-        assert provenance["dataset"]["sha256"]
-        assert report["ingestion"]["failed_samples"] == 0
-        assert provenance["failed_query_count"] == 0
-        overall_ci = report["confidence_intervals"]["overall"]
-        for metric in metrics:
-            assert report["overall"][metric] is not None
-            ci = overall_ci[metric]
-            assert ci["confidence"] == 0.95
-            assert ci["samples"] >= 50
-            assert ci["n"] > 0
-            assert ci["low"] <= ci["mean"] + 1e-12
-            assert ci["mean"] <= ci["high"] + 1e-12
-            assert math.isclose(ci["mean"], report["overall"][metric], rel_tol=1e-9, abs_tol=1e-9)
-    assert len(commits) == 1
-    manifest_meta = _report(ROOT / "bench/benchmark_manifest.json")
-    assert manifest_meta["benchmark_set"] == "phase92-benchmarks"
+    expected_engine_versions = {"native": "0.6.1", "control": "1.0"}
+    for group, engine_kind, mapping in (
+        ("native", "native", resolved["native"]),
+        ("controls", "control", resolved["controls"]),
+    ):
+        for bench, path in mapping.items():
+            report = _report(path)
+            provenance = report["provenance"]
+            assert provenance["evaluation_class"] == "full_certification"
+            assert provenance["git"]["dirty"] is False
+            assert provenance["engine"]["package_version"] == expected_engine_versions[engine_kind]
+            commits.add(provenance["git"]["commit"])
+            assert provenance["command"]
+            assert provenance["dataset"]["sha256"] or provenance["dataset"]["revision"]
+            assert report["ingestion"]["failed_samples"] == 0
+            assert provenance["failed_query_count"] == 0
+            assert provenance["config"]["token_budgets"] == [512, 1024, 2048, 4096, 8192]
+            assert provenance["config"]["do_qa"] is False
+            overall_ci = report["confidence_intervals"]["overall"]
+            for metric in ("recall_at_5", "latency_p95_ms"):
+                assert report["overall"][metric] is not None
+                ci = overall_ci[metric]
+                assert ci["confidence"] == 0.95
+                assert ci["samples"] >= 50
+                assert ci["n"] > 0
+                assert ci["low"] <= ci["mean"] + 1e-12
+                assert ci["mean"] <= ci["high"] + 1e-12
+                assert math.isclose(
+                    ci["mean"], report["overall"][metric], rel_tol=1e-9, abs_tol=1e-9
+                )
+    assert commits == {manifest["provenance"]["primary"]["expected_commit"]}
 
 
-def test_phase92_additional_beir_and_memoryagentbench_artifacts_are_honest():
+def test_additional_beir_and_memoryagentbench_artifacts_are_honest():
     resolved = _resolved()
-    additional = resolved["additional_beir"]
-    assert set(additional) == {"beir_nfcorpus_hippocampai", "beir_nfcorpus_bm25"}
-    chart_sources = _report(ROOT / "docs/assets/charts/manifest.json")["sources"]["additional_beir"]
-    for key, path in additional.items():
-        report = _report(path)
+    native_sci = _report(resolved["native"]["beir_scifact"])
+    native_nfc = _report(resolved["native"]["beir_nfcorpus"])
+    for report in (native_sci, native_nfc):
         assert report["provenance"]["evaluation_class"] == "full_certification"
         assert report["provenance"]["git"]["dirty"] is False
         assert report["provenance"]["dataset"]["metadata"]["file_sha256"]["corpus.jsonl"]
         assert report["overall"]["recall_at_5"] is not None
         assert report["provenance"]["failed_query_count"] == 0
         assert report["ingestion"]["failed_samples"] == 0
-        assert key in chart_sources
+    chart_sources = _report(ROOT / "docs/assets/charts/manifest.json")["sources"]
+    assert chart_sources["native"]["beir_nfcorpus"].endswith("beir_nfcorpus_hippocampai_metrics.json")
+    assert chart_sources["controls"]["beir_nfcorpus"].endswith("beir_nfcorpus_bm25_metrics.json")
 
-    mab = resolved["memoryagentbench"]
-    assert set(mab) == {"mab_conflict_resolution_hippocampai", "mab_conflict_resolution_bm25"}
-    for key, path in mab.items():
+    diagnostics = resolved["diagnostics"]
+    assert set(diagnostics) == {
+        "memoryagentbench_hippocampai",
+        "memoryagentbench_bm25",
+    }
+    for key, path in diagnostics.items():
         report = _report(path)
         provenance = report["provenance"]
         assert provenance["evaluation_class"] == "diagnostic_ablation"
@@ -93,18 +101,31 @@ def test_phase92_additional_beir_and_memoryagentbench_artifacts_are_honest():
         assert report["overall"]["latency_p95_ms"] is not None
         assert report["overall"]["mean_context_tokens"] > 0
         assert report["qa_evaluated"] == 0
-        assert report["provenance"]["failed_query_count"] == 0
+        assert provenance["failed_query_count"] == 0
     blocked = _report(ROOT / "bench/benchmark_manifest.json")["blocked_comparisons"]
     blocked_text = json.dumps(blocked).lower()
     assert "official qa" in blocked_text or "answer/judge" in blocked_text
     assert "longmemeval-m" in blocked_text
     assert "competitor" in blocked_text
     assert "memoryagentbench" in blocked_text
+    assert "1m and 10m" in blocked_text
+    assert "sparse" in blocked_text
+    competitors = _report(ROOT / "bench/benchmark_manifest.json")["competitor_status"]
+    assert {row["name"] for row in competitors} == {
+        "Mem0",
+        "Zep",
+        "Graphiti",
+        "Letta",
+        "MemOS",
+        "Cognee",
+        "Supermemory",
+    }
+    assert all(row["status"] == "BLOCKED" and row["available"] is False for row in competitors)
 
 
-def test_phase92_p99_latency_matches_raw_artifacts_and_variability_is_consistent():
+def test_p99_latency_matches_raw_artifacts_and_variability_is_consistent():
     resolved = _resolved()
-    p99 = _report(resolved["p99_latency"])
+    p99 = _report(resolved["supporting"]["p99_latency"])
     reports = p99["reports"]
     expected_runs = {
         "longmemeval_full_engine",
@@ -133,21 +154,36 @@ def test_phase92_p99_latency_matches_raw_artifacts_and_variability_is_consistent
             if item.get("latency_ms") is not None and not item.get("retrieval_failed")
         ]
         summary = latency_summary(latencies)
-        for key, metric in (("p50", "latency_p50_ms"), ("p95", "latency_p95_ms"), ("p99", "latency_p99_ms")):
+        for key, metric in (
+            ("p50", "latency_p50_ms"),
+            ("p95", "latency_p95_ms"),
+            ("p99", "latency_p99_ms"),
+        ):
             expected = summary[key]
             measured = entry["latency_ms"][key]
-            assert measured is not None and math.isclose(float(expected), float(measured), rel_tol=1e-4, abs_tol=1e-4)
+            assert measured is not None
+            assert math.isclose(
+                float(expected), float(measured), rel_tol=1e-4, abs_tol=1e-4
+            )
             if raw["overall"].get(metric) is not None:
-                assert math.isclose(float(expected), float(raw["overall"][metric]), rel_tol=1e-4, abs_tol=1e-4)
+                assert math.isclose(
+                    float(expected), float(raw["overall"][metric]), rel_tol=1e-4, abs_tol=1e-4
+                )
 
-    variability = _report(resolved["variability"])
+    variability = _report(resolved["supporting"]["variability"])
     assert variability["schema_version"] == 1
+    assert variability["commit"] == _report(resolved["native"]["longmemeval"])["provenance"]["git"]["commit"]
     assert set(variability["repeats"]) == {"longmemeval", "locomo"}
     for benchmark, payload in variability["repeats"].items():
         assert (ROOT / payload["run_1_artifact"]).is_file()
         assert (ROOT / payload["run_2_artifact"]).is_file()
         metrics = payload["metrics"]
-        for metric in ("recall_at_5", "complete_evidence_coverage_at_5", "latency_p95_ms", "records_per_sec"):
+        for metric in (
+            "recall_at_5",
+            "complete_evidence_coverage_at_5",
+            "latency_p95_ms",
+            "records_per_sec",
+        ):
             assert metric in metrics
         for metric, row in metrics.items():
             assert row["delta"] == pytest.approx(row["run_2"] - row["run_1"])
@@ -156,10 +192,12 @@ def test_phase92_p99_latency_matches_raw_artifacts_and_variability_is_consistent
             assert row["stdev"] == pytest.approx(abs(row["delta"]) / math.sqrt(2))
 
 
-def test_phase92_commands_and_dataset_lock_are_reproducible_without_secrets_or_abs_paths():
+def test_commands_and_dataset_lock_are_reproducible_without_secrets_or_abs_paths():
     resolved = _resolved()
-    commands = _report(ROOT / "docs/benchmarks/phase92-benchmarks/commands.json")
-    assert commands["measured_commit"] == _report(resolved["longmemeval"])["provenance"]["git"]["commit"]
+    commands = _report(ROOT / "docs/benchmarks/full-dataset-eval/commands.json")
+    assert commands["measured_commit"] == _report(resolved["native"]["longmemeval"])[
+        "provenance"
+    ]["git"]["commit"]
     assert "longmemeval_full_engine" in commands["runs"]
     assert "beir_nfcorpus_hippocampai" in commands["runs"]
     assert "mab_conflict_resolution_hippocampai" in commands["runs"]
@@ -182,7 +220,7 @@ def test_phase92_commands_and_dataset_lock_are_reproducible_without_secrets_or_a
         assert "/Users/" not in value and "/private/" not in value
 
 
-def test_phase92_generated_charts_tables_and_stale_metric_check(tmp_path, monkeypatch):
+def test_generated_charts_tables_and_stale_metric_check(tmp_path, monkeypatch):
     manifest_path = ROOT / "bench/benchmark_manifest.json"
     out1 = tmp_path / "charts1"
     out2 = tmp_path / "charts2"
@@ -190,31 +228,55 @@ def test_phase92_generated_charts_tables_and_stale_metric_check(tmp_path, monkey
     meta1 = charts.generate(ROOT, manifest_path, out1, tables_out=tables)
     meta2 = charts.generate(ROOT, manifest_path, out2)
     assert meta1 == meta2
-    assert {"summary", "detailed", "gates", "variability", "blocked"} <= set(tables)
-    assert "NFCorpus" in tables["summary"] and "MemoryAgentBench" in tables["summary"]
-    assert "[95% CI]" in tables["detailed"] or "95%" in tables["detailed"]
+    assert {
+        "highlights",
+        "retrieval_quality",
+        "latency",
+        "ingestion",
+        "evidence",
+        "pareto",
+        "scalability",
+        "evolution",
+        "competitor",
+        "diagnostics",
+        "standalone",
+        "gates",
+        "variability",
+        "blocked",
+        "provenance",
+    } <= set(tables)
+    assert "NFCorpus" in tables["retrieval_quality"]
+    assert "95%" in tables["provenance"] or "CIs" in tables["provenance"]
     assert "FAIL" in tables["gates"] and "PASS" in tables["gates"]
     assert "longmemeval" in tables["variability"] and "locomo" in tables["variability"]
     assert "BLOCKED" in tables["blocked"]
+    assert "Mem0" in tables["competitor"] and "Supermemory" in tables["competitor"]
     manifest = _report(out1 / "manifest.json")
-    assert manifest["sources"]["additional_beir"]
-    assert manifest["sources"]["memoryagentbench"]
-    assert manifest["sources"]["p99_latency"] == "docs/benchmarks/phase92-benchmarks/p99_latency.json"
-    assert manifest["sources"]["variability"] == "docs/benchmarks/phase92-benchmarks/variability.json"
-    assert manifest["sources"]["loadtest_local"] == (
-        "docs/benchmarks/phase91/loadtest_local_api_qdrant.json"
+    assert manifest["schema_version"] == 2
+    assert manifest["sources"]["native"]["longmemeval"]
+    assert manifest["sources"]["diagnostics"]["memoryagentbench_hippocampai"]
+    assert manifest["sources"]["supporting"]["p99_latency"] == (
+        "docs/benchmarks/full-dataset-eval/p99_latency.json"
+    )
+    assert manifest["sources"]["supporting"]["variability"] == (
+        "docs/benchmarks/full-dataset-eval/variability.json"
+    )
+    assert manifest["sources"]["load_scale"]["tier_1000"] == (
+        "docs/benchmarks/load-scale/tier_1000.json"
     )
     assert manifest["tables"] == meta1["tables"]
+    assert manifest["competitor_chart_emitted"] is False
 
     # Synchronize/update docs in an isolated copy of the two marker-bearing docs,
     # then check that --check reports them as current.
     docs_root = tmp_path / "repo"
     (docs_root / "docs").mkdir(parents=True)
-    (docs_root / "README.md").write_text((ROOT / "README.md").read_text(encoding="utf-8"), encoding="utf-8")
+    (docs_root / "README.md").write_text(
+        (ROOT / "README.md").read_text(encoding="utf-8"), encoding="utf-8"
+    )
     (docs_root / "docs/benchmarks.md").write_text(
         (ROOT / "docs/benchmarks.md").read_text(encoding="utf-8"), encoding="utf-8"
     )
-    # Use the real repo for source validation while pointing doc update at tmp copy.
     stale = charts._update_doc_tables(docs_root, tables, write=True)
     assert isinstance(stale, list)
     problems = charts._check_generated(ROOT, manifest_path, ROOT / "docs/assets/charts")
@@ -236,7 +298,7 @@ def test_phase92_generated_charts_tables_and_stale_metric_check(tmp_path, monkey
     assert any("stale" in problem.lower() for problem in problems)
 
 
-def test_phase92_chart_generator_cli_check_succeeds():
+def test_chart_generator_cli_check_succeeds():
     proc = subprocess.run(
         [sys.executable, "-m", "bench.generate_readme_charts", "--check"],
         cwd=ROOT,
@@ -248,22 +310,25 @@ def test_phase92_chart_generator_cli_check_succeeds():
     assert "up to date" in proc.stdout
 
 
-def test_phase92_readme_and_docs_keep_retrieval_vs_qa_separation():
+def test_readme_and_docs_keep_retrieval_vs_qa_separation():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     docs = (ROOT / "docs/benchmarks.md").read_text(encoding="utf-8")
     for marker in (
-        "<!-- BENCHMARK_SUMMARY_TABLE_START -->",
-        "<!-- BENCHMARK_SUMMARY_TABLE_END -->",
+        "<!-- BENCHMARK_HIGHLIGHTS_TABLE_START -->",
+        "<!-- BENCHMARK_HIGHLIGHTS_TABLE_END -->",
     ):
         assert marker in readme
     for marker in (
-        "<!-- BENCHMARK_DETAIL_TABLE_START -->",
+        "<!-- BENCHMARK_RETRIEVAL_QUALITY_TABLE_START -->",
         "<!-- BENCHMARK_GATES_TABLE_START -->",
         "<!-- BENCHMARK_VARIABILITY_TABLE_START -->",
         "<!-- BENCHMARK_BLOCKED_TABLE_START -->",
     ):
         assert marker in docs
-    assert "Phase 92" in readme and "Phase 92" in docs
+    assert "Full-dataset retrieval evaluation" in readme
+    assert "Full-dataset retrieval evaluation" in docs
     assert "retrieval-only" in readme.lower()
     assert "BLOCKED" in docs and "95%" in docs
     assert "end-to-end answer accuracy" in docs.lower()
+    assert "Phase 92" not in readme and "Phase 92" not in docs
+    assert "full_certification" not in readme and "full_certification" not in docs

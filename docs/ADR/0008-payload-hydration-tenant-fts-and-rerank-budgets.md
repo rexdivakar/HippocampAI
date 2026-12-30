@@ -1,13 +1,13 @@
 # ADR 0008: Payload hydration, tenant-partitioned FTS, deterministic span excerpts and rerank budgets
 
-Status: Accepted (Phase 35)
+Status: Accepted
 Date: 2026-12-27
 
 ## Context
 
-Phase 31/32/33 hardened retrieval quality and evidence accounting but left
+Earlier retrieval changes hardened quality and evidence accounting but left
 large latency gaps: LongMemEval P95 433 ms (target ≤100 ms) and LoCoMo P95
-103 ms (target ≤50 ms). Phase 33 also added a canonical hierarchy descriptor and
+103 ms (target ≤50 ms). A later revision also added a canonical hierarchy descriptor and
 rehydrated full payloads for every candidate. Profiling found five root causes:
 
 1. `_search_collection` passed the inverted `include_payload` flag, so Qdrant
@@ -62,7 +62,7 @@ rehydrated full payloads for every candidate. Profiling found five root causes:
    `RERANK_MAX_QUERY_CHARS=160` (query cap), with cache keys including the query
    budget and model name. Deep/quality overrides remain configurable
    (`RERANK_BALANCED_MAX_CANDIDATES=60`, `RERANK_MAX_PAIR_TOKENS=128`,
-   `TOP_K_QDRANT=200` restore Phase 31 depth). `RERANK_DEADLINE_MS=150` stays.
+   `TOP_K_QDRANT=200` restore an earlier revision depth). `RERANK_DEADLINE_MS=150` stays.
 6. **Honorable telemetry/config.** `ENABLE_TELEMETRY` is a real `Config` field;
    `MemoryClient(enable_telemetry=None)` follows config, traces are disabled
    when off, and per-result search tracking is skipped. `run_eval` CSV and
@@ -77,7 +77,7 @@ rehydrated full payloads for every candidate. Profiling found five root causes:
   rec/s (<100 FAIL). Returned-span evidence accounting: recall 0.5840, complete
   0.4468.
 - LoCoMo full 1,986: P50/P95 43.4/48.9 ms (nominal ≤50 PASS; 95% CI upper
-  50.31 ms), Recall@5 0.5894 (FAIL 75%; Phase 31 depth override yields ~0.686 at
+  50.31 ms), Recall@5 0.5894 (FAIL 75%; an earlier revision depth override yields ~0.686 at
   ~99 ms P95), multi-hop Recall@5 0.3274 (FAIL 50%), Recall@20 0.6506,
   complete evidence@5 0.5469, context 482.9 tokens, ingestion 156.8 rec/s
   (≥100 PASS). Quality/depth preset is documented rather than silently kept as
@@ -95,6 +95,6 @@ rehydrated full payloads for every candidate. Profiling found five root causes:
 - Existing lexical DBs self-heal on open and can be compacted; no destructive
   migration is required.
 - LoCoMo recall target remains unmet under the latency-first default; multi-hop
-  and long-document returned-span evidence remain tracked gaps for Phase C.
+  and long-document returned-span evidence remain tracked follow-up gaps.
 - Ingestion throughput is still below the LongMemEval 100 rec/s target and
-  needs Phase D write-path optimization.
+  needs write-path optimization follow-up.

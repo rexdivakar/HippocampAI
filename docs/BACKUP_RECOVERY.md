@@ -123,9 +123,9 @@ and WAL/SHM stale state. PostgreSQL metadata backups use `pg_dump`/WAL archiving
 Qdrant memory records still require Qdrant snapshots/backup tooling. Delete
 cached/local Redis data only as disposable cache state. Backup cleanup only
 touches directories containing a valid `hippocampai-metadata-backup` manifest
-and skips symlinks/unrelated paths. See
-[`PHASE4_DEPLOYMENT_PACKAGING.md`](archive/phases/PHASE4_DEPLOYMENT_PACKAGING.md) for profile
-and migration details.
+and skips symlinks/unrelated paths. See [Deployment](DEPLOYMENT.md),
+[Migrations](MIGRATIONS.md) and [Backup and recovery](BACKUP_RECOVERY.md) for
+profile and migration details.
 
 Qdrant collection snapshots are whole-collection backups and are not
 tenant-scoped; a snapshot taken before a deletion can resurrect forgotten
@@ -747,7 +747,7 @@ echo "✅ Incremental restoration completed"
 
 ### Disaster Recovery Plan
 
-#### Phase 1: Assessment (0-5 minutes)
+#### Step 1: Assessment (0-5 minutes)
 
 1. **Identify the incident**
    - Data corruption
@@ -764,7 +764,7 @@ echo "✅ Incremental restoration completed"
 
 ---
 
-#### Phase 2: Containment (5-15 minutes)
+#### Step 2: Containment (5-15 minutes)
 
 1. **Stop the bleeding**
 
@@ -788,7 +788,7 @@ tar czf /forensics/incident_$(date +%Y%m%d_%H%M%S).tar.gz \
 
 ---
 
-#### Phase 3: Recovery (15-60 minutes)
+#### Step 3: Recovery (15-60 minutes)
 
 1. **Prepare clean environment**
 
@@ -822,7 +822,7 @@ print("✅ System recovered successfully")
 
 ---
 
-#### Phase 4: Validation (60-120 minutes)
+#### Step 4: Validation (60-120 minutes)
 
 1. **Data integrity checks**
 
@@ -848,7 +848,7 @@ locust -f tests/load_test.py --headless -u 100 -r 10
 
 ---
 
-#### Phase 5: Post-Incident (1-7 days)
+#### Step 5: Post-Incident (1-7 days)
 
 1. **Root cause analysis**
 2. **Update DR procedures**

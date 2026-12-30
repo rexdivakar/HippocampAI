@@ -447,7 +447,7 @@ agents = [
 
 # Coordinator tracks overall progress
 client.remember(
-    "Project status: Phase 1 complete, Phase 2 in progress",
+    "Project status: discovery complete, implementation in progress",
     "eve",
     agent_id=coordinator.id,
     visibility=MemoryVisibility.PUBLIC.value

@@ -1,63 +1,291 @@
 {
-  "artifacts": {
-    "additional_beir": {
-      "beir_nfcorpus_bm25": "docs/benchmarks/phase92-benchmarks/additional_beir/beir_nfcorpus_bm25_metrics.json",
-      "beir_nfcorpus_hippocampai": "docs/benchmarks/phase92-benchmarks/additional_beir/beir_nfcorpus_hippocampai_metrics.json"
+  "schema_version": 2,
+  "benchmark_set": "hippocampai-public-benchmarks",
+  "evaluation_label": "Full-dataset retrieval evaluation",
+  "result_label": "adapted",
+  "categories": [
+    {
+      "id": "A",
+      "slug": "controlled-baselines",
+      "title": "Category A — Controlled baselines",
+      "description": "Same-commit BM25 sparse controls on the same datasets and adapted retrieval-only protocol; kept separate from native engine results and never merged into one leaderboard. Historical dense/hybrid controls from an earlier protocol are preserved in the engineering history archive and are not plotted as current equivalents."
     },
-    "baselines": {
-      "beir_bm25": "docs/benchmarks/phase92-benchmarks/baselines/beir_scifact_bm25_metrics.json",
-      "locomo_bm25": "docs/benchmarks/phase92-benchmarks/baselines/locomo_bm25_turn_metrics.json",
-      "longmemeval_bm25": "docs/benchmarks/phase92-benchmarks/baselines/longmemeval_bm25_session_metrics.json"
+    {
+      "id": "B",
+      "slug": "native-retrieval",
+      "title": "Category B — Native retrieval",
+      "description": "HippocampAI native engine on full datasets with the adapted retrieval-only protocol at clean commit 08cf295."
     },
-    "beir_native": "docs/benchmarks/phase92-benchmarks/beir_scifact_hippocampai_metrics.json",
-    "historical_controls": {
-      "beir_dense": "docs/benchmarks/phase26-certification/artifacts/beir_scifact_dense_qdrant/report.json",
-      "beir_hybrid": "docs/benchmarks/phase26-certification/artifacts/beir_scifact_hybrid/report.json",
-      "beir_native_phase26": "docs/benchmarks/phase26-certification/artifacts/beir_scifact_hippocampai/report.json"
+    {
+      "id": "C",
+      "slug": "official-qa",
+      "title": "Category C — Official QA (answer/judge)",
+      "description": "Official end-to-end answer generation and judge scoring for LongMemEval, LoCoMo and MemoryAgentBench. Blocked in this environment; no accuracy scores are claimed."
     },
-    "loadtest_local": "docs/benchmarks/phase91/loadtest_local_api_qdrant.json",
-    "locomo": "docs/benchmarks/phase92-benchmarks/locomo_full_engine_metrics.json",
-    "longmemeval": "docs/benchmarks/phase92-benchmarks/longmemeval_full_engine_metrics.json",
+    {
+      "id": "D",
+      "slug": "load-scale",
+      "title": "Category D — Load and scale",
+      "description": "Local authenticated REST load tiers at 1K, 10K and synthetic 100K read-scale; 1M/10M infrastructure tiers are unavailable and never fabricated or reported as zero."
+    },
+    {
+      "id": "E",
+      "slug": "diagnostics",
+      "title": "Category E — Diagnostics and standalone follow-ups",
+      "description": "Retrieval-only MemoryAgentBench Conflict Resolution diagnostics and standalone optimization/ablation runs on separate clean commits. Standalone runs are not pooled with the primary 08cf295 comparison."
+    }
+  ],
+  "benchmarks": {
+    "longmemeval": {
+      "label": "LongMemEval-S · full 500 questions",
+      "short": "LongMemEval-S",
+      "dataset": "LongMemEval-S",
+      "protocol_note": "session ingestion · shared depth k=20"
+    },
+    "locomo": {
+      "label": "LoCoMo · 10 conversations / 1,986 QA",
+      "short": "LoCoMo",
+      "dataset": "LoCoMo",
+      "protocol_note": "turn ingestion · shared depth k=20"
+    },
+    "beir_scifact": {
+      "label": "BEIR SciFact · 5,183 docs / 300 queries",
+      "short": "BEIR SciFact",
+      "dataset": "BEIR SciFact",
+      "protocol_note": "adapted document ingestion"
+    },
+    "beir_nfcorpus": {
+      "label": "BEIR NFCorpus · 3,633 docs / 323 queries",
+      "short": "BEIR NFCorpus",
+      "dataset": "BEIR NFCorpus",
+      "protocol_note": "adapted document ingestion"
+    },
     "memoryagentbench": {
-      "mab_conflict_resolution_bm25": "docs/benchmarks/phase92-benchmarks/memoryagentbench/mab_conflict_resolution_bm25_metrics.json",
-      "mab_conflict_resolution_hippocampai": "docs/benchmarks/phase92-benchmarks/memoryagentbench/mab_conflict_resolution_hippocampai_metrics.json"
-    },
-    "p99_latency": "docs/benchmarks/phase92-benchmarks/p99_latency.json",
-    "variability": "docs/benchmarks/phase92-benchmarks/variability.json"
+      "label": "MemoryAgentBench Conflict Resolution · 8 rows / 800 questions",
+      "short": "MemoryAgentBench CR",
+      "dataset": "MemoryAgentBench Conflict Resolution",
+      "protocol_note": "retrieval-only diagnostic · QA blocked"
+    }
   },
-  "benchmark_set": "phase92-benchmarks",
+  "artifacts": {
+    "primary": {
+      "controlled_baselines": {
+        "longmemeval_bm25": "docs/benchmarks/full-dataset-eval/baselines/longmemeval_bm25_session_metrics.json",
+        "locomo_bm25": "docs/benchmarks/full-dataset-eval/baselines/locomo_bm25_turn_metrics.json",
+        "beir_scifact_bm25": "docs/benchmarks/full-dataset-eval/baselines/beir_scifact_bm25_metrics.json",
+        "beir_nfcorpus_bm25": "docs/benchmarks/full-dataset-eval/additional_beir/beir_nfcorpus_bm25_metrics.json"
+      },
+      "native_retrieval": {
+        "longmemeval": "docs/benchmarks/full-dataset-eval/longmemeval_full_engine_metrics.json",
+        "locomo": "docs/benchmarks/full-dataset-eval/locomo_full_engine_metrics.json",
+        "beir_scifact": "docs/benchmarks/full-dataset-eval/beir_scifact_hippocampai_metrics.json",
+        "beir_nfcorpus": "docs/benchmarks/full-dataset-eval/additional_beir/beir_nfcorpus_hippocampai_metrics.json"
+      },
+      "diagnostics": {
+        "memoryagentbench_hippocampai": "docs/benchmarks/full-dataset-eval/memoryagentbench/mab_conflict_resolution_hippocampai_metrics.json",
+        "memoryagentbench_bm25": "docs/benchmarks/full-dataset-eval/memoryagentbench/mab_conflict_resolution_bm25_metrics.json"
+      },
+      "supporting": {
+        "p99_latency": "docs/benchmarks/full-dataset-eval/p99_latency.json",
+        "variability": "docs/benchmarks/full-dataset-eval/variability.json",
+        "commands": "docs/benchmarks/full-dataset-eval/commands.json"
+      }
+    },
+    "standalone_performance": {
+      "longmemeval_default": {
+        "label": "LongMemEval-S optimized default",
+        "metrics": "docs/benchmarks/standalone-performance/longmemeval_default_metrics.json",
+        "raw": "docs/benchmarks/standalone-performance/longmemeval_default.raw.json.gz",
+        "report": "docs/benchmarks/standalone-performance/longmemeval_full_default.md",
+        "expected_commit": "db2cfe0cdebd56454905123683bc17c13758590b",
+        "expected_dirty": false,
+        "role": "optimized_default",
+        "equivalent_to_primary": "longmemeval"
+      },
+      "locomo_default": {
+        "label": "LoCoMo optimized default",
+        "metrics": "docs/benchmarks/standalone-performance/locomo_default_metrics.json",
+        "raw": "docs/benchmarks/standalone-performance/locomo_default.raw.json.gz",
+        "report": "docs/benchmarks/standalone-performance/locomo_full_default.md",
+        "expected_commit": "76e4c1cb97f4c5244acfc7a8285af960a5450ce6",
+        "expected_dirty": false,
+        "role": "optimized_default",
+        "equivalent_to_primary": "locomo"
+      },
+      "longmemeval_fast64_rejected": {
+        "label": "LongMemEval-S fast-ceiling-64 ablation (rejected as default)",
+        "metrics": "docs/benchmarks/standalone-performance/longmemeval_fast64_rejected_metrics.json",
+        "raw": "docs/benchmarks/standalone-performance/longmemeval_fast64_rejected.raw.json.gz",
+        "report": "docs/benchmarks/standalone-performance/longmemeval_full_fast64.md",
+        "expected_commit": "533b8ac2f70e5e61e67452bcb698781c335404fc",
+        "expected_dirty": false,
+        "role": "rejected_ablation",
+        "equivalent_to_primary": "longmemeval"
+      }
+    },
+    "load_scale": {
+      "tier_1000": "docs/benchmarks/load-scale/tier_1000.json",
+      "tier_10000": "docs/benchmarks/load-scale/tier_10000.json",
+      "tier_100000": "docs/benchmarks/load-scale/tier_100000.json",
+      "blocked_1m": "docs/benchmarks/load-scale/blocked/tier_1m.json",
+      "blocked_10m": "docs/benchmarks/load-scale/blocked/tier_10m.json"
+    }
+  },
+  "gates": "bench/eval/quality_gates.json",
+  "dataset_pins": "bench/comparison-lock.json",
+  "provenance": {
+    "primary": {
+      "label": "Primary full-dataset retrieval evaluation",
+      "expected_commit": "08cf29576955bcaeda42c1be8e1deeffcbe1c60a",
+      "expected_dirty": false,
+      "expected_engine_version": "0.6.1",
+      "expected_control_engine_version": "1.0",
+      "embedding_model": "BAAI/bge-small-en-v1.5",
+      "embedding_revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+      "reranker_model": "cross-encoder/ms-marco-MiniLM-L-6-v2",
+      "hardware": "Apple M2 Pro (10 cores, 16 GB), macOS 15.8.4 arm64",
+      "database_versions": {
+        "vector_server": "Qdrant 1.20.4 (verified local service version)",
+        "vector_client": "qdrant-client 1.21.0 (report dependency)",
+        "metadata_store": "SQLite 3.53.1 via Python 3.13.17 stdlib (same local runtime; SQLite version is not embedded in each report)",
+        "postgresql": "not used in primary runs",
+        "cache": "local in-process (CACHE_BACKEND=local)"
+      },
+      "token_budgets": [
+        512,
+        1024,
+        2048,
+        4096,
+        8192
+      ],
+      "protocol": "Retrieval-only adapted protocol: LLM_PROVIDER=none, --no-qa, shared_depth single request requested_k=20 with prefix cutoffs 1/5/10/20, ingest batch 128, fresh disposable Qdrant storage and SQLite state per run.",
+      "repeats": "LongMemEval-S and LoCoMo each have two independent clean-state full runs; 95% percentile bootstrap CIs are reported per artifact; P50/P95/P99 are verified from raw per-question latencies."
+    },
+    "standalone": {
+      "label": "Standalone optimization measurements (separate clean commits; not pooled with primary comparisons)",
+      "notes": [
+        "The clean full-run report provenance is authoritative for each standalone artifact: LongMemEval default db2cfe0 (clean), LoCoMo default 76e4c1cb (clean), fast-ceiling-64 ablation 533b8ac (clean).",
+        "Earlier narrative references such as a0fb14e and 3e28666 were development snapshots on the same workstream and do not match the clean full-run artifact commits; the discrepancies are reconciled in the standalone artifact README and not silently combined with the 08cf295 comparison.",
+        "The fast-ceiling-64 ablation regressed required LongMemEval quality gates and remains opt-in only; it is excluded from release evolution charts."
+      ]
+    },
+    "load_scale": {
+      "label": "Local load and scale tiers (standalone campaign; not combined with retrieval comparisons)",
+      "measurement_date": "2026-12-29",
+      "published_from_commit": "2f788b8e743744593ffcab4125f1e6caba6f481d",
+      "git_commit_embedded": false,
+      "engine_version": "0.6.1",
+      "hardware": "Apple M2 Pro (10 cores, 16 GB), macOS arm64 (tier artifacts record darwin arm64; hardware from the benchmark report metadata)",
+      "database_versions": {
+        "vector_server": "Qdrant 1.20.4 (local)",
+        "metadata_store": "SQLite (local disposable state)",
+        "cache": "local in-process"
+      },
+      "generators": {
+        "k6": "v2.4.0",
+        "locust": "2.49.0"
+      },
+      "notes": [
+        "Tier artifacts record date, environment, generator versions, seed mode and scenario metrics, but do not embed a git commit or dirty flag; they are published as a standalone local load-tier campaign associated with merge commit 2f788b8 and are not mixed with the 08cf295 retrieval comparison.",
+        "1K and 10K tiers use the production SDK batch ingestion path; the 100K tier uses deterministic synthetic Qdrant vectors and is read-scale only, not ingestion or model-quality evidence.",
+        "1M and 10M tiers are BLOCKED and unavailable; no values, zero placeholders or extrapolations are fabricated."
+      ]
+    },
+    "official_qa": {
+      "label": "Official QA answer/judge evaluation",
+      "status": "BLOCKED",
+      "reason": "No answer/judge LLM credentials or local runtime are configured in the benchmark environment; all published quality metrics are retrieval-only adapted-protocol results and must not be presented as end-to-end answer accuracy."
+    }
+  },
+  "competitor_status": [
+    {
+      "name": "Mem0",
+      "status": "BLOCKED",
+      "available": false,
+      "reason": "No verified local competitor adapter run was executable in this environment; optional package/API configuration unavailable; no score is fabricated or inferred."
+    },
+    {
+      "name": "Zep",
+      "status": "BLOCKED",
+      "available": false,
+      "reason": "Hosted Zep service requires credentials not available locally; Zep Cloud is not approximated by Graphiti OSS; no score is fabricated."
+    },
+    {
+      "name": "Graphiti",
+      "status": "BLOCKED",
+      "available": false,
+      "reason": "Requires an isolated Neo4j service, graphiti-core and configured providers; adapter unverified and services unavailable locally; no score is fabricated."
+    },
+    {
+      "name": "Letta",
+      "status": "BLOCKED",
+      "available": false,
+      "reason": "Optional Letta/MemGPT adapter and runtime are unavailable in the local environment; no score is fabricated."
+    },
+    {
+      "name": "MemOS",
+      "status": "BLOCKED",
+      "available": false,
+      "reason": "Optional MemOS package/adapter is unavailable in the local environment; no score is fabricated."
+    },
+    {
+      "name": "Cognee",
+      "status": "BLOCKED",
+      "available": false,
+      "reason": "Requires configured LLM/embedding providers and graph/vector services; adapter unverified and dependencies unavailable locally; no score is fabricated."
+    },
+    {
+      "name": "Supermemory",
+      "status": "BLOCKED",
+      "available": false,
+      "reason": "Requires the official SDK/API configuration and credentials; unavailable locally; no score is fabricated."
+    }
+  ],
+  "competitor_methodology": "A measured competitor row requires a verified adapter, pinned package/service versions, matched dataset/revision, ingestion mode, embedding/reranker models, top-k, token budget, hardware and clean-commit provenance. Unavailable competitors are listed only in this methodology/status table and are never rendered as zero or missing chart bars.",
   "blocked_comparisons": [
     {
-      "name": "Official QA answer/judge accuracy (LongMemEval/LoCoMo/MemoryAgentBench)",
-      "reason": "No answer/judge LLM credentials or local runtime configured; all reported metrics are retrieval-only adapted-protocol measurements, not answer accuracy.",
-      "status": "BLOCKED"
+      "name": "Official QA answer/judge accuracy (LongMemEval / LoCoMo / MemoryAgentBench)",
+      "status": "BLOCKED",
+      "reason": "No answer/judge LLM credentials or local runtime configured; all quality metrics are retrieval-only adapted-protocol measurements, not end-to-end answer accuracy."
     },
     {
       "name": "LongMemEval-M",
-      "reason": "Official dataset/spec not available or pinned in bench/comparison-lock.json; no substitute dataset or score is claimed.",
-      "status": "BLOCKED"
+      "status": "BLOCKED",
+      "reason": "Official dataset/spec is not available or pinned in bench/comparison-lock.json; no substitute dataset or score is claimed."
     },
     {
-      "name": "Competitor engine runs (Mem0, Zep, LangGraph, Graphiti, Letta, MemOS, Cognee, Supermemory)",
-      "reason": "Optional packages/credentials/Neo4j services unavailable locally; workflow pins remain recorded in .github/workflows/memory-comparison.yml and optional runner availability artifacts; no scores are fabricated.",
-      "status": "BLOCKED"
+      "name": "Competitor engine runs (Mem0, Zep, Graphiti, Letta, MemOS, Cognee, Supermemory)",
+      "status": "BLOCKED",
+      "reason": "Verified local adapters, optional packages, credentials or graph services are unavailable; no competitor score is fabricated and unavailable engines appear only in the methodology/status table."
     },
     {
       "name": "MemoryAgentBench QA accuracy and remaining competencies",
-      "reason": "Conflict Resolution (8 rows / 800 q) is ingested and queried retrieval-only; official QA accuracy requires an answer/judge LLM and upstream exports have no per-chunk gold evidence labels. Accurate Retrieval, Long-Range Understanding and Test-Time Learning exceed local compute budget for full runs and remain blocked.",
-      "status": "PARTIAL/BLOCKED"
+      "status": "PARTIAL/BLOCKED",
+      "reason": "Conflict Resolution (8 rows / 800 questions) is ingested and queried retrieval-only; official QA accuracy requires an answer/judge LLM and upstream exports contain no per-chunk gold evidence labels. Accurate Retrieval, Long-Range Understanding and Test-Time Learning exceed the local compute budget and remain blocked."
     },
     {
-      "name": "1M-10M real infrastructure scale and external k6/Locust load tests",
-      "reason": "Local capacity cannot certify 1M/10M tiers and k6/Locust binaries are unavailable; Phase 91 local isolated HTTP API+Qdrant load substitute is recorded separately and is not production capacity.",
-      "status": "BLOCKED"
+      "name": "1M and 10M real-infrastructure scale tiers",
+      "status": "BLOCKED",
+      "reason": "Local single-node capacity cannot certify 1M/10M tiers; 1K/10K and a clearly labelled synthetic 100K read-scale tier are published separately in Category D; 1M/10M are never fabricated, extrapolated or reported as zero."
+    },
+    {
+      "name": "Sparse neural/SPLADE and late-interaction model evaluation",
+      "status": "BLOCKED",
+      "reason": "No matching pinned local model/package was available in the benchmark environment; no scores are inferred."
+    },
+    {
+      "name": "Official BEIR / MTEB / VectorDBBench / ANN-Benchmarks / SWE leaderboard submissions",
+      "status": "BLOCKED",
+      "reason": "Published BEIR results use an adapted memory-engine ingestion protocol, not the official leaderboard evaluator or submission process; external suites are not available locally and no official leaderboard score is claimed."
     }
   ],
-  "gates": "bench/eval/quality_gates.json",
   "reproducibility": {
-    "blocked_status_dir": "docs/benchmarks/phase92-benchmarks/blocked",
-    "commands": "docs/benchmarks/phase92-benchmarks/commands.json",
+    "commands": "docs/benchmarks/full-dataset-eval/commands.json",
     "comparison_lock": "bench/comparison-lock.json",
+    "methodology": "docs/benchmarks/METHODOLOGY.md",
+    "raw_artifacts_dir": "docs/benchmarks/full-dataset-eval",
+    "standalone_artifacts_dir": "docs/benchmarks/standalone-performance",
+    "load_scale_dir": "docs/benchmarks/load-scale",
     "dataset_pins": {
       "beir_nfcorpus": "bench/comparison-lock.json#beir_nfcorpus",
       "beir_scifact": "bench/comparison-lock.json#beir_scifact",
@@ -65,8 +293,12 @@
       "locomo": "bench/comparison-lock.json#locomo",
       "longmemeval": "bench/comparison-lock.json#longmemeval",
       "memoryagentbench": "bench/comparison-lock.json#memoryagentbench"
-    },
-    "raw_artifacts_dir": "docs/benchmarks/phase92-benchmarks"
+    }
   },
-  "schema_version": 1
+  "notes": [
+    "All full-dataset retrieval results are retrieval-only adapted-protocol measurements; no end-to-end answer accuracy is claimed.",
+    "Categories A-E stay separate: controlled baselines, native retrieval, official QA, load/scale and diagnostics/standalone follow-ups are never pooled into one leaderboard.",
+    "Timestamps come from report provenance; generated output is deterministic without wall-clock fields.",
+    "Generated manifests, charts and tables contain repository-relative paths only."
+  ]
 }
