@@ -341,6 +341,52 @@ class TestRecurrence:
             assert manager.evaluate_time_triggers() == [intent]
         assert intent.trigger_at == expected
 
+    def test_monthly_returns_to_its_day_after_a_short_month(
+        self, manager: ProspectiveMemoryManager
+    ) -> None:
+        scheduled = datetime(2026, 1, 31, 9, 0, tzinfo=timezone.utc)
+        intent = manager.create_intent(
+            user_id="u1",
+            intent_text="Month-end report",
+            trigger_type=ProspectiveTriggerType.TIME_BASED,
+            trigger_at=scheduled,
+            recurrence=RecurrencePattern.MONTHLY,
+        )
+        fired = []
+        for _ in range(3):
+            with patch("hippocampai.prospective.prospective_memory.datetime") as clock:
+                clock.now.return_value = intent.trigger_at
+                assert manager.evaluate_time_triggers() == [intent]
+            fired.append(intent.trigger_at)
+        # Feb is clamped to the 28th, but March and April go back to the month end.
+        assert fired == [
+            datetime(2026, 2, 28, 9, 0, tzinfo=timezone.utc),
+            datetime(2026, 3, 31, 9, 0, tzinfo=timezone.utc),
+            datetime(2026, 4, 30, 9, 0, tzinfo=timezone.utc),
+        ]
+
+    def test_very_old_daily_intent_jumps_straight_to_the_next_slot(
+        self, manager: ProspectiveMemoryManager
+    ) -> None:
+        anchor = datetime(1900, 1, 1, 9, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 6, 10, 14, 0, tzinfo=timezone.utc)
+        steps = []
+        real_add = ProspectiveMemoryManager._add_months
+
+        def counting_add(when: datetime, months: int) -> datetime:
+            steps.append(months)
+            return real_add(when, months)
+
+        assert ProspectiveMemoryManager._next_occurrence_after(
+            anchor, RecurrencePattern.DAILY, now
+        ) == datetime(2026, 6, 11, 9, 0, tzinfo=timezone.utc)
+        with patch.object(ProspectiveMemoryManager, "_add_months", staticmethod(counting_add)):
+            assert ProspectiveMemoryManager._next_occurrence_after(
+                anchor, RecurrencePattern.MONTHLY, now
+            ) == datetime(2026, 7, 1, 9, 0, tzinfo=timezone.utc)
+        # Direct calculation, not one call per missed month since 1900.
+        assert len(steps) <= 3
+
 
 # ---------- Lifecycle ----------
 

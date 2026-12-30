@@ -75,6 +75,9 @@ class ProspectiveIntent(BaseModel):
     recurrence: RecurrencePattern = RecurrencePattern.NONE
     recurrence_cron: Optional[str] = None
     remaining_occurrences: Optional[int] = None
+    # First scheduled time of a recurring intent. Later occurrences are counted
+    # from it, so a month-end clamp (Jan 31 -> Feb 28) doesn't move later months.
+    recurrence_anchor: Optional[datetime] = None
 
     # Priority & status
     priority: int = Field(default=5, ge=0, le=10)
@@ -93,7 +96,9 @@ class ProspectiveIntent(BaseModel):
     trigger_count: int = 0
     metadata: dict[str, Any] = Field(default_factory=dict)
 
-    @field_validator("expires_at", "trigger_at", "time_window_start", "time_window_end")
+    @field_validator(
+        "expires_at", "trigger_at", "time_window_start", "time_window_end", "recurrence_anchor"
+    )
     @classmethod
     def _assume_utc(cls, value: Optional[datetime]) -> Optional[datetime]:
         """Treat timezone-free scheduling inputs as UTC for both API and SDK callers."""
@@ -371,6 +376,8 @@ class ProspectiveMemoryManager:
                     logger.info(f"Intent {intent.id} exhausted all occurrences")
                     return
 
+            if intent.recurrence_anchor is None and intent.trigger_at is not None:
+                intent.recurrence_anchor = intent.trigger_at
             next_trigger = self._compute_next_trigger(intent)
             if next_trigger and (intent.expires_at is None or next_trigger < intent.expires_at):
                 intent.trigger_at = next_trigger
@@ -386,31 +393,45 @@ class ProspectiveMemoryManager:
                 return None
             return self._next_cron_time(intent.recurrence_cron, now)
 
-        # Step from the scheduled time, not from when the loop happened to
+        # Count from the scheduled time, not from when the loop happened to
         # fire it, so a late poll doesn't push every later occurrence back.
         # Slots missed while the worker was down are skipped, not replayed.
-        next_at = intent.trigger_at or now
-        while True:
-            stepped = self._step_recurrence(next_at, intent.recurrence)
-            if stepped is None:
-                return None
-            next_at = stepped
-            if next_at > now:
-                return next_at
+        anchor = intent.recurrence_anchor or intent.trigger_at or now
+        return self._next_occurrence_after(anchor, intent.recurrence, now)
 
     @staticmethod
-    def _step_recurrence(when: datetime, recurrence: RecurrencePattern) -> Optional[datetime]:
-        """Move one recurrence step forward from ``when``."""
-        if recurrence == RecurrencePattern.DAILY:
-            return when + timedelta(days=1)
-        if recurrence == RecurrencePattern.WEEKLY:
-            return when + timedelta(weeks=1)
+    def _next_occurrence_after(
+        anchor: datetime, recurrence: RecurrencePattern, now: datetime
+    ) -> Optional[datetime]:
+        """Return the first occurrence after ``now`` (at least one step past ``anchor``).
+
+        Computed directly rather than step by step, so an intent that was due
+        long ago doesn't loop through every missed slot.
+        """
+        if recurrence in (RecurrencePattern.DAILY, RecurrencePattern.WEEKLY):
+            period = (
+                timedelta(days=1) if recurrence == RecurrencePattern.DAILY else timedelta(weeks=1)
+            )
+            steps = max(1, (now - anchor) // period + 1)
+            return anchor + steps * period
+
         if recurrence == RecurrencePattern.MONTHLY:
-            # Same day next month, clamped to the month's last day (Jan 31 -> Feb 28).
-            year, month = (when.year + 1, 1) if when.month == 12 else (when.year, when.month + 1)
-            day = min(when.day, calendar.monthrange(year, month)[1])
-            return when.replace(year=year, month=month, day=day)
+            months = max(1, (now.year - anchor.year) * 12 + (now.month - anchor.month))
+            candidate = ProspectiveMemoryManager._add_months(anchor, months)
+            while candidate <= now:  # at most a couple of extra steps
+                months += 1
+                candidate = ProspectiveMemoryManager._add_months(anchor, months)
+            return candidate
+
         return None
+
+    @staticmethod
+    def _add_months(anchor: datetime, months: int) -> datetime:
+        """Same day ``months`` later, clamped to the month's last day (Jan 31 -> Feb 28)."""
+        total = anchor.month - 1 + months
+        year, month = anchor.year + total // 12, total % 12 + 1
+        day = min(anchor.day, calendar.monthrange(year, month)[1])
+        return anchor.replace(year=year, month=month, day=day)
 
     @staticmethod
     def _next_cron_time(cron_expr: str, after: datetime) -> Optional[datetime]:
