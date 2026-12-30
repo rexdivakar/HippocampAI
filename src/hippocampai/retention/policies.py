@@ -2,7 +2,7 @@
 
 import inspect
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from hippocampai.consistency.lifecycle_store import LifecycleStateStore
@@ -619,13 +619,10 @@ class RetentionPolicyManager:
                 if policy.memory_type:
                     filters["type"] = policy.memory_type
 
-                memories = self.qdrant.scroll(
-                    collection_name=collection, filters=filters if filters else None, limit=10000
-                )
+                memories = self._scan_policy_memories(collection, filters)
 
                 # Check expiration
-                for mem in memories:
-                    payload = mem["payload"]
+                for mem, payload in self._score_policy_memories(memories, policy):
                     created_at = payload.get("created_at")
                     if not created_at:
                         continue
@@ -634,13 +631,17 @@ class RetentionPolicyManager:
 
                     if isinstance(created_at, str):
                         created_at = parse_iso_datetime(created_at)
+                    if created_at.tzinfo is None:
+                        created_at = created_at.replace(tzinfo=timezone.utc)
 
                     age_days = (datetime.now(timezone.utc) - created_at).days
                     days_until_expiration = policy.retention_days - age_days
 
                     if 0 < days_until_expiration <= days_threshold:
-                        # Check if it would be deleted
-                        if policy.should_delete(payload):
+                        # The memory is still inside its window today, so ask the policy
+                        # whether it would delete it once the window ends.
+                        expires_at = created_at + timedelta(days=policy.retention_days)
+                        if policy.should_delete(payload, as_of=expires_at):
                             expiring.append(
                                 {
                                     "memory_id": mem["id"],

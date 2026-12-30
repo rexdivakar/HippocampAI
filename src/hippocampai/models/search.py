@@ -83,8 +83,14 @@ class RetentionPolicy(BaseModel):
     last_run_at: Optional[datetime] = None
     deleted_count: int = 0
 
-    def explain(self, memory_data: dict[str, Any]) -> dict[str, Any]:
-        """Return a deterministic, explainable retention decision for a memory."""
+    def explain(
+        self, memory_data: dict[str, Any], as_of: Optional[datetime] = None
+    ) -> dict[str, Any]:
+        """Return a deterministic, explainable retention decision for a memory.
+
+        ``as_of`` evaluates the policy at another moment (default: now), e.g. at
+        the time a memory leaves its retention window.
+        """
         if not self.enabled:
             return {"decision": "keep", "reason": "policy_disabled", "age_days": None}
 
@@ -97,7 +103,10 @@ class RetentionPolicy(BaseModel):
             created_at = parse_iso_datetime(created_at)
         if created_at.tzinfo is None:
             created_at = created_at.replace(tzinfo=timezone.utc)
-        age_days = (datetime.now(timezone.utc) - created_at).days
+        now = as_of or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        age_days = (now - created_at).days
 
         if age_days < self.retention_days:
             return {"decision": "keep", "reason": "within_retention_window", "age_days": age_days}
@@ -174,6 +183,6 @@ class RetentionPolicy(BaseModel):
 
         return {"decision": "delete", "reason": "eligible", "age_days": age_days}
 
-    def should_delete(self, memory_data: dict[str, Any]) -> bool:
+    def should_delete(self, memory_data: dict[str, Any], as_of: Optional[datetime] = None) -> bool:
         """Return True only when the formulaic policy permits deletion."""
-        return bool(self.explain(memory_data)["decision"] == "delete")
+        return bool(self.explain(memory_data, as_of=as_of)["decision"] == "delete")
