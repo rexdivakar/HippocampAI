@@ -4,6 +4,7 @@ Supports time-based triggers (fire at datetime / cron), event-based triggers
 (fire when recall query matches keywords/regex/embedding), and hybrid triggers.
 """
 
+import calendar
 import logging
 import math
 import re
@@ -378,17 +379,37 @@ class ProspectiveMemoryManager:
 
     def _compute_next_trigger(self, intent: ProspectiveIntent) -> Optional[datetime]:
         """Compute the next trigger datetime for a recurring intent."""
-        base = intent.triggered_at or datetime.now(timezone.utc)
+        now = intent.triggered_at or datetime.now(timezone.utc)
 
-        if intent.recurrence == RecurrencePattern.DAILY:
-            return base + timedelta(days=1)
-        if intent.recurrence == RecurrencePattern.WEEKLY:
-            return base + timedelta(weeks=1)
-        if intent.recurrence == RecurrencePattern.MONTHLY:
-            # Approximate: 30 days
-            return base + timedelta(days=30)
-        if intent.recurrence == RecurrencePattern.CUSTOM_CRON and intent.recurrence_cron:
-            return self._next_cron_time(intent.recurrence_cron, base)
+        if intent.recurrence == RecurrencePattern.CUSTOM_CRON:
+            if not intent.recurrence_cron:
+                return None
+            return self._next_cron_time(intent.recurrence_cron, now)
+
+        # Step from the scheduled time, not from when the loop happened to
+        # fire it, so a late poll doesn't push every later occurrence back.
+        # Slots missed while the worker was down are skipped, not replayed.
+        next_at = intent.trigger_at or now
+        while True:
+            stepped = self._step_recurrence(next_at, intent.recurrence)
+            if stepped is None:
+                return None
+            next_at = stepped
+            if next_at > now:
+                return next_at
+
+    @staticmethod
+    def _step_recurrence(when: datetime, recurrence: RecurrencePattern) -> Optional[datetime]:
+        """Move one recurrence step forward from ``when``."""
+        if recurrence == RecurrencePattern.DAILY:
+            return when + timedelta(days=1)
+        if recurrence == RecurrencePattern.WEEKLY:
+            return when + timedelta(weeks=1)
+        if recurrence == RecurrencePattern.MONTHLY:
+            # Same day next month, clamped to the month's last day (Jan 31 -> Feb 28).
+            year, month = (when.year + 1, 1) if when.month == 12 else (when.year, when.month + 1)
+            day = min(when.day, calendar.monthrange(year, month)[1])
+            return when.replace(year=year, month=month, day=day)
         return None
 
     @staticmethod
