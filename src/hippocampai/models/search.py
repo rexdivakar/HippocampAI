@@ -1,5 +1,6 @@
 """Search-related models and enums."""
 
+import inspect
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional
@@ -185,4 +186,19 @@ class RetentionPolicy(BaseModel):
 
     def should_delete(self, memory_data: dict[str, Any], as_of: Optional[datetime] = None) -> bool:
         """Return True only when the formulaic policy permits deletion."""
+        if as_of is None or not accepts_as_of(self.explain):
+            # Subclasses that override explain() with the older one-argument
+            # signature keep working; they are evaluated at the current time.
+            return bool(self.explain(memory_data)["decision"] == "delete")
         return bool(self.explain(memory_data, as_of=as_of)["decision"] == "delete")
+
+
+def accepts_as_of(method: Any) -> bool:
+    """Return True if a retention method can take the ``as_of`` keyword."""
+    try:
+        params = inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+    return "as_of" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )

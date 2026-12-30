@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from hippocampai.consistency.lifecycle_store import LifecycleStateStore
-from hippocampai.models.search import RetentionPolicy
+from hippocampai.models.search import RetentionPolicy, accepts_as_of
 from hippocampai.vector.qdrant_store import QdrantStore
 
 logger = logging.getLogger(__name__)
@@ -599,9 +599,16 @@ class RetentionPolicyManager:
         if not policies:
             return []
 
-        expiring = []
+        # Earliest report per memory: apply_policies() deletes a memory under the
+        # first policy that allows it, so later policies never get to it.
+        expiring_by_id: dict[str, dict[str, Any]] = {}
+        due_now: set[str] = set()
 
-        for policy in policies:
+        for live_policy in policies:
+            # Work from a snapshot so a concurrent update_policy() can't change
+            # retention_days halfway through this policy's scan.
+            policy = live_policy.model_copy()
+            retention_days = policy.retention_days
             # Determine collections
             collections = []
             if policy.memory_type:
@@ -634,29 +641,52 @@ class RetentionPolicyManager:
                     if created_at.tzinfo is None:
                         created_at = created_at.replace(tzinfo=timezone.utc)
 
+                    mem_id = str(mem["id"])
                     age_days = (datetime.now(timezone.utc) - created_at).days
-                    days_until_expiration = policy.retention_days - age_days
+                    days_until_expiration = retention_days - age_days
 
-                    if 0 < days_until_expiration <= days_threshold:
-                        # The memory is still inside its window today, so ask the policy
-                        # whether it would delete it once the window ends.
-                        expires_at = created_at + timedelta(days=policy.retention_days)
-                        if policy.should_delete(payload, as_of=expires_at):
-                            expiring.append(
-                                {
-                                    "memory_id": mem["id"],
-                                    "text": payload.get("text", ""),
-                                    "user_id": payload.get("user_id"),
-                                    "type": payload.get("type"),
-                                    "importance": payload.get("importance", 5.0),
-                                    "days_until_expiration": days_until_expiration,
-                                    "policy_name": policy.name,
-                                }
-                            )
+                    if days_until_expiration <= 0:
+                        # Another policy may already make it eligible today; then
+                        # the next run deletes it and no later expiry applies.
+                        if policy.should_delete(payload):
+                            due_now.add(mem_id)
+                        continue
 
+                    if days_until_expiration > days_threshold:
+                        continue
+
+                    # The memory is still inside its window today, so ask the policy
+                    # whether it would delete it once the window ends.
+                    expires_at = created_at + timedelta(days=retention_days)
+                    if not self._would_delete_at(policy, payload, expires_at):
+                        continue
+
+                    current = expiring_by_id.get(mem_id)
+                    if current and current["days_until_expiration"] <= days_until_expiration:
+                        continue
+                    expiring_by_id[mem_id] = {
+                        "memory_id": mem["id"],
+                        "text": payload.get("text", ""),
+                        "user_id": payload.get("user_id"),
+                        "type": payload.get("type"),
+                        "importance": payload.get("importance", 5.0),
+                        "days_until_expiration": days_until_expiration,
+                        "policy_name": policy.name,
+                    }
+
+        expiring = [m for mid, m in expiring_by_id.items() if mid not in due_now]
         # Sort by days until expiration
         expiring.sort(key=lambda x: x["days_until_expiration"])
         return expiring
+
+    @staticmethod
+    def _would_delete_at(policy: RetentionPolicy, payload: dict[str, Any], when: datetime) -> bool:
+        """Ask the policy about deletion at ``when``, tolerating older overrides."""
+        if accepts_as_of(policy.should_delete):
+            return bool(policy.should_delete(payload, as_of=when))
+        # A subclass with the older should_delete(memory_data) signature can only
+        # answer for the current time.
+        return bool(policy.should_delete(payload))
 
     def get_statistics(self) -> dict:
         """Get retention policy statistics."""
