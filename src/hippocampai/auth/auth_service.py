@@ -24,6 +24,8 @@ class AuthService:
 
     # Characters of the full key stored in api_keys.key_prefix ('hc_live_' + 7).
     KEY_PREFIX_LENGTH = 15
+    # Longest prefix the api_keys.key_prefix column can hold (VARCHAR(20)).
+    MAX_STORED_PREFIX_LENGTH = 20
 
     def __init__(self, db_pool: Any):
         """Initialize with a database pool.
@@ -305,13 +307,23 @@ class AuthService:
         Returns:
             Dict with api_key_id, user_id, tier if valid, None otherwise
         """
+        # Only bcrypt-check keys whose stored prefix is a prefix of the
+        # submitted key. Checking every active key made each request cost one
+        # bcrypt hash per key in the database, so any request with a wrong key
+        # could tie up the server. Looking the candidates up by exact prefix
+        # keeps the query on the key_prefix index and still finds keys stored
+        # with a shorter (older or hand-made) or longer prefix.
+        candidate_prefixes: list[Optional[str]] = [
+            api_key[:length]
+            for length in range(1, min(len(api_key), self.MAX_STORED_PREFIX_LENGTH) + 1)
+        ]
+        if not candidate_prefixes:
+            return None
+        # Pad to a fixed number of parameters so the query text never changes;
+        # NULL never equals a stored prefix.
+        candidate_prefixes += [None] * (self.MAX_STORED_PREFIX_LENGTH - len(candidate_prefixes))
+
         async with self.db_pool.acquire() as conn:
-            # Only bcrypt-check keys whose stored prefix matches the submitted
-            # key. Checking every active key made each request cost one bcrypt
-            # hash per key in the database, so any request with a wrong key
-            # could tie up the server. Shorter stored prefixes (older or
-            # hand-made keys) are still checked, as long as the key starts
-            # with them.
             rows = await conn.fetch(
                 """
                 SELECT ak.*, u.tier as user_tier
@@ -320,16 +332,16 @@ class AuthService:
                 WHERE ak.is_active = true
                     AND u.is_active = true
                     AND (ak.expires_at IS NULL OR ak.expires_at > NOW())
-                    AND (ak.key_prefix = $1 OR LENGTH(ak.key_prefix) < $2)
+                    AND ak.key_prefix IN (
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                        $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
+                    )
                 """,
-                api_key[: self.KEY_PREFIX_LENGTH],
-                self.KEY_PREFIX_LENGTH,
+                *candidate_prefixes,
             )
 
             # Check hash against submitted key
             for row in rows:
-                if not api_key.startswith(row["key_prefix"]):
-                    continue
                 if bcrypt.checkpw(api_key.encode(), row["key_hash"].encode()):
                     # Update last_used_at
                     await conn.execute(

@@ -103,3 +103,29 @@ async def test_key_with_short_stored_prefix_still_validates(auth_service):
     assert validated is not None
     assert validated["user_id"] == str(user.id)
     assert await auth_service.validate_api_key("hc_live_handmadekeyWRONG") is None
+
+
+@pytest.mark.asyncio
+async def test_key_with_longer_stored_prefix_still_validates(auth_service, checkpw_calls):
+    user = await auth_service.create_user(
+        UserCreate(email="longer@example.com", password="password123")
+    )
+    full_key = "hc_live_longerprefix0123456789"
+    key_hash = bcrypt.hashpw(full_key.encode(), bcrypt.gensalt()).decode()
+    async with auth_service.db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO api_keys (id, user_id, key_prefix, key_hash, name, scopes) "
+            "VALUES ($1, $2, $3, $4, $5, $6)",
+            "22222222-2222-2222-2222-222222222222",
+            str(user.id),
+            full_key[:20],
+            key_hash,
+            "longer prefix",
+            '["memories:read"]',
+        )
+
+    validated = await auth_service.validate_api_key(full_key)
+
+    assert validated is not None
+    assert validated["user_id"] == str(user.id)
+    assert len(checkpw_calls) == 1
