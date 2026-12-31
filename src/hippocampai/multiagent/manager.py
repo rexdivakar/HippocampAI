@@ -189,7 +189,9 @@ class MultiAgentManager:
             granter_agent_id: Agent granting permission
             grantee_agent_id: Agent receiving permission
             permissions: Set of permissions to grant
-            memory_filters: Optional filters (type, tags, etc.)
+            memory_filters: Optional filters that limit which memories the
+                grant covers, e.g. ``{"type": "fact"}`` or
+                ``{"tags": ["project-x"]}``. See ``AgentPermission.matches_memory``.
             expires_at: Optional expiration datetime
 
         Returns:
@@ -218,7 +220,11 @@ class MultiAgentManager:
         return False
 
     def check_permission(
-        self, agent_id: str, target_agent_id: str, permission: PermissionType
+        self,
+        agent_id: str,
+        target_agent_id: str,
+        permission: PermissionType,
+        memory: Optional[Memory] = None,
     ) -> bool:
         """Check if an agent has permission to access another agent's memories.
 
@@ -226,6 +232,8 @@ class MultiAgentManager:
             agent_id: Agent requesting access
             target_agent_id: Agent whose memories are being accessed
             permission: Permission type to check
+            memory: Optional memory being accessed. When given, only grants
+                whose ``memory_filters`` cover this memory count.
 
         Returns:
             True if permission is granted
@@ -242,6 +250,7 @@ class MultiAgentManager:
                 and perm.is_active
                 and not perm.is_expired()
                 and perm.has_permission(permission)
+                and (memory is None or perm.matches_memory(memory))
             ):
                 return True
 
@@ -296,8 +305,8 @@ class MultiAgentManager:
                 return True
 
         elif visibility == MemoryVisibility.SHARED:
-            # Check explicit permissions
-            return self.check_permission(agent_id, memory.agent_id, permission)
+            # Check explicit permissions, limited by each grant's memory_filters
+            return self.check_permission(agent_id, memory.agent_id, permission, memory)
 
         # Private - only owner can access
         return False
@@ -337,7 +346,9 @@ class MultiAgentManager:
             return None
 
         # Check permission for share: target needs permission from source to receive the memory
-        if not self.check_permission(target_agent_id, source_agent_id, PermissionType.SHARE):
+        if not self.check_permission(
+            target_agent_id, source_agent_id, PermissionType.SHARE, memory
+        ):
             logger.warning(
                 f"Agent {target_agent_id} doesn't have SHARE permission from {source_agent_id}"
             )
