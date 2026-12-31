@@ -208,14 +208,17 @@ class RateLimiter:
                     window=window,
                 )
 
-        # All windows OK - increment counters atomically
+        # All windows OK - increment counters atomically.
+        # The expiry is only set when a window starts (SET NX). Setting it on
+        # every request would push the reset back each time, so steady traffic
+        # below the limit would keep adding to one window and get blocked.
         pipe = self.redis.pipeline()
         for window, limit in limits.items():
             key = f"rate_limit:{api_key_id}:{window}"
             window_seconds = self.WINDOW_SECONDS[window]
 
+            pipe.set(key, 0, ex=window_seconds, nx=True)
             pipe.incr(key)
-            pipe.expire(key, window_seconds)
 
         await pipe.execute()
 
