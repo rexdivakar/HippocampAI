@@ -335,6 +335,10 @@ class RetentionPolicyManager:
         decisions: list[dict[str, Any]] = []
         protected_count = 0
         failed_count = 0
+        # A real run deletes a memory under the first policy that allows it, so
+        # later policies never scan it again. A dry run deletes nothing, so it
+        # has to skip those memories itself or it counts them once per policy.
+        dry_run_eligible: set[str] = set()
 
         for policy in policies:
             logger.info(f"Applying retention policy '{policy.name}'")
@@ -365,6 +369,8 @@ class RetentionPolicyManager:
                 scored_memories = self._score_policy_memories(memories, policy)
                 to_delete_ids: list[str] = []
                 for mem, payload in scored_memories:
+                    if dry_run and str(mem["id"]) in dry_run_eligible:
+                        continue
                     quality = {
                         key: payload.get("metadata", {}).get(key)
                         for key in ("utility_score", "novelty_score")
@@ -387,6 +393,8 @@ class RetentionPolicyManager:
                         protected_count += 1
                     if explanation["decision"] != "delete":
                         continue
+                    if dry_run:
+                        dry_run_eligible.add(str(mem["id"]))
                     if self._delete_callback is not None:
                         if dry_run:
                             policy_deleted += 1
@@ -474,6 +482,10 @@ class RetentionPolicyManager:
         decisions: list[dict[str, Any]] = []
         protected_count = 0
         failed_count = 0
+        # A real run deletes a memory under the first policy that allows it, so
+        # later policies never scan it again. A dry run deletes nothing, so it
+        # has to skip those memories itself or it counts them once per policy.
+        dry_run_eligible: set[str] = set()
 
         for policy in policies:
             logger.info(f"Applying retention policy '{policy.name}'")
@@ -499,6 +511,8 @@ class RetentionPolicyManager:
                 scored_memories = self._score_policy_memories(memories, policy)
                 to_delete_ids: list[str] = []
                 for mem, payload in scored_memories:
+                    if dry_run and str(mem["id"]) in dry_run_eligible:
+                        continue
                     quality = {
                         key: payload.get("metadata", {}).get(key)
                         for key in ("utility_score", "novelty_score")
@@ -521,6 +535,8 @@ class RetentionPolicyManager:
                         protected_count += 1
                     if explanation["decision"] != "delete":
                         continue
+                    if dry_run:
+                        dry_run_eligible.add(str(mem["id"]))
                     if self._delete_callback is not None:
                         if dry_run:
                             policy_deleted += 1
