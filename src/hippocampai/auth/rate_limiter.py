@@ -1,4 +1,4 @@
-"""Redis-based rate limiter using sliding window algorithm."""
+"""Redis-based rate limiter using sliding-window counters."""
 
 import hashlib
 import logging
@@ -125,7 +125,7 @@ def get_login_limiter(request: Any) -> LoginAttemptLimiter:
 
 
 class RateLimiter:
-    """Rate limiter using Redis sliding window algorithm."""
+    """Rate limiter using Redis sliding-window counters."""
 
     # Rate limits per tier (requests per time window)
     TIER_LIMITS = {
@@ -166,13 +166,65 @@ class RateLimiter:
         """
         self.redis = redis
 
+    # Bucketed keys are versioned so they never share a name with the old
+    # single-counter keys (rate_limit:{id}:{window}). Replicas still running the
+    # old code keep refreshing those keys during a rolling deploy; with separate
+    # names they can't keep a client blocked on the new code. The old keys just
+    # expire on their own.
+    KEY_VERSION = "v2"
+
+    def _bucket_key(self, api_key_id: UUID, window: str, bucket: int) -> str:
+        return f"rate_limit:{self.KEY_VERSION}:{api_key_id}:{window}:{bucket}"
+
+    def _window_state(
+        self, api_key_id: UUID, window: str, now: float
+    ) -> tuple[str, str, int, float]:
+        """Return (current_key, previous_key, window_seconds, elapsed) for a window."""
+        window_seconds = self.WINDOW_SECONDS[window]
+        bucket = int(now // window_seconds)
+        elapsed = now - bucket * window_seconds
+        return (
+            self._bucket_key(api_key_id, window, bucket),
+            self._bucket_key(api_key_id, window, bucket - 1),
+            window_seconds,
+            elapsed,
+        )
+
+    @staticmethod
+    def _estimate(previous: int, current: int, elapsed: float, window_seconds: int) -> float:
+        """Requests in the rolling window ending now.
+
+        The previous bucket is weighted by how much of it still overlaps the
+        rolling window, assuming its requests were spread evenly.
+        """
+        weight = max(0.0, 1.0 - elapsed / window_seconds)
+        return previous * weight + current
+
+    @staticmethod
+    def _retry_after(
+        previous: int, current: int, limit: int, elapsed: float, window_seconds: int
+    ) -> int:
+        """Seconds until one more request fits, given the counts without it."""
+        if current + 1 <= limit:
+            if previous <= 0:
+                return 1
+            # Wait until the previous bucket's share has decayed enough.
+            target = window_seconds * (1 - (limit - current - 1) / previous)
+            return max(1, math.ceil(target - elapsed))
+        # The current bucket alone is full: it has to roll over and decay first.
+        target = window_seconds * (1 - (limit - 1) / current)
+        return max(1, math.ceil(window_seconds - elapsed + target))
+
     async def check_rate_limit(
         self, api_key_id: UUID, tier: str = "free"
     ) -> tuple[bool, RateLimitInfo]:
         """Check if request is allowed under rate limits.
 
-        Uses sliding window algorithm with multiple time windows.
-        All windows must be under their respective limits.
+        Uses a sliding-window counter per time window (minute, hour, day): each
+        window keeps a counter per fixed bucket, and the count for the rolling
+        window is the current bucket plus the overlapping share of the previous
+        one. A full allowance just before a bucket boundary therefore still
+        counts right after it. All windows must be under their limits.
 
         Args:
             api_key_id: API key ID
@@ -183,55 +235,62 @@ class RateLimiter:
             - allowed: True if request is allowed
             - rate_limit_info: RateLimitInfo with current limits
         """
-        # Get limits for tier
         limits = self.TIER_LIMITS.get(tier, self.TIER_LIMITS["free"])
+        now = time.time()
+        windows = [
+            (window, limit, *self._window_state(api_key_id, window, now))
+            for window, limit in limits.items()
+        ]
 
-        # Check all windows
-        for window, limit in limits.items():
-            key = f"rate_limit:{api_key_id}:{window}"
-            window_seconds = self.WINDOW_SECONDS[window]
-
-            # Get current count
-            count = await self.redis.get(key)
-            current_count = int(count) if count else 0
-
-            # Check if over limit
-            if current_count >= limit:
-                # Calculate reset time
-                ttl = await self.redis.ttl(key)
-                reset_at = int(time.time()) + (ttl if ttl > 0 else window_seconds)
-
-                return False, RateLimitInfo(
-                    limit=limit,
-                    remaining=0,
-                    reset_at=reset_at,
-                    window=window,
-                )
-
-        # All windows OK - increment counters atomically
+        # Count the request first and check the counts INCR returns, so parallel
+        # requests can't all pass a read made before any of them counted.
+        # Bucket keys live for two windows so the previous bucket can still be
+        # read. The expiry is only set when a bucket starts (SET NX).
         pipe = self.redis.pipeline()
-        for window, limit in limits.items():
-            key = f"rate_limit:{api_key_id}:{window}"
-            window_seconds = self.WINDOW_SECONDS[window]
+        for _window, _limit, current_key, previous_key, window_seconds, _elapsed in windows:
+            pipe.set(current_key, 0, ex=2 * window_seconds, nx=True)
+            pipe.incr(current_key)
+            pipe.get(previous_key)
+        results = await pipe.execute()
 
-            pipe.incr(key)
-            pipe.expire(key, window_seconds)
+        counts: list[tuple[int, int]] = []
+        for i in range(len(windows)):
+            current = int(results[3 * i + 1])
+            previous = int(results[3 * i + 2] or 0)
+            counts.append((previous, current))
 
-        await pipe.execute()
+        for (window, limit, _ck, _pk, window_seconds, elapsed), (previous, current) in zip(
+            windows, counts
+        ):
+            if self._estimate(previous, current, elapsed, window_seconds) <= limit:
+                continue
+            # Over the limit: take this request back out of every window so a
+            # rejected call doesn't use up quota. SET NX first keeps a TTL on
+            # the key even if it expired in between.
+            undo = self.redis.pipeline()
+            for _w, _l, undo_key, _p, undo_seconds, _e in windows:
+                undo.set(undo_key, 0, ex=2 * undo_seconds, nx=True)
+                undo.decr(undo_key)
+            await undo.execute()
+
+            retry_after = self._retry_after(previous, current - 1, limit, elapsed, window_seconds)
+            return False, RateLimitInfo(
+                limit=limit,
+                remaining=0,
+                reset_at=int(now) + retry_after,
+                window=window,
+            )
 
         # Return info for most restrictive window (minute)
-        minute_key = f"rate_limit:{api_key_id}:minute"
-        minute_count = await self.redis.get(minute_key)
-        current_count = int(minute_count) if minute_count else 1
-
-        minute_limit = limits["minute"]
-        ttl = await self.redis.ttl(minute_key)
-        reset_at = int(time.time()) + (ttl if ttl > 0 else 60)
+        minute_index = next(i for i, item in enumerate(windows) if item[0] == "minute")
+        _w, minute_limit, _ck, _pk, minute_seconds, minute_elapsed = windows[minute_index]
+        previous, current = counts[minute_index]
+        used = math.ceil(self._estimate(previous, current, minute_elapsed, minute_seconds))
 
         return True, RateLimitInfo(
             limit=minute_limit,
-            remaining=max(0, minute_limit - current_count),
-            reset_at=reset_at,
+            remaining=max(0, minute_limit - used),
+            reset_at=int(now - minute_elapsed + minute_seconds),
             window="minute",
         )
 
@@ -243,25 +302,27 @@ class RateLimiter:
             tier: User tier
 
         Returns:
-            Dict mapping window -> {count, limit, remaining, reset_at}
+            Dict mapping window -> {count, limit, remaining, reset_at}. count is
+            the rolling-window estimate, rounded up; reset_at is when the
+            current bucket ends.
         """
         limits = self.TIER_LIMITS.get(tier, self.TIER_LIMITS["free"])
+        now = time.time()
         usage = {}
 
         for window, limit in limits.items():
-            key = f"rate_limit:{api_key_id}:{window}"
-            count = await self.redis.get(key)
-            current_count = int(count) if count else 0
-
-            ttl = await self.redis.ttl(key)
-            window_seconds = self.WINDOW_SECONDS[window]
-            reset_at = int(time.time()) + (ttl if ttl > 0 else window_seconds)
+            current_key, previous_key, window_seconds, elapsed = self._window_state(
+                api_key_id, window, now
+            )
+            current = int(await self.redis.get(current_key) or 0)
+            previous = int(await self.redis.get(previous_key) or 0)
+            count = math.ceil(self._estimate(previous, current, elapsed, window_seconds))
 
             usage[window] = {
-                "count": current_count,
+                "count": count,
                 "limit": limit,
-                "remaining": max(0, limit - current_count),
-                "reset_at": reset_at,
+                "remaining": max(0, limit - count),
+                "reset_at": int(now - elapsed + window_seconds),
             }
 
         return usage
@@ -274,9 +335,15 @@ class RateLimiter:
         Args:
             api_key_id: API key ID
         """
+        now = time.time()
         for window in self.WINDOW_SECONDS.keys():
-            key = f"rate_limit:{api_key_id}:{window}"
-            await self.redis.delete(key)
+            current_key, previous_key, _seconds, _elapsed = self._window_state(
+                api_key_id, window, now
+            )
+            await self.redis.delete(current_key)
+            await self.redis.delete(previous_key)
+            # Counter left by the older single-key scheme, if any.
+            await self.redis.delete(f"rate_limit:{api_key_id}:{window}")
 
     async def set_custom_limit(
         self, api_key_id: UUID, window: str, limit: int, duration_seconds: int
@@ -307,7 +374,7 @@ class RateLimiter:
 class LocalRateLimiter(RateLimiter):
     """Process-local rate limiter used when Redis is not configured.
 
-    Sliding-window counters live in memory for the lifetime of the process.
+    Fixed-window counters live in memory for the lifetime of the process.
     For multi-worker/distributed deployments use the Redis-backed RateLimiter.
     """
 
