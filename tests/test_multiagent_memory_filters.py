@@ -119,3 +119,51 @@ def test_matches_memory_without_filters():
     memory = _shared("a", "anything", MemoryType.EVENT)
 
     assert permission.matches_memory(memory)
+
+
+class _FakeClient:
+    """Just enough of MemoryClient for get_agent_memories, newest memory first."""
+
+    def __init__(self, manager, memories):
+        self.multiagent = manager
+        self._memories = memories
+        self.pages = []
+
+    def get_memories(self, user_id, filters=None, limit=100):
+        return self.get_memories_paginated(user_id, filters, limit, offset=0)
+
+    def get_memories_paginated(self, user_id, filters=None, limit=100, offset=0):
+        self.pages.append((limit, offset))
+        matching = [m for m in self._memories if m.agent_id == filters["agent_id"]]
+        return matching[offset : offset + limit]
+
+
+def test_get_agent_memories_applies_grant_before_limit():
+    from hippocampai.client import MemoryClient
+
+    manager, owner, reader = _agents()
+    # 150 newer preferences, then 3 older facts: the grant only covers facts.
+    memories = [_shared(owner.id, f"preference {i}", MemoryType.PREFERENCE) for i in range(150)] + [
+        _shared(owner.id, f"fact {i}") for i in range(3)
+    ]
+    manager.grant_permission(owner.id, reader.id, {PermissionType.READ}, {"type": "fact"})
+    client = _FakeClient(manager, memories)
+
+    visible = MemoryClient.get_agent_memories(
+        client, owner.id, requesting_agent_id=reader.id, limit=2
+    )
+
+    assert [m.text for m in visible] == ["fact 0", "fact 1"]
+
+
+def test_get_agent_memories_for_own_agent_keeps_single_query():
+    from hippocampai.client import MemoryClient
+
+    manager, owner, _ = _agents()
+    memories = [_shared(owner.id, f"memory {i}") for i in range(5)]
+    client = _FakeClient(manager, memories)
+
+    own = MemoryClient.get_agent_memories(client, owner.id, limit=3)
+
+    assert [m.text for m in own] == ["memory 0", "memory 1", "memory 2"]
+    assert client.pages == [(3, 0)]
