@@ -95,6 +95,50 @@ class AgentPermission(BaseModel):
             return False
         return datetime.now(timezone.utc) > self.expires_at
 
+    def matches_memory(self, memory: Any) -> bool:
+        """Check whether a memory falls inside this grant's ``memory_filters``.
+
+        A grant without filters covers every memory. Otherwise every filter key
+        has to match:
+
+        * ``tags`` matches when the memory has at least one of the given tags.
+        * Any other key is compared with the memory field of that name, or with
+          ``memory.metadata[key]`` when the memory has no such field.
+        * A list (or tuple/set) value means "any of these values".
+
+        A memory that has no value for a filtered key is not covered.
+        """
+        if not self.memory_filters:
+            return True
+
+        metadata = getattr(memory, "metadata", None) or {}
+        for key, expected in self.memory_filters.items():
+            if isinstance(expected, (list, tuple, set, frozenset)):
+                allowed = [_plain_value(value) for value in expected]
+            else:
+                allowed = [_plain_value(expected)]
+
+            if hasattr(memory, key):
+                actual = getattr(memory, key)
+            elif key in metadata:
+                actual = metadata[key]
+            else:
+                return False
+
+            if actual is None:
+                return False
+            if isinstance(actual, (list, tuple, set, frozenset)):
+                if not any(_plain_value(value) in allowed for value in actual):
+                    return False
+            elif _plain_value(actual) not in allowed:
+                return False
+        return True
+
+
+def _plain_value(value: Any) -> Any:
+    """Compare enum members by their value, so "fact" matches MemoryType.FACT."""
+    return value.value if isinstance(value, Enum) else value
+
 
 class MemoryTransfer(BaseModel):
     """Record of memory transfer between agents."""

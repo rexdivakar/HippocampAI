@@ -6148,17 +6148,35 @@ class MemoryClient:
             return []
 
         # Get all memories for the user
-        filters = filters or {}
+        filters = dict(filters or {})
         filters["agent_id"] = agent_id
-        memories = self.get_memories(agent.user_id, filters=filters, limit=limit)
 
-        # Filter by permissions if requesting from another agent
-        if requesting_agent_id and requesting_agent_id != agent_id:
-            memories = self.multiagent.filter_accessible_memories(
-                requesting_agent_id, memories, PermissionType.READ
+        if not requesting_agent_id or requesting_agent_id == agent_id:
+            memories: list[Memory] = self.get_memories(agent.user_id, filters=filters, limit=limit)
+            return memories
+
+        # Another agent is asking: apply its permissions before the limit, so
+        # memories it can't see (private ones, or ones outside a grant's
+        # memory_filters) don't use up the limit and hide older ones it can see.
+        if limit <= 0:
+            return []
+        page_size = max(limit, 100)
+        accessible: list[Memory] = []
+        offset = 0
+        while len(accessible) < limit:
+            page = self.get_memories_paginated(
+                agent.user_id, filters=filters, limit=page_size, offset=offset
             )
+            accessible.extend(
+                self.multiagent.filter_accessible_memories(
+                    requesting_agent_id, page, PermissionType.READ
+                )
+            )
+            if len(page) < page_size:
+                break
+            offset += page_size
 
-        return memories
+        return accessible[:limit]
 
     def get_agent_stats(self, agent_id: str) -> Optional[Any]:
         """Get memory statistics for an agent.
