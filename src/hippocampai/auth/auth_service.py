@@ -22,6 +22,9 @@ from hippocampai.auth.models import (
 class AuthService:
     """Service for managing users and API keys."""
 
+    # Characters of the full key stored in api_keys.key_prefix ('hc_live_' + 7).
+    KEY_PREFIX_LENGTH = 15
+
     def __init__(self, db_pool: Any):
         """Initialize with a database pool.
 
@@ -262,7 +265,7 @@ class AuthService:
             API key response with secret key (shown only once)
         """
         full_key, key_hash = self.generate_api_key()
-        key_prefix = full_key[:15]  # 'hc_live_' + first few chars
+        key_prefix = full_key[: self.KEY_PREFIX_LENGTH]  # 'hc_live_' + first few chars
 
         expires_at = None
         if key_data.expires_in_days:
@@ -303,7 +306,12 @@ class AuthService:
             Dict with api_key_id, user_id, tier if valid, None otherwise
         """
         async with self.db_pool.acquire() as conn:
-            # Get all active API keys
+            # Only bcrypt-check keys whose stored prefix matches the submitted
+            # key. Checking every active key made each request cost one bcrypt
+            # hash per key in the database, so any request with a wrong key
+            # could tie up the server. Shorter stored prefixes (older or
+            # hand-made keys) are still checked, as long as the key starts
+            # with them.
             rows = await conn.fetch(
                 """
                 SELECT ak.*, u.tier as user_tier
@@ -312,11 +320,16 @@ class AuthService:
                 WHERE ak.is_active = true
                     AND u.is_active = true
                     AND (ak.expires_at IS NULL OR ak.expires_at > NOW())
-                """
+                    AND (ak.key_prefix = $1 OR LENGTH(ak.key_prefix) < $2)
+                """,
+                api_key[: self.KEY_PREFIX_LENGTH],
+                self.KEY_PREFIX_LENGTH,
             )
 
             # Check hash against submitted key
             for row in rows:
+                if not api_key.startswith(row["key_prefix"]):
+                    continue
                 if bcrypt.checkpw(api_key.encode(), row["key_hash"].encode()):
                     # Update last_used_at
                     await conn.execute(
@@ -417,7 +430,7 @@ class AuthService:
 
             # Generate new key
             full_key, key_hash = self.generate_api_key()
-            key_prefix = full_key[:15]
+            key_prefix = full_key[: self.KEY_PREFIX_LENGTH]
 
             # Update the key in a transaction
             async with conn.transaction():
