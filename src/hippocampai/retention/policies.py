@@ -338,7 +338,9 @@ class RetentionPolicyManager:
         # A real run deletes a memory under the first policy that allows it, so
         # later policies never scan it again. A dry run deletes nothing, so it
         # has to skip those memories itself or it counts them once per policy.
-        dry_run_eligible: set[str] = set()
+        # Keyed by collection too, because deletes are collection-scoped and the
+        # same point id can exist in both collections.
+        dry_run_eligible: set[tuple[str, str]] = set()
 
         for policy in policies:
             logger.info(f"Applying retention policy '{policy.name}'")
@@ -366,11 +368,17 @@ class RetentionPolicyManager:
                     filters["type"] = policy.memory_type
 
                 memories = self._scan_policy_memories(collection, filters)
+                if dry_run:
+                    # Drop them before scoring too, so they don't count in the
+                    # novelty corpus a later policy scores against.
+                    memories = [
+                        mem
+                        for mem in memories
+                        if (collection, str(mem["id"])) not in dry_run_eligible
+                    ]
                 scored_memories = self._score_policy_memories(memories, policy)
                 to_delete_ids: list[str] = []
                 for mem, payload in scored_memories:
-                    if dry_run and str(mem["id"]) in dry_run_eligible:
-                        continue
                     quality = {
                         key: payload.get("metadata", {}).get(key)
                         for key in ("utility_score", "novelty_score")
@@ -394,7 +402,7 @@ class RetentionPolicyManager:
                     if explanation["decision"] != "delete":
                         continue
                     if dry_run:
-                        dry_run_eligible.add(str(mem["id"]))
+                        dry_run_eligible.add((collection, str(mem["id"])))
                     if self._delete_callback is not None:
                         if dry_run:
                             policy_deleted += 1
@@ -485,7 +493,9 @@ class RetentionPolicyManager:
         # A real run deletes a memory under the first policy that allows it, so
         # later policies never scan it again. A dry run deletes nothing, so it
         # has to skip those memories itself or it counts them once per policy.
-        dry_run_eligible: set[str] = set()
+        # Keyed by collection too, because deletes are collection-scoped and the
+        # same point id can exist in both collections.
+        dry_run_eligible: set[tuple[str, str]] = set()
 
         for policy in policies:
             logger.info(f"Applying retention policy '{policy.name}'")
@@ -508,11 +518,17 @@ class RetentionPolicyManager:
                     filters["type"] = policy.memory_type
 
                 memories = self._scan_policy_memories(collection, filters)
+                if dry_run:
+                    # Drop them before scoring too, so they don't count in the
+                    # novelty corpus a later policy scores against.
+                    memories = [
+                        mem
+                        for mem in memories
+                        if (collection, str(mem["id"])) not in dry_run_eligible
+                    ]
                 scored_memories = self._score_policy_memories(memories, policy)
                 to_delete_ids: list[str] = []
                 for mem, payload in scored_memories:
-                    if dry_run and str(mem["id"]) in dry_run_eligible:
-                        continue
                     quality = {
                         key: payload.get("metadata", {}).get(key)
                         for key in ("utility_score", "novelty_score")
@@ -536,7 +552,7 @@ class RetentionPolicyManager:
                     if explanation["decision"] != "delete":
                         continue
                     if dry_run:
-                        dry_run_eligible.add(str(mem["id"]))
+                        dry_run_eligible.add((collection, str(mem["id"])))
                     if self._delete_callback is not None:
                         if dry_run:
                             policy_deleted += 1
