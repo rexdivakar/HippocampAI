@@ -1,4 +1,4 @@
-"""The Redis rate limiter should reset each window on time, even under steady traffic."""
+"""The Redis rate limiter should count a rolling window and never block steady traffic."""
 
 import asyncio
 from uuid import uuid4
@@ -34,6 +34,10 @@ class _FakeRedis:
 
     async def get(self, key):
         await asyncio.sleep(0)  # let other requests run, like a real round trip
+        item = self._live(key)
+        return None if item is None else str(item[0]).encode()
+
+    def _get(self, key):
         item = self._live(key)
         return None if item is None else str(item[0]).encode()
 
@@ -100,6 +104,10 @@ class _FakePipeline:
         self.ops.append(("_set", (key, value), kwargs))
         return self
 
+    def get(self, key):
+        self.ops.append(("_get", (key,), {}))
+        return self
+
     async def execute(self):
         await asyncio.sleep(0)
         results = [getattr(self.redis, name)(*args, **kw) for name, args, kw in self.ops]
@@ -128,21 +136,86 @@ def test_steady_traffic_under_limit_is_never_blocked(monkeypatch):
     asyncio.run(run())
 
 
-def test_minute_window_resets_sixty_seconds_after_first_request(monkeypatch):
+def _to_bucket_second(clock, second):
+    """Move the clock to the given second inside the current minute bucket."""
+    clock.now = (int(clock.now) // 60) * 60 + second
+
+
+def test_full_allowance_before_a_boundary_still_counts_after_it(monkeypatch):
+    # 1 request at the start of a minute, 9 at its end, then 10 more right
+    # after: that is 19 in a couple of seconds. A counter that just resets
+    # when its window ends lets them all through.
     clock, limiter = _setup(monkeypatch)
     key_id = uuid4()
 
     async def run():
-        await limiter.check_rate_limit(key_id, tier="free")
-        clock.now += 50
-        await limiter.check_rate_limit(key_id, tier="free")
+        _to_bucket_second(clock, 0)
+        assert (await limiter.check_rate_limit(key_id, tier="free"))[0]
+        clock.now += 59
+        for _ in range(9):
+            allowed, _ = await limiter.check_rate_limit(key_id, tier="free")
+            assert allowed
+        clock.now += 2  # 1 second into the next minute
+        second_burst = [(await limiter.check_rate_limit(key_id, tier="free"))[0] for _ in range(10)]
+        assert second_burst.count(True) == 0
+        allowed, info = await limiter.check_rate_limit(key_id, tier="free")
+        assert not allowed
+        assert info.window == "minute"
+        # Once the reset time comes, one more request fits again.
+        clock.now = info.reset_at
+        allowed, _ = await limiter.check_rate_limit(key_id, tier="free")
+        assert allowed
+
+    asyncio.run(run())
+
+
+def test_usage_counts_the_rolling_window(monkeypatch):
+    clock, limiter = _setup(monkeypatch)
+    key_id = uuid4()
+
+    async def run():
+        _to_bucket_second(clock, 0)
+        for _ in range(6):
+            await limiter.check_rate_limit(key_id, tier="free")
+        clock.now += 90  # halfway through the next minute
         usage = await limiter.get_current_usage(key_id, tier="free")
-        assert usage["minute"]["count"] == 2
-        # The window started with the first request, so 10s are left.
-        assert usage["minute"]["reset_at"] == int(clock.now) + 10
-        clock.now += 15  # 65s after the first request
+        assert usage["minute"]["count"] == 3  # half of the previous minute's 6
+        assert usage["minute"]["reset_at"] == int(clock.now) + 30
+        assert usage["hour"]["count"] == 6
+        clock.now += 60  # the 6 requests are now more than a minute old
         usage = await limiter.get_current_usage(key_id, tier="free")
         assert usage["minute"]["count"] == 0
+
+    asyncio.run(run())
+
+
+def test_old_counter_keys_do_not_block_after_upgrade(monkeypatch):
+    # During a rolling deploy, replicas on the old code keep refreshing the
+    # old single-counter keys. Those must not block clients on the new code.
+    clock, limiter = _setup(monkeypatch)
+    key_id = uuid4()
+    for window, seconds in limiter.WINDOW_SECONDS.items():
+        limiter.redis.data[f"rate_limit:{key_id}:{window}"] = (10**9, clock.now + seconds)
+
+    async def run():
+        allowed, _ = await limiter.check_rate_limit(key_id, tier="free")
+        assert allowed
+
+    asyncio.run(run())
+
+
+def test_reset_limits_clears_the_counts(monkeypatch):
+    clock, limiter = _setup(monkeypatch)
+    key_id = uuid4()
+
+    async def run():
+        for _ in range(10):
+            await limiter.check_rate_limit(key_id, tier="free")
+        await limiter.reset_limits(key_id)
+        usage = await limiter.get_current_usage(key_id, tier="free")
+        assert usage["minute"]["count"] == 0
+        allowed, _ = await limiter.check_rate_limit(key_id, tier="free")
+        assert allowed
 
     asyncio.run(run())
 
