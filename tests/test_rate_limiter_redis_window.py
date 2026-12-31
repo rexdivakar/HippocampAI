@@ -33,6 +33,7 @@ class _FakeRedis:
         return item
 
     async def get(self, key):
+        await asyncio.sleep(0)  # let other requests run, like a real round trip
         item = self._live(key)
         return None if item is None else str(item[0]).encode()
 
@@ -52,6 +53,12 @@ class _FakeRedis:
         value, expires_at = item if item is not None else (0, None)
         self.data[key] = (value + 1, expires_at)
         return value + 1
+
+    def _decr(self, key):
+        item = self._live(key)
+        value, expires_at = item if item is not None else (0, None)
+        self.data[key] = (value - 1, expires_at)
+        return value - 1
 
     def _expire(self, key, seconds, nx=False):
         item = self._live(key)
@@ -81,6 +88,10 @@ class _FakePipeline:
         self.ops.append(("_incr", (key,), {}))
         return self
 
+    def decr(self, key):
+        self.ops.append(("_decr", (key,), {}))
+        return self
+
     def expire(self, key, seconds, **kwargs):
         self.ops.append(("_expire", (key, seconds), kwargs))
         return self
@@ -90,6 +101,7 @@ class _FakePipeline:
         return self
 
     async def execute(self):
+        await asyncio.sleep(0)
         results = [getattr(self.redis, name)(*args, **kw) for name, args, kw in self.ops]
         self.ops = []
         return results
@@ -124,6 +136,10 @@ def test_minute_window_resets_sixty_seconds_after_first_request(monkeypatch):
         await limiter.check_rate_limit(key_id, tier="free")
         clock.now += 50
         await limiter.check_rate_limit(key_id, tier="free")
+        usage = await limiter.get_current_usage(key_id, tier="free")
+        assert usage["minute"]["count"] == 2
+        # The window started with the first request, so 10s are left.
+        assert usage["minute"]["reset_at"] == int(clock.now) + 10
         clock.now += 15  # 65s after the first request
         usage = await limiter.get_current_usage(key_id, tier="free")
         assert usage["minute"]["count"] == 0
@@ -145,5 +161,24 @@ def test_burst_over_limit_is_still_blocked(monkeypatch):
         clock.now += 61
         allowed, _ = await limiter.check_rate_limit(key_id, tier="free")
         assert allowed
+
+    asyncio.run(run())
+
+
+def test_parallel_requests_cannot_go_over_the_limit(monkeypatch):
+    clock, limiter = _setup(monkeypatch)
+    key_id = uuid4()
+
+    async def run():
+        results = await asyncio.gather(
+            *(limiter.check_rate_limit(key_id, tier="free") for _ in range(15))
+        )
+        allowed = [ok for ok, _ in results if ok]
+        assert len(allowed) == 10
+        usage = await limiter.get_current_usage(key_id, tier="free")
+        # Rejected calls are taken back out, so they don't use up the hour or day.
+        assert usage["minute"]["count"] == 10
+        assert usage["hour"]["count"] == 10
+        assert usage["day"]["count"] == 10
 
     asyncio.run(run())

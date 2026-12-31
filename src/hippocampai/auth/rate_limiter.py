@@ -1,4 +1,4 @@
-"""Redis-based rate limiter using sliding window algorithm."""
+"""Redis-based rate limiter using fixed-window counters."""
 
 import hashlib
 import logging
@@ -125,7 +125,7 @@ def get_login_limiter(request: Any) -> LoginAttemptLimiter:
 
 
 class RateLimiter:
-    """Rate limiter using Redis sliding window algorithm."""
+    """Rate limiter using Redis fixed-window counters."""
 
     # Rate limits per tier (requests per time window)
     TIER_LIMITS = {
@@ -171,7 +171,8 @@ class RateLimiter:
     ) -> tuple[bool, RateLimitInfo]:
         """Check if request is allowed under rate limits.
 
-        Uses sliding window algorithm with multiple time windows.
+        Uses a fixed-window counter per time window (minute, hour, day). Each
+        window starts at its first request and resets after its duration.
         All windows must be under their respective limits.
 
         Args:
@@ -185,47 +186,49 @@ class RateLimiter:
         """
         # Get limits for tier
         limits = self.TIER_LIMITS.get(tier, self.TIER_LIMITS["free"])
+        windows = [
+            (window, limit, f"rate_limit:{api_key_id}:{window}", self.WINDOW_SECONDS[window])
+            for window, limit in limits.items()
+        ]
 
-        # Check all windows
-        for window, limit in limits.items():
-            key = f"rate_limit:{api_key_id}:{window}"
-            window_seconds = self.WINDOW_SECONDS[window]
-
-            # Get current count
-            count = await self.redis.get(key)
-            current_count = int(count) if count else 0
-
-            # Check if over limit
-            if current_count >= limit:
-                # Calculate reset time
-                ttl = await self.redis.ttl(key)
-                reset_at = int(time.time()) + (ttl if ttl > 0 else window_seconds)
-
-                return False, RateLimitInfo(
-                    limit=limit,
-                    remaining=0,
-                    reset_at=reset_at,
-                    window=window,
-                )
-
-        # All windows OK - increment counters atomically.
+        # Count the request first and check the counts INCR returns. Reading
+        # the counters and incrementing them in separate steps let parallel
+        # requests all pass the read before any of them counted.
         # The expiry is only set when a window starts (SET NX). Setting it on
         # every request would push the reset back each time, so steady traffic
         # below the limit would keep adding to one window and get blocked.
         pipe = self.redis.pipeline()
-        for window, limit in limits.items():
-            key = f"rate_limit:{api_key_id}:{window}"
-            window_seconds = self.WINDOW_SECONDS[window]
-
+        for _window, _limit, key, window_seconds in windows:
             pipe.set(key, 0, ex=window_seconds, nx=True)
             pipe.incr(key)
+        results = await pipe.execute()
+        counts = [int(results[2 * i + 1]) for i in range(len(windows))]
 
-        await pipe.execute()
+        for (window, limit, key, window_seconds), count in zip(windows, counts):
+            if count <= limit:
+                continue
+            # Over the limit: take this request back out of every window so a
+            # rejected call doesn't use up quota. SET NX first keeps a TTL on
+            # the key even if it expired in between.
+            undo = self.redis.pipeline()
+            for _w, _l, undo_key, undo_seconds in windows:
+                undo.set(undo_key, 0, ex=undo_seconds, nx=True)
+                undo.decr(undo_key)
+            await undo.execute()
+
+            ttl = await self.redis.ttl(key)
+            reset_at = int(time.time()) + (ttl if ttl > 0 else window_seconds)
+            return False, RateLimitInfo(
+                limit=limit,
+                remaining=0,
+                reset_at=reset_at,
+                window=window,
+            )
 
         # Return info for most restrictive window (minute)
-        minute_key = f"rate_limit:{api_key_id}:minute"
-        minute_count = await self.redis.get(minute_key)
-        current_count = int(minute_count) if minute_count else 1
+        minute_index = next(i for i, item in enumerate(windows) if item[0] == "minute")
+        minute_key = windows[minute_index][2]
+        current_count = counts[minute_index]
 
         minute_limit = limits["minute"]
         ttl = await self.redis.ttl(minute_key)
@@ -310,7 +313,7 @@ class RateLimiter:
 class LocalRateLimiter(RateLimiter):
     """Process-local rate limiter used when Redis is not configured.
 
-    Sliding-window counters live in memory for the lifetime of the process.
+    Fixed-window counters live in memory for the lifetime of the process.
     For multi-worker/distributed deployments use the Redis-backed RateLimiter.
     """
 
