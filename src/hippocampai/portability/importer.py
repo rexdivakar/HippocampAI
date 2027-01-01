@@ -443,6 +443,18 @@ class MemoryImporter:
                 existing = None
 
         if existing:
+            # Memory ids are global, so a preserved id can already belong to
+            # another user, e.g. when a backup is restored with remap_user_id.
+            # Never skip into, replace or merge that user's memory.
+            if isinstance(existing, dict):
+                existing_owner = existing.get("user_id")
+            else:
+                existing_owner = getattr(existing, "user_id", None)
+            if existing_owner is not None and str(existing_owner) != str(record.user_id):
+                raise PermissionError(
+                    f"Memory id {record.id} already belongs to another user; "
+                    "import it with preserve_ids=False to create a copy"
+                )
             snapshot = self._snapshot_memory(existing)
             if options.merge_strategy == "skip":
                 return "skipped", None, None

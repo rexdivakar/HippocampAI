@@ -230,3 +230,34 @@ def test_import_new_record_preserves_id_metadata_and_timestamps(client, tmp_path
     assert stored.confidence == 0.65
     assert stored.created_at.isoformat() == "2025-03-04T05:06:07+00:00"
     assert {"portable", "e2e"}.issubset(set(stored.tags))
+
+
+def test_remapped_import_with_preserved_ids_leaves_other_users_memory_alone(client, tmp_path):
+    bobs = client.remember("Bob's private plan", user_id="bob", type="fact", importance=5.0)
+    export_path = tmp_path / "bob.json"
+    MemoryExporter(client).export_json(
+        str(export_path),
+        user_id="bob",
+        options=ExportOptions(format=ExportFormat.JSON, compress=False),
+    )
+    data = json.loads(export_path.read_text(encoding="utf-8"))
+    data["memories"][0]["text"] = "Rewritten by Alice's import"
+    export_path.write_text(json.dumps(data), encoding="utf-8")
+
+    stats = MemoryImporter(client).import_json(
+        str(export_path),
+        options=ImportOptions(
+            format=ExportFormat.JSON,
+            merge_strategy="replace",
+            preserve_ids=True,
+            remap_user_id="alice",
+            skip_duplicates=False,
+        ),
+    )
+
+    assert stats.replaced_memories == 0
+    assert stats.failed_memories == 1
+    still_bobs = client.get_memory(bobs.id)
+    assert still_bobs is not None
+    assert still_bobs.user_id == "bob"
+    assert still_bobs.text == "Bob's private plan"
