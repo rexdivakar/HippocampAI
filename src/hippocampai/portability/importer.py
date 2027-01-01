@@ -423,6 +423,54 @@ class MemoryImporter:
                 remember_kwargs[key] = value
         self._call_with_supported_kwargs(self._remember_target(), remember_kwargs)
 
+    @staticmethod
+    def _owner_of(memory: Any) -> Optional[str]:
+        """Return the stored owner of a memory or payload, or None if unknown."""
+        if isinstance(memory, dict):
+            owner = memory.get("user_id")
+        else:
+            owner = getattr(memory, "user_id", None)
+        if owner is None or str(owner) == "":
+            return None
+        return str(owner)
+
+    @staticmethod
+    def _owner_conflict_message(record: MemoryRecord) -> str:
+        return (
+            f"Memory id {record.id} already belongs to another user or has no known "
+            "owner; import it with preserve_ids=False to create a copy"
+        )
+
+    def _check_preserved_id_owner(self, record: MemoryRecord) -> None:
+        """Refuse a preserved id whose stored point isn't owned by the record's user.
+
+        ``get_memory`` hides deleted and retracted memories and turns lookup
+        errors into None, so it can't tell "free id" from "someone else's
+        hidden memory" or "lookup failed". Read the raw points instead, and
+        fail closed: a failed lookup or a point with no owner stops this record.
+        """
+        store = getattr(self.client, "qdrant", None)
+        config = getattr(self.client, "config", None)
+        if store is None or config is None or not hasattr(store, "get"):
+            return
+        for collection in (
+            getattr(config, "collection_facts", None),
+            getattr(config, "collection_prefs", None),
+        ):
+            if not collection:
+                continue
+            try:
+                point = store.get(collection_name=collection, id=record.id, raise_on_error=True)
+            except Exception as e:
+                raise RuntimeError(
+                    f"Could not check the owner of memory id {record.id}: {e}"
+                ) from e
+            if not point:
+                continue
+            payload = point.get("payload") if isinstance(point, dict) else None
+            if self._owner_of(payload or {}) != str(record.user_id):
+                raise PermissionError(self._owner_conflict_message(record))
+
     def _import_record(
         self,
         record: MemoryRecord,
@@ -436,29 +484,29 @@ class MemoryImporter:
         # Check for existing memory with same ID
         existing = None
         if options.preserve_ids:
+            # Memory ids are global, so a preserved id can already belong to
+            # another user, e.g. when a backup is restored with remap_user_id.
+            # Check the stored owner first, hidden (deleted or retracted)
+            # records included, so that user's memory is never skipped into,
+            # replaced, merged or reused.
+            self._check_preserved_id_owner(record)
             try:
-                existing = self.client.get_memory(record.id)
+                existing = self._call_with_supported_kwargs(
+                    self.client.get_memory,
+                    {"memory_id": record.id, "raise_on_error": True},
+                )
             except (KeyError, ValueError, LookupError):
                 # Memory not found - expected for new imports
                 existing = None
 
         if existing:
-            # Memory ids are global, so a preserved id can already belong to
-            # another user, e.g. when a backup is restored with remap_user_id.
-            # Never skip into, replace or merge that user's memory.
-            if isinstance(existing, dict):
-                existing_owner = existing.get("user_id")
-            else:
-                existing_owner = getattr(existing, "user_id", None)
-            if existing_owner is not None and str(existing_owner) != str(record.user_id):
-                raise PermissionError(
-                    f"Memory id {record.id} already belongs to another user; "
-                    "import it with preserve_ids=False to create a copy"
-                )
+            if self._owner_of(existing) != str(record.user_id):
+                raise PermissionError(self._owner_conflict_message(record))
             snapshot = self._snapshot_memory(existing)
             if options.merge_strategy == "skip":
                 return "skipped", None, None
             if options.merge_strategy == "replace":
+                self._check_preserved_id_owner(record)
                 updated = self._call_with_supported_kwargs(
                     self._update_target(),
                     {
@@ -488,6 +536,7 @@ class MemoryImporter:
             if not isinstance(old_tags, list):
                 old_tags = snapshot.get("tags", []) if snapshot else []
             merged_metadata = {**old_metadata, **record.metadata}
+            self._check_preserved_id_owner(record)
             updated = self._call_with_supported_kwargs(
                 self._update_target(),
                 {
@@ -521,6 +570,10 @@ class MemoryImporter:
             "tags": list(record.tags),
         }
         remember_kwargs.update(self._optional_remember_kwargs(record, options))
+        if options.preserve_ids:
+            # Check again right before writing with the preserved id, so a point
+            # another user created since the first check isn't upserted over.
+            self._check_preserved_id_owner(record)
         created = self._call_with_supported_kwargs(self._remember_target(), remember_kwargs)
         created_id = str(getattr(created, "id", record.id))
         return "imported", created_id, None

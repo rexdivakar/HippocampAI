@@ -141,3 +141,91 @@ def test_remapped_import_without_preserve_ids_makes_a_copy(tmp_path):
     assert stats.imported_memories == 1
     assert client.remembers[0]["user_id"] == "alice"
     assert client.records[MEMORY_ID].text == "bob's note"
+
+
+class _Store:
+    """Raw point store: returns hidden points too, or fails on lookup."""
+
+    def __init__(self, points: dict[str, dict[str, Any]], fail: bool = False) -> None:
+        self.points = points
+        self.fail = fail
+
+    def get(
+        self, collection_name: str, id: str, raise_on_error: bool = False
+    ) -> Optional[dict[str, Any]]:
+        if self.fail:
+            raise ConnectionError("qdrant unavailable")
+        if collection_name != "facts":
+            return None
+        payload = self.points.get(id)
+        return {"id": id, "payload": payload} if payload is not None else None
+
+
+class _StoreClient(_Client):
+    def __init__(self, records: dict[str, SimpleNamespace], store: _Store) -> None:
+        super().__init__(records)
+        self.qdrant = store
+        self.config = SimpleNamespace(collection_facts="facts", collection_prefs="prefs")
+
+
+def _import_for_alice(tmp_path, client: _Client, strategy: str = "replace"):
+    return MemoryImporter(client).import_json(  # type: ignore[arg-type]
+        _export(tmp_path),
+        options=ImportOptions(
+            format=ExportFormat.JSON,
+            preserve_ids=True,
+            merge_strategy=strategy,
+            remap_user_id="alice",
+            skip_duplicates=False,
+        ),
+    )
+
+
+def test_hidden_memory_of_another_user_is_not_reused(tmp_path) -> None:
+    # Bob's memory is soft-deleted: get_memory hides it, but the point is still there.
+    store = _Store({MEMORY_ID: {"user_id": "bob", "is_deleted": True, "text": "bob's note"}})
+    client = _StoreClient({}, store)
+
+    stats = _import_for_alice(tmp_path, client)
+
+    assert client.remembers == []
+    assert stats.failed_memories == 1
+
+
+def test_failed_owner_lookup_stops_the_record(tmp_path) -> None:
+    client = _StoreClient({}, _Store({}, fail=True))
+
+    stats = _import_for_alice(tmp_path, client)
+
+    assert client.remembers == []
+    assert stats.failed_memories == 1
+
+
+def test_existing_memory_with_no_owner_is_refused(tmp_path) -> None:
+    legacy = SimpleNamespace(id=MEMORY_ID, text="legacy", user_id=None, metadata={}, tags=[])
+    client = _Client({MEMORY_ID: legacy})
+
+    stats = _import_for_alice(tmp_path, client)
+
+    assert client.updates == []
+    assert legacy.text == "legacy"
+    assert stats.failed_memories == 1
+
+
+def test_same_owner_restore_still_works_with_raw_check(tmp_path) -> None:
+    store = _Store({MEMORY_ID: {"user_id": "alice", "text": "alice's note"}})
+    alices = SimpleNamespace(
+        id=MEMORY_ID,
+        text="alice's note",
+        user_id="alice",
+        importance=5.0,
+        tags=[],
+        metadata={},
+        confidence=0.9,
+    )
+    client = _StoreClient({MEMORY_ID: alices}, store)
+
+    stats = _import_for_alice(tmp_path, client)
+
+    assert stats.failed_memories == 0
+    assert client.updates and client.updates[0]["memory_id"] == MEMORY_ID
