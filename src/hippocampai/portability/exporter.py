@@ -3,10 +3,12 @@
 import csv
 import gzip
 import hashlib
+import hmac
 import json
 import logging
 import os
 import re
+import secrets
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -210,7 +212,9 @@ class MemoryExporter:
             text = self._anonymize(text)
             tags = [self._anonymize(tag) for tag in tags]
             metadata = self._anonymize_value(metadata)
-            user_id = self._pseudonymize_user_id(user_id)
+            user_id = self._pseudonymize_user_id(
+                user_id, self._pseudonym_key(options.pseudonym_key)
+            )
             session_id = self._anonymize_optional(session_id)
             agent_id = self._anonymize_optional(agent_id)
             # Same scrubbing as metadata["namespace"], so the two stay equal.
@@ -250,6 +254,7 @@ class MemoryExporter:
         *,
         user_id: Optional[str] = None,
         memory_ids: Optional[list[str]] = None,
+        pseudonym_key: Optional[str] = None,
     ) -> int:
         """Remove matching records from an existing export file atomically.
 
@@ -267,13 +272,19 @@ class MemoryExporter:
         suffix = Path(base_name).suffix.lower()
         tmp_path = path.with_name(path.name + ".forget-tmp")
 
+        # An anonymized export stores a keyed pseudonym for a user_id that held
+        # PII, so match that too when the key is known.
+        user_id_forms: set[str] = set()
+        if user_id is not None:
+            user_id_forms.add(str(user_id))
+            known_key = pseudonym_key or os.environ.get(self.PSEUDONYM_KEY_ENV)
+            if known_key:
+                user_id_forms.add(
+                    str(self._pseudonymize_user_id(str(user_id), known_key.encode("utf-8")))
+                )
+
         def should_remove(record: dict[str, Any]) -> bool:
-            # An anonymized export stores a pseudonym for a user_id that held
-            # PII, so match that too.
-            if user_id is not None and str(record.get("user_id")) in {
-                str(user_id),
-                str(self._pseudonymize_user_id(str(user_id))),
-            }:
+            if user_id is not None and str(record.get("user_id")) in user_id_forms:
                 return True
             return str(record.get("id")) in forgotten_ids
 
@@ -375,21 +386,49 @@ class MemoryExporter:
     # Seven or more digits, allowing separators between them
     _DIGITS_RE = re.compile(r"\d(?:[\s().+-]*\d){6,}")
 
-    def _pseudonymize_user_id(self, user_id: Optional[str]) -> Optional[str]:
-        """Replace a user_id that holds PII with a stable pseudonym.
+    PSEUDONYM_KEY_ENV = "HIPPOCAMPAI_EXPORT_PSEUDONYM_KEY"
 
-        The same user_id always maps to the same pseudonym, so users stay
-        distinct in the export and ``forget_from_export(user_id=...)`` can
-        still find their records. Ids without PII are left as they are.
+    def _pseudonym_key(self, key: Optional[str] = None) -> bytes:
+        """Key for user_id pseudonyms: the option, then the env var, then a random key.
+
+        A random key keeps pseudonyms consistent within this exporter but can't
+        be recomputed later, so erasure by user_id then needs the same key.
+        """
+        chosen = key or os.environ.get(self.PSEUDONYM_KEY_ENV)
+        if chosen:
+            return chosen.encode("utf-8")
+        random_key = getattr(self, "_random_pseudonym_key", None)
+        if random_key is None:
+            random_key = secrets.token_bytes(32)
+            self._random_pseudonym_key = random_key
+            logger.warning(
+                "Anonymized export without pseudonym_key or %s: user_id pseudonyms "
+                "use a random key, so forget_from_export(user_id=...) can't match "
+                "them later",
+                self.PSEUDONYM_KEY_ENV,
+            )
+        return random_key
+
+    def _pseudonymize_user_id(self, user_id: Optional[str], key: bytes) -> Optional[str]:
+        """Replace a user_id that holds PII with a keyed, stable pseudonym.
+
+        HMAC with a secret key, so someone holding the file can't recover the
+        id by hashing guessed emails or phone numbers. The same id and key give
+        the same pseudonym, so users stay distinct and erasure by user_id works
+        when the key is supplied. Ids without PII are left as they are.
         """
         if not isinstance(user_id, str) or self._anonymize(user_id) == user_id:
             return user_id
-        return "anon-" + hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:16]
+        digest = hmac.new(key, user_id.encode("utf-8"), hashlib.sha256).hexdigest()
+        return "anon-" + digest[:24]
 
     @classmethod
     def _is_contact_key(cls, key: str) -> bool:
         words = re.split(r"[^a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key).lower())
-        return any(word in cls._CONTACT_KEY_WORDS for word in words)
+        return any(
+            word in cls._CONTACT_KEY_WORDS or word.rstrip("s") in cls._CONTACT_KEY_WORDS
+            for word in words
+        )
 
     def _anonymize_optional(self, value: Optional[str]) -> Optional[str]:
         return self._anonymize(value) if isinstance(value, str) else value
@@ -416,7 +455,11 @@ class MemoryExporter:
                     while f"{new_key}_{suffix}" in result:
                         suffix += 1
                     new_key = f"{new_key}_{suffix}"
-                context = item_key if isinstance(item_key, str) else key
+                # Once inside a contact-like key, everything below it is contact data
+                if key is not None and self._is_contact_key(key):
+                    context: Optional[str] = key
+                else:
+                    context = item_key if isinstance(item_key, str) else key
                 result[new_key] = self._anonymize_value(item, context)
             return result
         if isinstance(value, (list, tuple, set, frozenset)):

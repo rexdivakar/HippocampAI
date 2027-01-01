@@ -33,6 +33,9 @@ class ExportOptions:
     namespace: Optional[str] = None  # Export from specific namespace
     anonymize: bool = False  # Remove PII before export
     encryption_key: Optional[str] = None  # Encrypt export file
+    # Secret for the user_id pseudonyms in anonymized exports (HMAC key).
+    # Falls back to HIPPOCAMPAI_EXPORT_PSEUDONYM_KEY, else a random key per exporter.
+    pseudonym_key: Optional[str] = None
 
 
 @dataclass

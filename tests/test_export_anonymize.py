@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from datetime import datetime, timezone
@@ -208,11 +209,16 @@ def test_email_pattern_is_fast_on_long_text_without_at():
 
 def test_user_pseudonyms_stay_distinct_and_erasable(tmp_path):
     exporter, _ = _exporter()
-    alice = exporter._pseudonymize_user_id("alice@example.com")
-    bob = exporter._pseudonymize_user_id("bob@example.com")
+    key = b"export-secret"
+    alice = exporter._pseudonymize_user_id("alice@example.com", key)
+    bob = exporter._pseudonymize_user_id("bob@example.com", key)
     assert alice != bob
-    assert alice == exporter._pseudonymize_user_id("alice@example.com")
-    assert exporter._pseudonymize_user_id("alice") == "alice"
+    assert alice == exporter._pseudonymize_user_id("alice@example.com", key)
+    assert exporter._pseudonymize_user_id("alice", key) == "alice"
+    # Keyed: hashing a guessed address without the key doesn't give the pseudonym
+    plain = "anon-" + hashlib.sha256(b"alice@example.com").hexdigest()[:24]
+    assert alice != plain
+    assert alice != exporter._pseudonymize_user_id("alice@example.com", b"other-key")
 
     path = tmp_path / "export.json"
     path.write_text(
@@ -226,7 +232,41 @@ def test_user_pseudonyms_stay_distinct_and_erasable(tmp_path):
         ),
         encoding="utf-8",
     )
-    removed = exporter.forget_from_export(str(path), user_id="alice@example.com")
+    removed = exporter.forget_from_export(
+        str(path), user_id="alice@example.com", pseudonym_key="export-secret"
+    )
     assert removed == 1
     kept = json.loads(path.read_text(encoding="utf-8"))["memories"]
     assert [record["id"] for record in kept] == ["m2"]
+
+
+def test_export_uses_the_pseudonym_key_option():
+    exporter, _ = _exporter()
+    now = datetime.now(timezone.utc)
+    memory = Memory(
+        id="m3",
+        text="note",
+        user_id="alice@example.com",
+        type=MemoryType.FACT,
+        created_at=now,
+        updated_at=now,
+    )
+    record = exporter._memory_to_record(
+        memory, ExportOptions(anonymize=True, pseudonym_key="export-secret")
+    )
+    assert record is not None
+    assert record.user_id == exporter._pseudonymize_user_id("alice@example.com", b"export-secret")
+
+
+def test_contact_context_reaches_nested_values_and_plural_keys():
+    exporter, _ = _exporter()
+    cleaned = exporter._anonymize_value(
+        {
+            "phone": {"home": "+44 20 7946 0958", "work": 5551234567},
+            "phones": [81234567, "+44 20 7946 0958"],
+            "profile": {"age": 30},
+        }
+    )
+    assert cleaned["phone"] == {"home": "[REDACTED]", "work": "[REDACTED]"}
+    assert cleaned["phones"] == ["[REDACTED]", "[REDACTED]"]
+    assert cleaned["profile"] == {"age": 30}
