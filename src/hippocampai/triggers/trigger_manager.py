@@ -44,19 +44,6 @@ def validate_webhook_url(url: str, allow_private: Optional[bool] = None) -> str:
     if hostname == "localhost" or hostname.endswith(".localhost"):
         raise ValueError("Webhook URL must not target localhost or private networks")
 
-    def _reject_forbidden(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            raise ValueError("Webhook URL must not target localhost or private networks")
-
     try:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError as exc:
@@ -69,8 +56,13 @@ def validate_webhook_url(url: str, allow_private: Optional[bool] = None) -> str:
 def _is_forbidden_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
+    # ``is_private`` leaves out some non-public ranges, such as the shared
+    # address space 100.64.0.0/10 (carrier-grade NAT, Tailscale, and Alibaba
+    # Cloud's metadata service at 100.100.100.200), so also require a global
+    # address.
     return bool(
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast
