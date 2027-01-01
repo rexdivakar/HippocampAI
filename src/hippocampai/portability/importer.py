@@ -1,10 +1,12 @@
 """Memory importer for restore and migration."""
 
 import gzip
+import hashlib
 import inspect
 import json
 import logging
 import time
+import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Iterator, Optional
 from uuid import uuid4
@@ -486,9 +488,27 @@ class MemoryImporter:
             # so two imports of the same id (for different users, on any machine
             # sharing the Qdrant server) can't both pass the check and then
             # overwrite each other.
-            with write_lock(f"memory-id:{record.id}"):
+            with write_lock(self._preserved_id_lock_key(record.id)):
                 return self._import_record_unlocked(record, options, stats)
         return self._import_record_unlocked(record, options, stats)
+
+    # A fixed number of lock keys, so the lock collection doesn't grow by one
+    # point for every imported id
+    PRESERVED_ID_LOCK_BUCKETS = 256
+
+    @classmethod
+    def _preserved_id_lock_key(cls, memory_id: str) -> str:
+        """Bucket a memory id into one of a fixed set of lock keys.
+
+        Spellings of the same UUID share a bucket, since the canonical value is used.
+        """
+        try:
+            value = uuid.UUID(str(memory_id)).int
+        except ValueError:
+            value = int.from_bytes(
+                hashlib.sha256(str(memory_id).encode("utf-8")).digest()[:8], "big"
+            )
+        return f"import-preserved-id:{value % cls.PRESERVED_ID_LOCK_BUCKETS}"
 
     def _import_record_unlocked(
         self,

@@ -271,8 +271,14 @@ def test_preserved_id_is_locked_from_check_to_write(tmp_path) -> None:
     )
 
     assert stats.replaced_memories == 1
-    assert client.events == [
-        f"lock memory-id:{MEMORY_ID}",
-        "write",
-        f"unlock memory-id:{MEMORY_ID}",
-    ]
+    key = MemoryImporter._preserved_id_lock_key(MEMORY_ID)
+    assert client.events == [f"lock {key}", "write", f"unlock {key}"]
+
+
+def test_lock_keys_are_bounded_and_canonical() -> None:
+    keys = {MemoryImporter._preserved_id_lock_key(f"{i:032x}") for i in range(5000)}
+    assert len(keys) <= MemoryImporter.PRESERVED_ID_LOCK_BUCKETS
+    assert MemoryImporter._preserved_id_lock_key(
+        MEMORY_ID
+    ) == MemoryImporter._preserved_id_lock_key(MEMORY_ID.upper())
+    assert MemoryImporter._preserved_id_lock_key("not-a-uuid").startswith("import-preserved-id:")
