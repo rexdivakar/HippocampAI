@@ -194,26 +194,38 @@ class MemoryExporter:
         options: ExportOptions,
     ) -> Optional[MemoryRecord]:
         """Convert Memory to exportable record."""
+        text = memory.text
+        tags = list(memory.tags)
+        metadata = memory.metadata if options.include_metadata else {}
+        if options.anonymize:
+            # Scrub everything that leaves with the record, not just the text:
+            # metadata and tags can carry the same emails and phone numbers.
+            text = self._anonymize(text)
+            tags = [self._anonymize(tag) for tag in tags]
+            metadata = self._anonymize_value(metadata)
+
         record = MemoryRecord(
             id=memory.id,
-            text=memory.text if not options.anonymize else self._anonymize(memory.text),
+            text=text,
             user_id=memory.user_id,
             type=memory.type.value if hasattr(memory.type, "value") else str(memory.type),
             importance=memory.importance,
             confidence=memory.confidence,
-            tags=memory.tags,
+            tags=tags,
             created_at=memory.created_at.isoformat(),
             updated_at=memory.updated_at.isoformat(),
             session_id=memory.session_id,
             namespace=memory.metadata.get("namespace"),
             agent_id=memory.agent_id,
-            metadata=memory.metadata if options.include_metadata else {},
+            metadata=metadata,
         )
 
         # Include vectors if requested
         if options.include_vectors:
             try:
-                vector = self.client.embedder.encode_single(memory.text)
+                # Embed the exported text, so an anonymized export doesn't
+                # carry a vector of the original text.
+                vector = self.client.embedder.encode_single(record.text)
                 record.vector = vector.tolist()
             except Exception as e:
                 logger.warning(f"Failed to get vector for {memory.id}: {e}")
@@ -326,13 +338,28 @@ class MemoryExporter:
         """Basic PII anonymization."""
         import re
 
-        # Email
-        text = re.sub(r"\b[\w.-]+@[\w.-]+\.\w+\b", "[EMAIL]", text)
-        # Phone
-        text = re.sub(r"\b\d{3}[-.]?\d{3}[-.]?\d{4}\b", "[PHONE]", text)
+        # Email (the local part may hold "+", as in alice+work@example.com)
+        text = re.sub(r"[\w.%+-]+@[\w-]+(?:\.[\w-]+)+", "[EMAIL]", text)
         # SSN
         text = re.sub(r"\b\d{3}-\d{2}-\d{4}\b", "[SSN]", text)
+        # Phone, with an optional country code and separators or brackets,
+        # e.g. 555-123-4567, (555) 123-4567, +1 555 123 4567
+        text = re.sub(
+            r"(?<![\w+])(?:\+\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}\b",
+            "[PHONE]",
+            text,
+        )
         return text
+
+    def _anonymize_value(self, value: Any) -> Any:
+        """Anonymize every string inside a metadata value, returning a copy."""
+        if isinstance(value, str):
+            return self._anonymize(value)
+        if isinstance(value, dict):
+            return {key: self._anonymize_value(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self._anonymize_value(item) for item in value]
+        return value
 
     def _write_json(
         self,
