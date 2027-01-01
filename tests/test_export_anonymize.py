@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime, timezone
 
@@ -81,7 +82,7 @@ def test_metadata_and_tags_are_anonymized_without_touching_the_memory():
     assert record.metadata == {
         "namespace": "work",
         "source": "email from [EMAIL]",
-        "contacts": [{"phone": "[PHONE]"}],
+        "contacts": [{"phone": "[REDACTED]"}],
         "count": 3,
     }
     assert record.tags == ["[EMAIL]", "work"]
@@ -141,13 +142,20 @@ def test_metadata_keys_sets_and_numbers_are_scrubbed():
             "count": 42,
             "ok": True,
             "raw": 5551234567,
+            "created_ts": 1718000000,
+            "work_phone": "+44 20 7946 0958",
+            "ssn": "123456789",
         }
     )
     assert cleaned["contacts"] == {"[EMAIL]": "friend", "[EMAIL]_2": "work"}
     assert cleaned["emails"] == ["[EMAIL]"]
     assert cleaned["phone"] == "[REDACTED]"
     assert cleaned["mobileNumber"] == "[REDACTED]"
-    assert cleaned["raw"] == "[PHONE]"
+    # A bare number is left alone, since it may be a timestamp
+    assert cleaned["raw"] == 5551234567
+    assert cleaned["created_ts"] == 1718000000
+    assert cleaned["work_phone"] == "[REDACTED]"
+    assert cleaned["ssn"] == "[REDACTED]"
     assert cleaned["count"] == 42
     assert cleaned["ok"] is True
 
@@ -168,7 +176,8 @@ def test_id_fields_and_namespace_are_scrubbed_consistently():
     exporter, _ = _exporter()
     record = exporter._memory_to_record(memory, ExportOptions(anonymize=True))
     assert record is not None
-    assert record.user_id == "[EMAIL]"
+    assert record.user_id is not None and record.user_id.startswith("anon-")
+    assert "alice" not in record.user_id
     assert record.session_id == "call-[PHONE]"
     assert record.agent_id == "agent-1"
     assert record.namespace == "[EMAIL]/notes"
@@ -195,3 +204,29 @@ def test_email_pattern_is_fast_on_long_text_without_at():
     start = time.perf_counter()
     assert exporter._anonymize(text) == text
     assert time.perf_counter() - start < 1.0
+
+
+def test_user_pseudonyms_stay_distinct_and_erasable(tmp_path):
+    exporter, _ = _exporter()
+    alice = exporter._pseudonymize_user_id("alice@example.com")
+    bob = exporter._pseudonymize_user_id("bob@example.com")
+    assert alice != bob
+    assert alice == exporter._pseudonymize_user_id("alice@example.com")
+    assert exporter._pseudonymize_user_id("alice") == "alice"
+
+    path = tmp_path / "export.json"
+    path.write_text(
+        json.dumps(
+            {
+                "memories": [
+                    {"id": "m1", "user_id": alice, "text": "a"},
+                    {"id": "m2", "user_id": bob, "text": "b"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    removed = exporter.forget_from_export(str(path), user_id="alice@example.com")
+    assert removed == 1
+    kept = json.loads(path.read_text(encoding="utf-8"))["memories"]
+    assert [record["id"] for record in kept] == ["m2"]

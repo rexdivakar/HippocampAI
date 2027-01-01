@@ -2,6 +2,7 @@
 
 import csv
 import gzip
+import hashlib
 import json
 import logging
 import os
@@ -209,7 +210,7 @@ class MemoryExporter:
             text = self._anonymize(text)
             tags = [self._anonymize(tag) for tag in tags]
             metadata = self._anonymize_value(metadata)
-            user_id = self._anonymize_optional(user_id)
+            user_id = self._pseudonymize_user_id(user_id)
             session_id = self._anonymize_optional(session_id)
             agent_id = self._anonymize_optional(agent_id)
             # Same scrubbing as metadata["namespace"], so the two stay equal.
@@ -267,7 +268,12 @@ class MemoryExporter:
         tmp_path = path.with_name(path.name + ".forget-tmp")
 
         def should_remove(record: dict[str, Any]) -> bool:
-            if user_id is not None and str(record.get("user_id")) == str(user_id):
+            # An anonymized export stores a pseudonym for a user_id that held
+            # PII, so match that too.
+            if user_id is not None and str(record.get("user_id")) in {
+                str(user_id),
+                str(self._pseudonymize_user_id(str(user_id))),
+            }:
                 return True
             return str(record.get("id")) in forgotten_ids
 
@@ -366,6 +372,20 @@ class MemoryExporter:
         text = self._SSN_RE.sub("[SSN]", text)
         return self._PHONE_RE.sub("[PHONE]", text)
 
+    # Seven or more digits, allowing separators between them
+    _DIGITS_RE = re.compile(r"\d(?:[\s().+-]*\d){6,}")
+
+    def _pseudonymize_user_id(self, user_id: Optional[str]) -> Optional[str]:
+        """Replace a user_id that holds PII with a stable pseudonym.
+
+        The same user_id always maps to the same pseudonym, so users stay
+        distinct in the export and ``forget_from_export(user_id=...)`` can
+        still find their records. Ids without PII are left as they are.
+        """
+        if not isinstance(user_id, str) or self._anonymize(user_id) == user_id:
+            return user_id
+        return "anon-" + hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:16]
+
     @classmethod
     def _is_contact_key(cls, key: str) -> bool:
         words = re.split(r"[^a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key).lower())
@@ -378,10 +398,14 @@ class MemoryExporter:
         """Anonymize every string inside a metadata value, returning a copy.
 
         Dict keys are scrubbed too (a redacted key that clashes with another
-        gets a numbered suffix), sets become lists, and numbers are redacted
-        when they look like a phone number or sit under a contact-like key.
+        gets a numbered suffix), sets become lists, and numbers or digit
+        strings under a contact-like key (phone, ssn, ...) are redacted.
         """
         if isinstance(value, str):
+            if key is not None and self._is_contact_key(key) and self._DIGITS_RE.search(value):
+                # A labelled phone or ID number in a format the patterns miss,
+                # e.g. {"phone": "+44 20 7946 0958"}
+                return "[REDACTED]"
             return self._anonymize(value)
         if isinstance(value, dict):
             result: dict[Any, Any] = {}
@@ -399,11 +423,10 @@ class MemoryExporter:
             items = sorted(value, key=repr) if isinstance(value, (set, frozenset)) else value
             return [self._anonymize_value(item, key) for item in items]
         if isinstance(value, (int, float)) and not isinstance(value, bool):
+            # Only under a contact-like key: a bare number such as a Unix
+            # timestamp can look like a phone number and must stay as it is.
             if key is not None and self._is_contact_key(key):
                 return "[REDACTED]"
-            as_text = str(value)
-            if self._anonymize(as_text) != as_text:
-                return "[PHONE]"
         return value
 
     def _write_json(
