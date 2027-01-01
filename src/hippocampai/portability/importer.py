@@ -480,6 +480,22 @@ class MemoryImporter:
         """Import a single record and return (action, memory_id, rollback_snapshot)."""
         if options.dry_run:
             return "imported", None, None
+        write_lock = getattr(self.client, "write_lock", None)
+        if options.preserve_ids and callable(write_lock):
+            # Hold a lock on the preserved id from the owner check to the write,
+            # so two imports of the same id (for different users, on any machine
+            # sharing the Qdrant server) can't both pass the check and then
+            # overwrite each other.
+            with write_lock(f"memory-id:{record.id}"):
+                return self._import_record_unlocked(record, options, stats)
+        return self._import_record_unlocked(record, options, stats)
+
+    def _import_record_unlocked(
+        self,
+        record: MemoryRecord,
+        options: ImportOptions,
+        stats: ImportStats,
+    ) -> tuple[str, Optional[str], Optional[dict[str, Any]]]:
 
         # Check for existing memory with same ID
         existing = None

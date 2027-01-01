@@ -229,3 +229,50 @@ def test_same_owner_restore_still_works_with_raw_check(tmp_path) -> None:
 
     assert stats.failed_memories == 0
     assert client.updates and client.updates[0]["memory_id"] == MEMORY_ID
+
+
+class _RecordingLock:
+    def __init__(self, events: list[str], key: str) -> None:
+        self.events = events
+        self.key = key
+
+    def __enter__(self) -> "_RecordingLock":
+        self.events.append(f"lock {self.key}")
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.events.append(f"unlock {self.key}")
+
+
+class _LockingClient(_Client):
+    def __init__(self, records: dict[str, SimpleNamespace]) -> None:
+        super().__init__(records)
+        self.events: list[str] = []
+
+    def write_lock(self, key: str) -> _RecordingLock:
+        return _RecordingLock(self.events, key)
+
+    def update_memory(self, memory_id: str, **kwargs: Any) -> SimpleNamespace:
+        self.events.append("write")
+        return super().update_memory(memory_id, **kwargs)
+
+
+def test_preserved_id_is_locked_from_check_to_write(tmp_path) -> None:
+    client = _LockingClient({MEMORY_ID: _bobs_memory()})
+
+    stats = MemoryImporter(client).import_json(  # type: ignore[arg-type]
+        _export(tmp_path),
+        options=ImportOptions(
+            format=ExportFormat.JSON,
+            preserve_ids=True,
+            merge_strategy="replace",
+            skip_duplicates=False,
+        ),
+    )
+
+    assert stats.replaced_memories == 1
+    assert client.events == [
+        f"lock memory-id:{MEMORY_ID}",
+        "write",
+        f"unlock memory-id:{MEMORY_ID}",
+    ]
