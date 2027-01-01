@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -127,3 +128,70 @@ def test_plain_export_is_unchanged():
 def test_anonymize_patterns(text, expected):
     exporter, _ = _exporter()
     assert exporter._anonymize(text) == expected
+
+
+def test_metadata_keys_sets_and_numbers_are_scrubbed():
+    exporter, _ = _exporter()
+    cleaned = exporter._anonymize_value(
+        {
+            "contacts": {"alice@example.com": "friend", "bob@example.com": "work"},
+            "emails": {"carol@example.com"},
+            "phone": 5551234567,
+            "mobileNumber": 81234567,
+            "count": 42,
+            "ok": True,
+            "raw": 5551234567,
+        }
+    )
+    assert cleaned["contacts"] == {"[EMAIL]": "friend", "[EMAIL]_2": "work"}
+    assert cleaned["emails"] == ["[EMAIL]"]
+    assert cleaned["phone"] == "[REDACTED]"
+    assert cleaned["mobileNumber"] == "[REDACTED]"
+    assert cleaned["raw"] == "[PHONE]"
+    assert cleaned["count"] == 42
+    assert cleaned["ok"] is True
+
+
+def test_id_fields_and_namespace_are_scrubbed_consistently():
+    now = datetime.now(timezone.utc)
+    memory = Memory(
+        id="m2",
+        text="note",
+        user_id="alice@example.com",
+        session_id="call-555-123-4567",
+        agent_id="agent-1",
+        type=MemoryType.FACT,
+        created_at=now,
+        updated_at=now,
+        metadata={"namespace": "alice@example.com/notes"},
+    )
+    exporter, _ = _exporter()
+    record = exporter._memory_to_record(memory, ExportOptions(anonymize=True))
+    assert record is not None
+    assert record.user_id == "[EMAIL]"
+    assert record.session_id == "call-[PHONE]"
+    assert record.agent_id == "agent-1"
+    assert record.namespace == "[EMAIL]/notes"
+    assert record.metadata["namespace"] == record.namespace
+    assert memory.user_id == "alice@example.com"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("call +6581234567", "call +[PHONE]"),
+        ("call +555-123-4567", "call +[PHONE]"),
+        ("call +1 555 123 4567", "call [PHONE]"),
+    ],
+)
+def test_phones_after_a_plus_are_still_redacted(text, expected):
+    exporter, _ = _exporter()
+    assert exporter._anonymize(text) == expected
+
+
+def test_email_pattern_is_fast_on_long_text_without_at():
+    exporter, _ = _exporter()
+    text = "a" * 50_000 + " " + "b." * 20_000
+    start = time.perf_counter()
+    assert exporter._anonymize(text) == text
+    assert time.perf_counter() - start < 1.0

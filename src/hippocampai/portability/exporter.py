@@ -5,6 +5,7 @@ import gzip
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -197,26 +198,36 @@ class MemoryExporter:
         text = memory.text
         tags = list(memory.tags)
         metadata = memory.metadata if options.include_metadata else {}
+        user_id = memory.user_id
+        session_id = memory.session_id
+        agent_id = memory.agent_id
+        namespace = memory.metadata.get("namespace")
         if options.anonymize:
             # Scrub everything that leaves with the record, not just the text:
-            # metadata and tags can carry the same emails and phone numbers.
+            # metadata, tags and the id fields can carry the same emails and
+            # phone numbers (e.g. a user_id that is an email address).
             text = self._anonymize(text)
             tags = [self._anonymize(tag) for tag in tags]
             metadata = self._anonymize_value(metadata)
+            user_id = self._anonymize_optional(user_id)
+            session_id = self._anonymize_optional(session_id)
+            agent_id = self._anonymize_optional(agent_id)
+            # Same scrubbing as metadata["namespace"], so the two stay equal.
+            namespace = self._anonymize_optional(namespace)
 
         record = MemoryRecord(
             id=memory.id,
             text=text,
-            user_id=memory.user_id,
+            user_id=user_id,
             type=memory.type.value if hasattr(memory.type, "value") else str(memory.type),
             importance=memory.importance,
             confidence=memory.confidence,
             tags=tags,
             created_at=memory.created_at.isoformat(),
             updated_at=memory.updated_at.isoformat(),
-            session_id=memory.session_id,
-            namespace=memory.metadata.get("namespace"),
-            agent_id=memory.agent_id,
+            session_id=session_id,
+            namespace=namespace,
+            agent_id=agent_id,
             metadata=metadata,
         )
 
@@ -334,31 +345,65 @@ class MemoryExporter:
             if tmp_path.exists():
                 tmp_path.unlink()
 
+    # Bounded, and a match may only start where an address can start, so a
+    # long run of word characters with no "@" is scanned once, not once per
+    # starting position.
+    _EMAIL_RE = re.compile(r"(?<![\w.%+-])[\w.%+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}")
+    _SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
+    # Phone, with an optional country code and separators or brackets,
+    # e.g. 555-123-4567, (555) 123-4567, +1 555 123 4567, +6581234567
+    _PHONE_RE = re.compile(
+        r"(?<!\w)(?:\+\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}\b"
+    )
+    # Words in a metadata key that mark its numbers as contact data,
+    # e.g. {"phone": 5551234567} or {"mobileNumber": ...}
+    _CONTACT_KEY_WORDS = frozenset({"phone", "mobile", "cell", "tel", "telephone", "fax", "ssn"})
+
     def _anonymize(self, text: str) -> str:
         """Basic PII anonymization."""
-        import re
+        text = self._EMAIL_RE.sub("[EMAIL]", text)
+        # SSN before phone, so 123-45-6789 becomes [SSN]
+        text = self._SSN_RE.sub("[SSN]", text)
+        return self._PHONE_RE.sub("[PHONE]", text)
 
-        # Email (the local part may hold "+", as in alice+work@example.com)
-        text = re.sub(r"[\w.%+-]+@[\w-]+(?:\.[\w-]+)+", "[EMAIL]", text)
-        # SSN
-        text = re.sub(r"\b\d{3}-\d{2}-\d{4}\b", "[SSN]", text)
-        # Phone, with an optional country code and separators or brackets,
-        # e.g. 555-123-4567, (555) 123-4567, +1 555 123 4567
-        text = re.sub(
-            r"(?<![\w+])(?:\+\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}\b",
-            "[PHONE]",
-            text,
-        )
-        return text
+    @classmethod
+    def _is_contact_key(cls, key: str) -> bool:
+        words = re.split(r"[^a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key).lower())
+        return any(word in cls._CONTACT_KEY_WORDS for word in words)
 
-    def _anonymize_value(self, value: Any) -> Any:
-        """Anonymize every string inside a metadata value, returning a copy."""
+    def _anonymize_optional(self, value: Optional[str]) -> Optional[str]:
+        return self._anonymize(value) if isinstance(value, str) else value
+
+    def _anonymize_value(self, value: Any, key: Optional[str] = None) -> Any:
+        """Anonymize every string inside a metadata value, returning a copy.
+
+        Dict keys are scrubbed too (a redacted key that clashes with another
+        gets a numbered suffix), sets become lists, and numbers are redacted
+        when they look like a phone number or sit under a contact-like key.
+        """
         if isinstance(value, str):
             return self._anonymize(value)
         if isinstance(value, dict):
-            return {key: self._anonymize_value(item) for key, item in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [self._anonymize_value(item) for item in value]
+            result: dict[Any, Any] = {}
+            for item_key, item in value.items():
+                new_key = self._anonymize(item_key) if isinstance(item_key, str) else item_key
+                if new_key in result:
+                    suffix = 2
+                    while f"{new_key}_{suffix}" in result:
+                        suffix += 1
+                    new_key = f"{new_key}_{suffix}"
+                context = item_key if isinstance(item_key, str) else key
+                result[new_key] = self._anonymize_value(item, context)
+            return result
+        if isinstance(value, (list, tuple, set, frozenset)):
+            items = sorted(value, key=repr) if isinstance(value, (set, frozenset)) else value
+            return [self._anonymize_value(item, key) for item in items]
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if key is not None and self._is_contact_key(key):
+                return "[REDACTED]"
+            as_text = str(value)
+            if self._anonymize(as_text) != as_text:
+                return "[PHONE]"
         return value
 
     def _write_json(
