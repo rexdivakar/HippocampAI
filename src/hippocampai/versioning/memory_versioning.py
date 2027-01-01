@@ -109,7 +109,11 @@ class MemoryVersionControl:
         if memory_id not in self._versions:
             self._versions[memory_id] = []
 
-        version_number = len(self._versions[memory_id]) + 1
+        # Number from the newest kept version, not the list length: once old
+        # versions are trimmed the length stops growing, and every new version
+        # would get the same number.
+        existing = self._versions[memory_id]
+        version_number = existing[-1].version_number + 1 if existing else 1
         version = MemoryVersion(
             version_id=str(uuid4()),
             memory_id=memory_id,
