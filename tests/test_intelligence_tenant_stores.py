@@ -193,3 +193,84 @@ def test_dropping_a_store_is_logged(
 
     assert list(routes._tenant_stores) == ["u2"]
     assert "HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES" in caplog.text
+
+
+def test_stores_are_kept_for_every_user_by_default() -> None:
+    assert routes.MAX_TENANT_STORES == 0
+    for n in range(5):
+        _client(f"u{n}").get("/v1/intelligence/relationships:network")
+
+    assert len(routes._tenant_stores) == 5
+
+
+def _mention_counts(user: str) -> list[int]:
+    entities = routes._tenant_stores[user].recognizer.entities
+    return sorted(profile.mention_count for profile in entities.values())
+
+
+def test_retry_with_same_idempotency_key_adds_entities_once() -> None:
+    client = _client("alice")
+    headers = {"Idempotency-Key": "req-1"}
+    body = {"text": SECRET_TEXT}
+
+    first = client.post("/v1/intelligence/entities:extract", json=body, headers=headers)
+    counts_after_first = _mention_counts("alice")
+    second = client.post("/v1/intelligence/entities:extract", json=body, headers=headers)
+
+    assert first.status_code == second.status_code == 200
+    assert second.json() == first.json()
+    assert _mention_counts("alice") == counts_after_first
+    assert set(counts_after_first) == {1}
+
+
+def test_retry_with_same_idempotency_key_adds_relationships_once() -> None:
+    client = _client("alice")
+    headers = {"Idempotency-Key": "rel-1"}
+    body = {"text": "Alice Johnson works at Initech. Alice Johnson knows Bob Smith."}
+
+    first = client.post("/v1/intelligence/relationships:analyze", json=body, headers=headers)
+    mapper = routes._tenant_stores["alice"].mapper
+    assert mapper.relationships
+    before = {key: rel.co_occurrence_count for key, rel in mapper.relationships.items()}
+    second = client.post("/v1/intelligence/relationships:analyze", json=body, headers=headers)
+
+    assert second.status_code == 200
+    assert second.json() == first.json()
+    after = {key: rel.co_occurrence_count for key, rel in mapper.relationships.items()}
+    assert after == before
+
+
+def test_without_a_key_each_request_still_counts() -> None:
+    client = _client("alice")
+    body = {"text": SECRET_TEXT}
+
+    client.post("/v1/intelligence/entities:extract", json=body)
+    client.post("/v1/intelligence/entities:extract", json=body)
+
+    assert set(_mention_counts("alice")) == {2}
+
+
+def test_reusing_a_key_for_a_different_request_is_rejected() -> None:
+    client = _client("alice")
+    headers = {"Idempotency-Key": "req-1"}
+    client.post("/v1/intelligence/entities:extract", json={"text": SECRET_TEXT}, headers=headers)
+
+    resp = client.post(
+        "/v1/intelligence/entities:extract", json={"text": "Bob visited Paris"}, headers=headers
+    )
+
+    assert resp.status_code == 409
+
+
+def test_idempotency_keys_are_per_user() -> None:
+    headers = {"Idempotency-Key": "shared-key"}
+    _client("alice").post(
+        "/v1/intelligence/entities:extract", json={"text": SECRET_TEXT}, headers=headers
+    )
+
+    bob = _client("bob").post(
+        "/v1/intelligence/entities:extract", json={"text": SECRET_TEXT}, headers=headers
+    )
+
+    assert bob.status_code == 200
+    assert routes._tenant_stores["bob"].recognizer.entities

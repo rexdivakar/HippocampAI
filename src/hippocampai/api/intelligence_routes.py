@@ -9,6 +9,8 @@ This module provides REST API endpoints for:
 - Summarization
 """
 
+import hashlib
+import json
 import logging
 import os
 import threading
@@ -45,6 +47,9 @@ class _EntityStores:
 
     recognizer: EntityRecognizer = field(default_factory=EntityRecognizer)
     mapper: RelationshipMapper = field(default_factory=RelationshipMapper)
+    # Idempotency-Key -> (request fingerprint, response body) of recent adds.
+    replies: "OrderedDict[str, tuple[str, dict[str, Any]]]" = field(default_factory=OrderedDict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 # The recognizer and mapper keep every entity, mention (with up to 200
@@ -52,7 +57,12 @@ class _EntityStores:
 # they are given. One shared pair would let any user read what other users
 # sent, so each authenticated user gets their own pair. Local/unauthenticated
 # mode has no user, so it keeps using the single shared pair below.
-MAX_TENANT_STORES = int(os.getenv("HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES", "1024"))
+# 0 (the default) keeps every user's stores, like the single shared store
+# before. A positive value bounds memory by dropping the least recently used
+# user's stores past that many users.
+MAX_TENANT_STORES = int(os.getenv("HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES", "0"))
+MAX_IDEMPOTENCY_KEYS = 1000
+MAX_IDEMPOTENCY_KEY_LENGTH = 255
 _local_stores = _EntityStores()
 entity_recognizer = _local_stores.recognizer
 relationship_mapper = _local_stores.mapper
@@ -67,10 +77,10 @@ def _stores_for(http_request: Request, *, write: bool) -> _EntityStores:
     need the ``memories:write`` scope, so a read-only key can only search and
     read its own stores.
 
-    The stores are in memory (lost on restart, as before). To bound memory
-    use, at most ``MAX_TENANT_STORES`` users keep stores at once (set with
-    ``HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES``); past that the least
-    recently used user's stores are dropped and a warning is logged.
+    The stores are in memory (lost on restart, as before) and are kept for
+    every user by default. An operator who wants to bound memory can set
+    ``HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES``; past that many users the
+    least recently used user's stores are dropped and a warning is logged.
     """
     actor = authenticated_owner(http_request, write=write)
     if actor is None:
@@ -80,7 +90,7 @@ def _stores_for(http_request: Request, *, write: bool) -> _EntityStores:
         if stores is None:
             stores = _EntityStores()
             _tenant_stores[actor] = stores
-            while len(_tenant_stores) > max(1, MAX_TENANT_STORES):
+            while MAX_TENANT_STORES > 0 and len(_tenant_stores) > MAX_TENANT_STORES:
                 _tenant_stores.popitem(last=False)
                 logger.warning(
                     "Dropped the least recently used intelligence entity store "
@@ -91,6 +101,48 @@ def _stores_for(http_request: Request, *, write: bool) -> _EntityStores:
         else:
             _tenant_stores.move_to_end(actor)
         return stores
+
+
+def _idempotent_reply(
+    stores: _EntityStores, route: str, http_request: Request, body: BaseModel
+) -> tuple[Optional[str], str, Optional[dict[str, Any]]]:
+    """Look up an earlier reply for the request's ``Idempotency-Key``.
+
+    Returns ``(cache_key, fingerprint, reply)``. ``cache_key`` is None when the
+    request has no key. ``reply`` is the stored response when the same key was
+    used for the same request before, so a retry doesn't add its mentions and
+    relationships a second time. Reusing a key for a different request is a 409.
+    """
+    fingerprint = hashlib.sha256(
+        json.dumps(body.model_dump(mode="json"), sort_keys=True).encode()
+    ).hexdigest()
+    key = http_request.headers.get("Idempotency-Key")
+    if not key:
+        return None, fingerprint, None
+    if len(key) > MAX_IDEMPOTENCY_KEY_LENGTH:
+        raise HTTPException(status_code=400, detail="Idempotency-Key is too long")
+    cache_key = f"{route}:{key}"
+    with stores.lock:
+        hit = stores.replies.get(cache_key)
+        if hit is None:
+            return cache_key, fingerprint, None
+        stores.replies.move_to_end(cache_key)
+    if hit[0] != fingerprint:
+        raise HTTPException(
+            status_code=409, detail="Idempotency-Key was already used for a different request"
+        )
+    return cache_key, fingerprint, hit[1]
+
+
+def _remember_reply(
+    stores: _EntityStores, cache_key: Optional[str], fingerprint: str, reply: BaseModel
+) -> None:
+    if cache_key is None:
+        return
+    with stores.lock:
+        stores.replies[cache_key] = (fingerprint, reply.model_dump(mode="json"))
+        while len(stores.replies) > MAX_IDEMPOTENCY_KEYS:
+            stores.replies.popitem(last=False)
 
 
 # ==================== Request/Response Models ====================
@@ -229,18 +281,26 @@ async def extract_entities(
     Supports recognition of people, organizations, locations, dates, skills,
     products, emails, URLs, frameworks, certifications, and more.
     """
-    recognizer = _stores_for(http_request, write=True).recognizer
+    stores = _stores_for(http_request, write=True)
+    recognizer = stores.recognizer
+    cache_key, fingerprint, earlier = _idempotent_reply(
+        stores, "entities:extract", http_request, request
+    )
+    if earlier is not None:
+        return EntityExtractionResponse(**earlier)
     try:
         entities = recognizer.extract_entities(text=request.text, context=request.context)
 
         # Get statistics
         stats = recognizer.get_entity_statistics()
 
-        return EntityExtractionResponse(
+        reply = EntityExtractionResponse(
             entities=[entity.model_dump() for entity in entities],
             count=len(entities),
             statistics=stats,
         )
+        _remember_reply(stores, cache_key, fingerprint, reply)
+        return reply
 
     except Exception as e:
         logger.error(f"Entity extraction failed: {e}")
@@ -320,6 +380,11 @@ async def analyze_relationships(
     network structure, and visualization data.
     """
     stores = _stores_for(http_request, write=True)
+    cache_key, fingerprint, earlier = _idempotent_reply(
+        stores, "relationships:analyze", http_request, request
+    )
+    if earlier is not None:
+        return RelationshipAnalysisResponse(**earlier)
     try:
         # Extract entities first
         entities = stores.recognizer.extract_entities(text=request.text)
@@ -339,11 +404,13 @@ async def analyze_relationships(
         # Get visualization data
         viz_data = stores.mapper.export_for_visualization()
 
-        return RelationshipAnalysisResponse(
+        reply = RelationshipAnalysisResponse(
             relationships=[rel.model_dump() for rel in relationships],
             network=network.model_dump(),
             visualization_data=viz_data,
         )
+        _remember_reply(stores, cache_key, fingerprint, reply)
+        return reply
 
     except Exception as e:
         logger.error(f"Relationship analysis failed: {e}")
