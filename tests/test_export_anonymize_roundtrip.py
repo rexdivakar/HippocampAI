@@ -241,8 +241,17 @@ def test_random_key_export_says_erasure_by_user_id_is_unsupported(tmp_path: Path
     assert header["anonymization"]["user_id_erasure"] == "unsupported"
     # The key itself is never written out
     assert exporter._random_pseudonym_key.hex() not in path.read_text(encoding="utf-8")
+    # Another exporter (e.g. after a restart) can't recompute the random key
     with pytest.raises(ErasureUnsupportedError):
-        exporter.forget_from_export(str(path), user_id="alice@example.com")
+        MemoryExporter(_Client([])).forget_from_export(str(path), user_id="alice@example.com")
+    # The exporter that made the file still holds its random key
+    assert exporter.forget_from_export(str(path), user_id="alice@example.com") == 1
+
+
+def test_email_in_text_without_spaces_is_redacted() -> None:
+    exporter = MemoryExporter(_Client([]))
+    text = "联系" * 60 + "alice@example.com然后"
+    assert exporter._anonymize(text) == "联系" * 60 + "[EMAIL]然后"
 
 
 def test_old_keys_still_erase_after_rotation(tmp_path: Path) -> None:

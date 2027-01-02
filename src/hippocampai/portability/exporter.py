@@ -317,11 +317,16 @@ class MemoryExporter:
         env_key = os.environ.get(self.PSEUDONYM_KEY_ENV)
         if env_key and env_key not in keys:
             keys.append(env_key)
+        key_bytes_list = [key.encode("utf-8") for key in keys]
+        # This exporter's own random key, if it made one, so an export it just
+        # wrote can still be erased by user_id
+        random_key = getattr(self, "_random_pseudonym_key", None)
+        if random_key is not None:
+            key_bytes_list.append(random_key)
         # Pseudonym of this user under each key, by the key's id
         pseudonyms_by_key_id: dict[str, str] = {}
         if user_id is not None:
-            for key in keys:
-                key_bytes = key.encode("utf-8")
+            for key_bytes in key_bytes_list:
                 pseudonyms_by_key_id[self._pseudonym_key_id(key_bytes)] = str(
                     self._pseudonymize_user_id(str(user_id), key_bytes, always=True)
                 )
@@ -443,7 +448,11 @@ class MemoryExporter:
     # Bounded, and a match may only start where an address can start, so a
     # long run of word characters with no "@" is scanned once, not once per
     # starting position.
-    _EMAIL_RE = re.compile(r"(?<![\w.%+-])[\w.%+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}")
+    # ASCII only, so in text written without spaces (e.g. Chinese or
+    # Japanese) the address still starts right after the preceding word.
+    _EMAIL_RE = re.compile(
+        r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,8}"
+    )
     _SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
     # Phone, with an optional country code and separators or brackets,
     # e.g. 555-123-4567, (555) 123-4567, +1 555 123 4567, +6581234567
