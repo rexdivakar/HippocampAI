@@ -75,6 +75,11 @@ class TieredStorageManager:
     def migrate_tiers(self, user_id: str) -> MigrationStats:
         """Migrate memories between tiers based on access patterns.
 
+        This assigns and persists each memory's tier. It is not storage
+        compaction: the original text is kept, because there is no durable
+        archive to restore it from yet, so a demotion records the tier without
+        reducing the stored size.
+
         Args:
             user_id: User ID to migrate
 
@@ -361,13 +366,23 @@ class TieredStorageManager:
         return f"[{memory.type}] {memory.text[:100]}..."
 
     def get_tier_stats(self, user_id: str) -> dict[StorageTier, TierStats]:
-        """Get statistics for each tier."""
+        """Get statistics for each tier.
+
+        Each tier's ``stored_count`` and ``estimated_count`` say how many of its
+        memories have a persisted tier and how many are only placed there by
+        age. ``storage_bytes`` is the text as stored now, not a saving; see
+        :class:`TierStats`.
+        """
         stats = {tier: TierStats(tier=tier) for tier in StorageTier}
 
         memories = self.client.get_memories(user_id, limit=100000)
         for memory in memories:
             tier = self.get_tier(memory)
             stats[tier].memory_count += 1
+            if memory.metadata.get("storage_tier"):
+                stats[tier].stored_count += 1
+            else:
+                stats[tier].estimated_count += 1
             stats[tier].storage_bytes += len(memory.text.encode())
 
             oldest = stats[tier].oldest_memory

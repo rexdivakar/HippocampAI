@@ -41,10 +41,24 @@ class TierConfig:
 
 @dataclass
 class TierStats:
-    """Statistics for a storage tier."""
+    """Statistics for a storage tier.
+
+    ``memory_count`` counts every memory placed in this tier, which mixes two
+    kinds: ``stored_count`` memories carry a persisted ``storage_tier`` set by
+    a migration, and ``estimated_count`` memories were never migrated and are
+    only placed here by their age. An estimated memory is still stored in full
+    (hot) until a migration runs.
+
+    ``storage_bytes`` is the size of the text as it is stored now. Tier
+    assignment keeps the original text (there is no durable archive yet), so a
+    colder tier does not mean the storage shrank and these numbers are not a
+    measure of savings.
+    """
 
     tier: StorageTier
     memory_count: int = 0
+    stored_count: int = 0
+    estimated_count: int = 0
     storage_bytes: int = 0
     avg_access_count: float = 0.0
     oldest_memory: Optional[datetime] = None

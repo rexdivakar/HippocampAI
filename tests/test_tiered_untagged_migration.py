@@ -183,3 +183,30 @@ def test_existing_original_length_is_kept() -> None:
     assert client.memories["shortened"].metadata["original_length"] == 900
     assert "original_length" not in client.calls[0]["metadata"]
     assert manager._compressed_store["shortened"].original_length == 900
+
+
+def test_old_untagged_memory_is_physically_hot_until_migrated() -> None:
+    memory = _memory("old", days_old=200)
+    client = _Client([memory])
+    manager = TieredStorageManager(client)
+    text_before = memory.text
+    # The age estimate puts it in a cold tier, but nothing was stored yet.
+    estimated_tier = manager.get_tier(memory)
+    assert estimated_tier != StorageTier.HOT
+    assert manager._stored_tier(memory) == StorageTier.HOT
+
+    before = manager.get_tier_stats("alice")
+    assert before[estimated_tier].memory_count == 1
+    assert before[estimated_tier].estimated_count == 1
+    assert before[estimated_tier].stored_count == 0
+
+    stats = manager.migrate_tiers("alice")
+    assert stats.errors == []
+
+    after = manager.get_tier_stats("alice")
+    target = StorageTier(_tier(client, "old"))
+    assert after[target].stored_count == 1
+    assert after[target].estimated_count == 0
+    # Tier assignment only: the original text and its size stay as they were.
+    assert client.memories["old"].text == text_before
+    assert after[target].storage_bytes == len(text_before.encode())
