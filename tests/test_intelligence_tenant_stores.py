@@ -11,7 +11,9 @@ from hippocampai.api import intelligence_routes as routes
 SECRET_TEXT = "Alice Johnson works at Initech and her email is alice@initech.example"
 
 
-def _client(user_id: Optional[str]) -> TestClient:
+def _client(
+    user_id: Optional[str], scopes: tuple[str, ...] = ("memories:read", "memories:write")
+) -> TestClient:
     app = FastAPI()
 
     @app.middleware("http")
@@ -19,7 +21,7 @@ def _client(user_id: Optional[str]) -> TestClient:
         if user_id is not None:
             request.state.is_local_mode = False
             request.state.user_id = user_id
-            request.state.scopes = ["memories:read"]
+            request.state.scopes = list(scopes)
         return await call_next(request)
 
     app.include_router(routes.router)
@@ -145,6 +147,31 @@ def test_authenticated_user_does_not_see_local_mode_entities() -> None:
     assert resp.json()["count"] == 0
 
 
+def test_read_only_key_cannot_add_entities_or_relationships() -> None:
+    reader = _client("alice", scopes=("memories:read",))
+
+    extract = reader.post("/v1/intelligence/entities:extract", json={"text": SECRET_TEXT})
+    analyze = reader.post("/v1/intelligence/relationships:analyze", json={"text": SECRET_TEXT})
+
+    assert extract.status_code == 403
+    assert analyze.status_code == 403
+    assert "alice" not in routes._tenant_stores or not (
+        routes._tenant_stores["alice"].recognizer.entities
+    )
+
+
+def test_read_only_key_can_still_read_its_own_entities() -> None:
+    _extract(_client("alice"))
+    reader = _client("alice", scopes=("memories:read",))
+
+    search = reader.post("/v1/intelligence/entities:search", json={"query": "alice"})
+    network = reader.get("/v1/intelligence/relationships:network")
+
+    assert search.status_code == 200
+    assert search.json()["count"] >= 1
+    assert network.status_code == 200
+
+
 def test_tenant_store_count_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(routes, "MAX_TENANT_STORES", 2)
     for user in ("u1", "u2"):
@@ -154,3 +181,15 @@ def test_tenant_store_count_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     _client("u3").get("/v1/intelligence/relationships:network")
 
     assert list(routes._tenant_stores) == ["u1", "u3"]
+
+
+def test_dropping_a_store_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(routes, "MAX_TENANT_STORES", 1)
+    _client("u1").get("/v1/intelligence/relationships:network")
+    with caplog.at_level("WARNING", logger=routes.logger.name):
+        _client("u2").get("/v1/intelligence/relationships:network")
+
+    assert list(routes._tenant_stores) == ["u2"]
+    assert "HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES" in caplog.text

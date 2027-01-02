@@ -10,6 +10,7 @@ This module provides REST API endpoints for:
 """
 
 import logging
+import os
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -51,8 +52,7 @@ class _EntityStores:
 # they are given. One shared pair would let any user read what other users
 # sent, so each authenticated user gets their own pair. Local/unauthenticated
 # mode has no user, so it keeps using the single shared pair below.
-_LOCAL_STORE_KEY = ""
-MAX_TENANT_STORES = 1024
+MAX_TENANT_STORES = int(os.getenv("HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES", "1024"))
 _local_stores = _EntityStores()
 entity_recognizer = _local_stores.recognizer
 relationship_mapper = _local_stores.mapper
@@ -60,16 +60,19 @@ _tenant_stores: "OrderedDict[str, _EntityStores]" = OrderedDict()
 _tenant_stores_lock = threading.Lock()
 
 
-def _stores_for(http_request: Request) -> _EntityStores:
+def _stores_for(http_request: Request, *, write: bool) -> _EntityStores:
     """Return the entity stores of the caller, creating them on first use.
 
-    These routes keep the read scope they had (the middleware treats
-    ``/v1/intelligence/`` POSTs as read-only), since a caller can now only add
-    to and read from their own stores. The number of per-user stores is
-    bounded; the least recently used one is dropped past the limit. They are
-    in-memory and lost on restart anyway.
+    ``write=True`` is for the routes that add entities or relationships: they
+    need the ``memories:write`` scope, so a read-only key can only search and
+    read its own stores.
+
+    The stores are in memory (lost on restart, as before). To bound memory
+    use, at most ``MAX_TENANT_STORES`` users keep stores at once (set with
+    ``HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES``); past that the least
+    recently used user's stores are dropped and a warning is logged.
     """
-    actor = authenticated_owner(http_request, write=False)
+    actor = authenticated_owner(http_request, write=write)
     if actor is None:
         return _local_stores
     with _tenant_stores_lock:
@@ -77,8 +80,14 @@ def _stores_for(http_request: Request) -> _EntityStores:
         if stores is None:
             stores = _EntityStores()
             _tenant_stores[actor] = stores
-            while len(_tenant_stores) > MAX_TENANT_STORES:
+            while len(_tenant_stores) > max(1, MAX_TENANT_STORES):
                 _tenant_stores.popitem(last=False)
+                logger.warning(
+                    "Dropped the least recently used intelligence entity store "
+                    "(more than %d users); raise "
+                    "HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES to keep more",
+                    MAX_TENANT_STORES,
+                )
         else:
             _tenant_stores.move_to_end(actor)
         return stores
@@ -220,7 +229,7 @@ async def extract_entities(
     Supports recognition of people, organizations, locations, dates, skills,
     products, emails, URLs, frameworks, certifications, and more.
     """
-    recognizer = _stores_for(http_request).recognizer
+    recognizer = _stores_for(http_request, write=True).recognizer
     try:
         entities = recognizer.extract_entities(text=request.text, context=request.context)
 
@@ -248,7 +257,7 @@ async def search_entities(request: EntitySearchRequest, http_request: Request) -
     Searches across entity canonical names and aliases. Supports filtering
     by entity type and minimum mention count.
     """
-    recognizer = _stores_for(http_request).recognizer
+    recognizer = _stores_for(http_request, write=False).recognizer
     try:
         entity_type = EntityType(request.entity_type) if request.entity_type else None
 
@@ -276,7 +285,7 @@ async def get_entity_profile(entity_id: str, http_request: Request) -> dict[str,
     Returns the entity's canonical name, aliases, relationships, mentions,
     and timeline of activity.
     """
-    recognizer = _stores_for(http_request).recognizer
+    recognizer = _stores_for(http_request, write=False).recognizer
     try:
         profile = recognizer.get_entity_profile(entity_id)
 
@@ -310,7 +319,7 @@ async def analyze_relationships(
     Extracts relationships from text and computes relationship strength scores,
     network structure, and visualization data.
     """
-    stores = _stores_for(http_request)
+    stores = _stores_for(http_request, write=True)
     try:
         # Extract entities first
         entities = stores.recognizer.extract_entities(text=request.text)
@@ -356,7 +365,7 @@ async def get_entity_relationships(
     Returns relationships filtered by type and minimum strength, sorted by
     relationship strength score.
     """
-    mapper = _stores_for(http_request).mapper
+    mapper = _stores_for(http_request, write=False).mapper
     try:
         rel_type = RelationType(relation_type) if relation_type else None
 
@@ -388,7 +397,7 @@ async def get_relationship_network(http_request: Request) -> dict[str, Any]:
     Returns comprehensive network analysis including entities, relationships,
     clusters, central entities, and network density metrics.
     """
-    mapper = _stores_for(http_request).mapper
+    mapper = _stores_for(http_request, write=False).mapper
     try:
         network = mapper.analyze_network()
         viz_data = mapper.export_for_visualization()
