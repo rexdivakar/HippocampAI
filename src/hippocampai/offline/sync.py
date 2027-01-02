@@ -35,6 +35,7 @@ class SyncStats:
     successful: int = 0
     failed: int = 0
     retried: int = 0
+    skipped: int = 0
     duration_seconds: float = 0.0
     errors: list[str] = field(default_factory=list)
 
@@ -72,10 +73,22 @@ class SyncManager:
         start_time = time.time()
         stats = SyncStats()
 
-        pending = self.queue.get_pending(limit=batch_size)
+        # Claim the rows in the shared queue, so another SyncManager or process
+        # using the same database can't replay them at the same time.
+        pending = self.queue.claim_pending(limit=batch_size)
         stats.total_operations = len(pending)
 
+        # Operations on one memory must apply in order. Once one of them fails
+        # and stays queued, later ones for that memory wait, or an older update
+        # retried next time would overwrite a newer one.
+        blocked_memories: set[str] = set()
+
         for op in pending:
+            memory_id = op.data.get("memory_id") if isinstance(op.data, dict) else None
+            if memory_id is not None and memory_id in blocked_memories:
+                self.queue.release(op.id)
+                stats.skipped += 1
+                continue
             try:
                 self._execute_operation(op)
                 self.queue.mark_completed(op.id)
@@ -85,6 +98,8 @@ class SyncManager:
                 should_retry = self.queue.mark_failed(op.id, error_msg)
                 if should_retry:
                     stats.retried += 1
+                    if memory_id is not None:
+                        blocked_memories.add(memory_id)
                 else:
                     stats.failed += 1
                     stats.errors.append(f"{op.id}: {error_msg}")

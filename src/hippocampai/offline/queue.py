@@ -111,9 +111,14 @@ class OfflineQueue:
                     priority INTEGER DEFAULT 0,
                     status TEXT DEFAULT 'pending',
                     error TEXT,
-                    completed_at TEXT
+                    completed_at TEXT,
+                    claimed_at TEXT
                 )
             """)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(operations)")}
+            if "claimed_at" not in columns:
+                # Queues created before claims existed.
+                conn.execute("ALTER TABLE operations ADD COLUMN claimed_at TEXT")
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_status ON operations(status)
             """)
@@ -223,6 +228,78 @@ class OfflineQueue:
                 )
             return operations
 
+    def claim_pending(
+        self,
+        limit: int = 100,
+        lease_seconds: float = 300.0,
+    ) -> list[QueuedOperation]:
+        """Atomically claim pending operations for replay.
+
+        Claimed rows move to ``in_progress`` in one write transaction, so two
+        sync managers (or two processes) sharing this database never replay the
+        same row at the same time. A claim older than ``lease_seconds`` is
+        treated as abandoned (the process that took it stopped) and can be
+        claimed again.
+        """
+        from datetime import timedelta
+
+        now = datetime.now(timezone.utc)
+        stale_before = (now - timedelta(seconds=lease_seconds)).isoformat()
+        with self._lock:
+            conn = sqlite3.connect(self.db_path, isolation_level=None)
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute("BEGIN IMMEDIATE")
+                rows = conn.execute(
+                    """
+                    SELECT * FROM operations
+                    WHERE status = 'pending'
+                       OR (status = 'in_progress' AND claimed_at < ?)
+                    ORDER BY priority DESC, created_at ASC
+                    LIMIT ?
+                    """,
+                    (stale_before, limit),
+                ).fetchall()
+                conn.executemany(
+                    "UPDATE operations SET status = 'in_progress', claimed_at = ? WHERE id = ?",
+                    [(now.isoformat(), row["id"]) for row in rows],
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
+        return [self._row_to_operation(row) for row in rows]
+
+    def release(self, op_id: str) -> None:
+        """Put a claimed operation back to pending without counting a retry."""
+        with self._lock:
+            with sqlite3.connect(self.db_path) as conn:
+                conn.execute(
+                    """
+                    UPDATE operations SET status = 'pending', claimed_at = NULL
+                    WHERE id = ? AND status = 'in_progress'
+                    """,
+                    (op_id,),
+                )
+                conn.commit()
+
+    @staticmethod
+    def _row_to_operation(row: sqlite3.Row) -> QueuedOperation:
+        return QueuedOperation(
+            id=row["id"],
+            operation=OperationType(row["operation"]),
+            user_id=row["user_id"],
+            data=json.loads(row["data"]),
+            created_at=row["created_at"],
+            retry_count=row["retry_count"],
+            max_retries=row["max_retries"],
+            priority=row["priority"],
+            session_id=row["session_id"],
+            error=row["error"],
+        )
+
     def mark_completed(self, op_id: str) -> None:
         """Mark operation as completed."""
         with self._lock:
@@ -230,7 +307,7 @@ class OfflineQueue:
                 conn.execute(
                     """
                     UPDATE operations 
-                    SET status = 'completed', completed_at = ?
+                    SET status = 'completed', completed_at = ?, claimed_at = NULL
                     WHERE id = ?
                     """,
                     (datetime.now(timezone.utc).isoformat(), op_id),
@@ -262,7 +339,7 @@ class OfflineQueue:
                     conn.execute(
                         """
                         UPDATE operations 
-                        SET status = 'failed', error = ?, retry_count = ?
+                        SET status = 'failed', error = ?, retry_count = ?, claimed_at = NULL
                         WHERE id = ?
                         """,
                         (error, new_retry_count, op_id),
@@ -274,7 +351,7 @@ class OfflineQueue:
                     conn.execute(
                         """
                         UPDATE operations 
-                        SET error = ?, retry_count = ?
+                        SET status = 'pending', error = ?, retry_count = ?, claimed_at = NULL
                         WHERE id = ?
                         """,
                         (error, new_retry_count, op_id),
@@ -290,7 +367,7 @@ class OfflineQueue:
                 FROM operations 
                 GROUP BY status
             """)
-            stats = {"pending": 0, "completed": 0, "failed": 0}
+            stats = {"pending": 0, "in_progress": 0, "completed": 0, "failed": 0}
             for row in cursor:
                 stats[row[0]] = row[1]
             return stats

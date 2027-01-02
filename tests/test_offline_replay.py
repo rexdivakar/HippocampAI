@@ -115,8 +115,10 @@ def test_failed_delete_is_retried_not_marked_done(tmp_path: Any) -> None:
     stats = sync.sync()
 
     assert stats.successful == 0
+    assert stats.retried == 1
     assert client.deleted == [("m1", "alice", True)]
     assert queue.get_stats()["completed"] == 0
+    assert [op.data["memory_id"] for op in queue.get_pending()] == ["m1"]
 
 
 def test_successful_update_and_delete_are_completed(tmp_path: Any) -> None:
@@ -128,6 +130,9 @@ def test_successful_update_and_delete_are_completed(tmp_path: Any) -> None:
 
     assert stats.successful == 2
     assert queue.get_stats()["completed"] == 2
+    assert [call["memory_id"] for call in client.updated] == ["m1"]
+    assert client.updated[0]["text"] == "x"
+    assert client.deleted == [("m2", "alice", True)]
 
 
 def test_two_syncs_at_once_replay_each_operation_once(tmp_path: Any) -> None:
@@ -150,6 +155,91 @@ def test_two_syncs_at_once_replay_each_operation_once(tmp_path: Any) -> None:
 
     texts = sorted(call["text"] for call in client.remembered)
     assert texts == [f"note {i}" for i in range(5)]
+
+
+def test_two_sync_managers_on_one_queue_replay_each_operation_once(tmp_path: Any) -> None:
+    client = FakeClient()
+    client.remember_delay = 0.05
+    db = str(tmp_path / "shared.db")
+    first = SyncManager(client, OfflineQueue(db))  # type: ignore[arg-type]
+    second = SyncManager(client, OfflineQueue(db))  # type: ignore[arg-type]
+    for i in range(5):
+        first.queue.enqueue(OperationType.REMEMBER, "alice", {"text": f"note {i}"})
+
+    start = threading.Barrier(2)
+
+    def run(manager: SyncManager) -> None:
+        start.wait()
+        manager.sync()
+
+    threads = [threading.Thread(target=run, args=(m,)) for m in (first, second)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    texts = sorted(call["text"] for call in client.remembered)
+    assert texts == [f"note {i}" for i in range(5)]
+    assert first.queue.get_stats()["completed"] == 5
+
+
+def test_later_update_waits_while_an_earlier_one_is_retried(tmp_path: Any) -> None:
+    client, queue, sync = _setup(tmp_path)
+    calls = {"n": 0}
+
+    def flaky_update(**kwargs: Any) -> Any:
+        calls["n"] += 1
+        client.updated.append(kwargs)
+        if calls["n"] == 1:
+            raise ConnectionError("blip")
+        return object()
+
+    client.update_memory = flaky_update  # type: ignore[method-assign]
+    queue.enqueue(OperationType.UPDATE, "alice", {"memory_id": "m1", "text": "old"})
+    queue.enqueue(OperationType.UPDATE, "alice", {"memory_id": "m1", "text": "new"})
+
+    first = sync.sync()
+    assert first.retried == 1
+    assert first.skipped == 1
+    assert [call["text"] for call in client.updated] == ["old"]
+
+    sync.sync()
+    # The old text is applied before the new one, so "new" wins.
+    assert [call["text"] for call in client.updated] == ["old", "old", "new"]
+
+
+def test_abandoned_claim_is_picked_up_again(tmp_path: Any) -> None:
+    client, queue, sync = _setup(tmp_path)
+    queue.enqueue(OperationType.REMEMBER, "alice", {"text": "note"})
+    # A process claimed the row and then stopped before finishing.
+    assert len(queue.claim_pending(limit=10)) == 1
+    assert queue.claim_pending(limit=10) == []
+
+    reclaimed = queue.claim_pending(limit=10, lease_seconds=0)
+
+    assert [op.data["text"] for op in reclaimed] == ["note"]
+
+
+def test_queue_made_before_claims_gets_the_new_column(tmp_path: Any) -> None:
+    import sqlite3
+
+    db = tmp_path / "old.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            """
+            CREATE TABLE operations (
+                id TEXT PRIMARY KEY, operation TEXT NOT NULL, user_id TEXT NOT NULL,
+                session_id TEXT, data TEXT NOT NULL, created_at TEXT NOT NULL,
+                retry_count INTEGER DEFAULT 0, max_retries INTEGER DEFAULT 3,
+                priority INTEGER DEFAULT 0, status TEXT DEFAULT 'pending',
+                error TEXT, completed_at TEXT
+            )
+            """
+        )
+    queue = OfflineQueue(str(db))
+    queue.enqueue(OperationType.REMEMBER, "alice", {"text": "note"})
+
+    assert [op.data["text"] for op in queue.claim_pending()] == ["note"]
 
 
 def test_offline_update_with_datetime_expiry_can_be_queued(tmp_path: Any) -> None:
