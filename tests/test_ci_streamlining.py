@@ -24,6 +24,7 @@ def test_active_workflow_set_is_streamlined():
         "large-scale.yml",
         "memory-comparison.yml",
         "nightly-benchmarks.yml",
+        "pr-branch-sync.yml",
         "publish-pypi.yml",
         "qdrant-cloud.yml",
         "security.yml",
@@ -122,3 +123,29 @@ def test_ci_and_security_keep_blocking_gates_without_warn_only_steps():
     # Frontend dependency audit should not rebuild an extra Docker target just to run npm audit.
     assert "frontend-audit" not in ci
     assert "npm audit --audit-level=high" in ci
+
+
+def test_pr_branch_sync_stays_on_trusted_main_and_respects_branch_permissions():
+    text = _text("pr-branch-sync.yml")
+    triggers = text.split("permissions:", 1)[0]
+    assert "branches: [main]" in triggers
+    assert "schedule:" in triggers
+    assert "workflow_dispatch:" in triggers
+    assert "default: true" in triggers  # Manual dispatch defaults to dry run.
+    assert "pull_request:" not in triggers
+    assert "pull_request_target:" not in triggers
+    assert "github.ref == 'refs/heads/main'" in text
+    assert "environment: pr-branch-sync" in text
+    assert "actions/checkout" not in text
+    assert "permission-contents: write" in text
+    assert "permission-pull-requests: write" in text
+    assert "permission-administration:" not in text
+    assert "permission-workflows:" not in text
+    assert ".head.repo.full_name == $repo" in text
+    assert ".draft == false" in text
+    assert ".mergeable == true" in text
+    assert 'if [[ "$APPLY" != true ]]' in text
+    assert 'expected_head_sha="$head_sha"' in text
+    assert "/update-branch" in text
+    assert "gh pr merge" not in text
+    assert "git push" not in text
