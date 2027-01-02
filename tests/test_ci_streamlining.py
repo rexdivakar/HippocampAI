@@ -138,14 +138,20 @@ def test_pr_branch_sync_stays_on_trusted_main_and_respects_branch_permissions():
     assert "environment: pr-branch-sync" in text
     assert "actions/checkout" not in text
     assert "permission-contents: write" in text
-    assert "permission-pull-requests: write" in text
+    assert "permission-pull-requests: read" in text
+    assert "secrets.PR_SYNC_APP_PRIVATE_KEY != ''" in text
+    assert "env.APP_CONFIGURED == 'true'" in text
     assert "permission-administration:" not in text
     assert "permission-workflows:" not in text
     assert ".head.repo.full_name == $repo" in text
     assert ".draft == false" in text
     assert ".mergeable == true" in text
     assert 'if [[ "$APPLY" != true ]]' in text
-    assert 'expected_head_sha="$head_sha"' in text
-    assert "/update-branch" in text
+    assert '.base.ref == "main" and .base.sha == $base' in text
+    assert ".head.ref == $ref and .head.sha == $head" in text
+    assert 'if [[ "$head_ref" == main ]]' in text
+    assert '--method POST "repos/$repo/merges"' in text
+    assert '-f base="$head_ref" -f head="$base_sha"' in text
+    assert '--method PUT "repos/$repo/pulls/' not in text
     assert "gh pr merge" not in text
     assert "git push" not in text

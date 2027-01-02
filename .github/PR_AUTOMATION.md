@@ -12,7 +12,7 @@ part of automation.
 ## Activate the branch updater
 
 1. Create a dedicated private GitHub App, installed **only** on this repository.
-   Grant repository Contents read/write and Pull requests read/write (metadata
+   Grant repository Contents read/write and Pull requests read (metadata
    read is implicit). No Administration, Actions, Workflows, organization
    permissions or ruleset bypass grants. Do not reuse an administrator PAT.
 2. Create the repository Actions environment `pr-branch-sync` and restrict its
@@ -26,7 +26,7 @@ part of automation.
    again with dry run disabled to exercise a same-repository test PR. Verify
    required CI and Security workflows run against the new SHA.
 
-Without the variable, the workflow is read-only. Pushes to main and hourly
+Without either the variable or the private-key secret, the workflow is read-only. Pushes to main and hourly
 reconciliation will request updates after credentials are provisioned.
 GitHub App installation tokens are short-lived and revoked at the end of the
 job. They allow PR synchronize events to trigger normal CI without an
@@ -36,9 +36,14 @@ subject to GitHub's normal workflow approval settings.
 ## Safety and limitations
 
 - Only open, non-draft PRs into main from this repository are eligible. GitHub
-  merges the base into the PR head using its update-branch API with an expected
-  head SHA. No force push, no direct write to main, no conflict resolution, no
-  execution of PR code in the privileged job.
+  merges the explicitly revalidated main commit SHA into the named PR head
+  branch through the repository merge API, never following a mutable PR base.
+  The PR's state, base, head ref and both SHAs are rechecked immediately before
+  the request. GitHub does not offer an atomic PR-metadata condition on this
+  API: a retarget or concurrent push after that check can still cause a main
+  synchronization commit on the previously verified branch, but cannot cause
+  a merge from another base or overwrite existing commits. No force push, no
+  direct write to main, no conflict resolution, no execution of PR code.
 - Fork PRs are deliberately not written to by the repository-scoped app.
   Their authors can sync their PR branches, or an authorized maintainer can
   use GitHub's Update branch button when the author has granted permission.

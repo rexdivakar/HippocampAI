@@ -27,16 +27,19 @@ jobs:
     timeout-minutes: 10
     # Restrict this environment to deployments from main before adding the key.
     environment: pr-branch-sync
+    env:
+      # Evaluate presence without passing the private key to a shell or condition.
+      APP_CONFIGURED: ${{ vars.PR_SYNC_APP_ID != '' && secrets.PR_SYNC_APP_PRIVATE_KEY != '' }}
     steps:
       - name: Create repository-scoped installation token
         id: app-token
-        if: vars.PR_SYNC_APP_ID != '' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        if: env.APP_CONFIGURED == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
           app-id: ${{ vars.PR_SYNC_APP_ID }}
           private-key: ${{ secrets.PR_SYNC_APP_PRIVATE_KEY }}
           permission-contents: write
-          permission-pull-requests: write
+          permission-pull-requests: read
 
       # No checkout, contributor-provided scripts, or pull_request_target event.
       - name: Update eligible same-repository branches
@@ -93,11 +96,30 @@ jobs:
               echo "- #$number: eligible for update (behind by $behind)." >> "$summary"
               continue
             fi
-            # GitHub's update-branch API merges the current base into the PR
-            # head. An expected SHA prevents overwriting a concurrent push.
-            if gh api --silent --method PUT "repos/$repo/pulls/$number/update-branch" \
-              -f expected_head_sha="$head_sha"; then
-              echo "- #$number: update requested; GitHub will run PR checks on the new head." >> "$summary"
+            head_ref=$(jq -er '.head.ref | select(type == "string" and length > 0)' <<< "$pr")
+            if [[ "$head_ref" == main ]] || ! git check-ref-format "refs/heads/$head_ref"; then
+              echo "- #$number: unsafe head ref; no update attempted." >> "$summary"
+              continue
+            fi
+            # Revalidate PR targeting, refs and both tips immediately before writing.
+            if ! latest=$(gh api "repos/$repo/pulls/$number"); then
+              echo "- #$number: final metadata check failed; will retry on the next run." >> "$summary"
+              failures=$((failures + 1))
+              continue
+            fi
+            if ! jq -e --arg repo "$repo" --arg head "$head_sha" --arg base "$base_sha" \
+              --arg ref "$head_ref" '.state == "open" and .draft == false and .mergeable == true and
+              .base.ref == "main" and .base.sha == $base and .head.repo.full_name == $repo and
+              .head.ref == $ref and .head.sha == $head' <<< "$latest" >/dev/null; then
+              echo "- #$number: PR metadata changed; retry on the next run." >> "$summary"
+              continue
+            fi
+            # The PR update-branch endpoint follows a mutable base ref. Instead
+            # merge the revalidated immutable main SHA into the named head branch.
+            # GitHub merges without force; a concurrent head push is not overwritten.
+            if gh api --silent --method POST "repos/$repo/merges" \
+              -f base="$head_ref" -f head="$base_sha" -f commit_message="Merge main into PR #$number"; then
+              echo "- #$number: main merged into head (or already current); GitHub will run checks on any new commit." >> "$summary"
             else
               echo "- #$number: update rejected (permission, conflict, or concurrent change); not force-pushed." >> "$summary"
               failures=$((failures + 1))
