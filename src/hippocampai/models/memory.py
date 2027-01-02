@@ -5,7 +5,7 @@ from enum import Enum
 from typing import Any, Optional
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from hippocampai.utils.time import parse_iso_datetime
 
@@ -55,6 +55,14 @@ class Memory(BaseModel):
     # Lifecycle/archival support
     is_archived: bool = False
     promotion_count: int = 0
+
+    @field_validator("created_at", "updated_at", "expires_at")
+    @classmethod
+    def _assume_utc(cls, value: Optional[datetime]) -> Optional[datetime]:
+        """Treat timezone-free timestamps as UTC so they compare with aware ``now()``."""
+        if value is not None and value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
 
     # Alias for backward compatibility
     @property

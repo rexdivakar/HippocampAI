@@ -8,6 +8,7 @@ import httpx
 
 from hippocampai.backends.base import BaseBackend
 from hippocampai.models.memory import Memory, MemoryType, RetrievalResult
+from hippocampai.utils.time import now_utc, parse_iso_datetime
 
 logger = logging.getLogger(__name__)
 
@@ -86,15 +87,13 @@ class RemoteBackend(BaseBackend):
             metadata=data.get("metadata", {}),
             tags=data.get("tags", []),
             importance=data.get("importance", 0.5),
-            created_at=datetime.fromisoformat(data["created_at"])
-            if "created_at" in data
-            else datetime.now(),
-            updated_at=datetime.fromisoformat(data["updated_at"])
-            if "updated_at" in data
-            else datetime.now(),
-            expires_at=datetime.fromisoformat(data["expires_at"])
-            if data.get("expires_at")
-            else None,
+            created_at=parse_iso_datetime(data["created_at"])
+            if data.get("created_at")
+            else now_utc(),
+            updated_at=parse_iso_datetime(data["updated_at"])
+            if data.get("updated_at")
+            else now_utc(),
+            expires_at=parse_iso_datetime(data["expires_at"]) if data.get("expires_at") else None,
             entities=data.get("entities"),
             facts=data.get("facts"),
             relationships=data.get("relationships"),

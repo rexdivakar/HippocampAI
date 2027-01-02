@@ -7,6 +7,7 @@ matching the actual HippocampAI API route patterns (colon-style custom methods).
 These tests use mocking so they can run without a live API server.
 """
 
+from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -167,6 +168,46 @@ class TestRemoteBackendEndpoints:
         call_args = mock_client.post.call_args
         url = call_args[0][0]
         assert "/v1/memories:extract" in url, f"Expected colon-style URL, got {url}"
+
+
+class TestRemoteBackendTimestamps:
+    """RemoteBackend should always hand back timezone-aware UTC timestamps."""
+
+    def test_parses_z_suffix_from_api(self, backend: RemoteBackend) -> None:
+        """The API serializes UTC datetimes with a trailing Z (Pydantic v2 JSON)."""
+        data = _memory_dict()
+        data["created_at"] = "2026-01-01T00:00:00Z"
+        data["updated_at"] = "2026-01-02T12:30:00Z"
+        data["expires_at"] = "2026-02-01T00:00:00Z"
+
+        memory = backend._dict_to_memory(data)
+
+        assert memory.created_at == datetime(2026, 1, 1, tzinfo=timezone.utc)
+        assert memory.updated_at == datetime(2026, 1, 2, 12, 30, tzinfo=timezone.utc)
+        assert memory.expires_at == datetime(2026, 2, 1, tzinfo=timezone.utc)
+
+    def test_naive_timestamps_are_treated_as_utc(self, backend: RemoteBackend) -> None:
+        data = _memory_dict()
+        data["expires_at"] = "2020-01-01T00:00:00"
+
+        memory = backend._dict_to_memory(data)
+
+        assert memory.created_at.tzinfo is not None
+        assert memory.expires_at is not None and memory.expires_at.tzinfo is not None
+        # Comparing against an aware "now" must not raise TypeError.
+        assert memory.is_expired() is True
+
+    def test_missing_or_null_timestamps_default_to_aware_now(self, backend: RemoteBackend) -> None:
+        data = _memory_dict()
+        del data["created_at"]
+        data["updated_at"] = None
+
+        before = datetime.now(timezone.utc)
+        memory = backend._dict_to_memory(data)
+        after = datetime.now(timezone.utc)
+
+        assert before <= memory.created_at <= after
+        assert before <= memory.updated_at <= after
 
 
 class TestConsolidationDBInlineFallback:
