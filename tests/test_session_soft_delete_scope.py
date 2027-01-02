@@ -525,3 +525,71 @@ def test_client_single_restore_takes_the_owner_lock_and_clears_the_deletion_id()
     mc.qdrant.write_lock.assert_called_once_with("alice")
     payload = mc.qdrant.update.call_args.kwargs["payload"]
     assert payload == {"is_deleted": False, SESSION_SOFT_DELETE_MARK: None}
+
+
+# -- a real MemoryClient ----------------------------------------------------------------
+
+
+def _real_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
+    import re
+    import zlib
+
+    import numpy as np
+
+    from hippocampai.client import MemoryClient
+    from hippocampai.config import Config
+
+    class _Embedder:
+        dimension = 384
+
+        def encode_single(self, text: str) -> Any:
+            vector = np.zeros(self.dimension, dtype=np.float32)
+            for word in re.findall(r"\w+", text.lower()):
+                vector[zlib.crc32(word.encode()) % self.dimension] += 1
+            return vector / (np.linalg.norm(vector) or 1)
+
+        def encode(self, texts: list[str]) -> Any:
+            return np.array([self.encode_single(text) for text in texts])
+
+    class _Reranker:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def rerank(self, query: str, candidates: Any, top_k: int) -> Any:
+            return [(doc_id, text, score, 0.0) for doc_id, text, score in candidates[:top_k]]
+
+    shared = QdrantClient(":memory:")
+    monkeypatch.setattr("hippocampai.vector.qdrant_store.QdrantClient", lambda **kwargs: shared)
+    monkeypatch.setattr("hippocampai.client.get_embedder", lambda **kwargs: _Embedder())
+    monkeypatch.setattr("hippocampai.client.Reranker", _Reranker)
+    config = Config(_env_file=None)
+    config.llm_provider = "none"
+    config.embed_dimension = 384
+    config.graph_persistence_path = str(tmp_path / "graph.json")
+    config.sqlite_path = str(tmp_path / "auth.db")
+    return MemoryClient(config=config)
+
+
+def test_remember_and_batch_add_are_refused_in_a_deleted_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    mc = _real_client(monkeypatch, tmp_path)
+    raw = mc.qdrant.client
+    monkeypatch.setattr(session_routes, "_qdrant_client", lambda: raw)
+    kept = mc.remember("alice likes green tea", "alice", session_id="s1")
+
+    _run(session_routes._soft_delete_qdrant_memories("s1", "alice", "d1"))
+
+    with pytest.raises(SessionDeletedError):
+        mc.remember("alice booked a flight", "alice", session_id="s1")
+    with pytest.raises(SessionDeletedError):
+        mc.add_memories([{"text": "alice moved house", "session_id": "s1"}], "alice")
+    # Other sessions and other owners still write.
+    assert mc.remember("alice reads novels", "alice", session_id="s2") is not None
+    assert mc.remember("bob likes coffee", "bob", session_id="s1") is not None
+
+    _run(session_routes._restore_qdrant_memories("s1", "alice", "d1"))
+
+    assert mc.remember("alice booked a flight", "alice", session_id="s1") is not None
+    point = mc.qdrant.get(mc.config.collection_facts, kept.id)
+    assert point is not None and not point["payload"].get("is_deleted")

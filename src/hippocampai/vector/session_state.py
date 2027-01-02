@@ -45,17 +45,19 @@ def active_deletion(
     client: Any, collection_name: str, user_id: str, session_id: str
 ) -> Optional[str]:
     """The id of the deletion that covers this session now, or None."""
-    if not client.collection_exists(collection_name):
+    if client.collection_exists(collection_name) is not True:
         return None
     points = client.retrieve(
         collection_name=collection_name,
         ids=[_point_id(user_id, session_id)],
         with_payload=True,
     )
-    if not points:
+    if not isinstance(points, list) or not points:
         return None
-    value = (points[0].payload or {}).get(DELETION_FIELD)
-    return str(value) if value else None
+    payload = points[0].payload
+    value = payload.get(DELETION_FIELD) if isinstance(payload, dict) else None
+    # Only a real id counts, so a stand-in client never blocks writes by accident.
+    return value if isinstance(value, str) and value else None
 
 
 def mark_session_deleted(

@@ -79,7 +79,11 @@ from hippocampai.storage import MemoryKVStore
 from hippocampai.telemetry import LLMInvocation, MemoryTrace, OperationType, get_telemetry
 from hippocampai.utils.context_injection import ContextInjector
 from hippocampai.vector.qdrant_store import QdrantStore
-from hippocampai.vector.session_state import ensure_session_writable, session_state_collection
+from hippocampai.vector.session_state import (
+    SessionDeletedError,
+    ensure_session_writable,
+    session_state_collection,
+)
 from hippocampai.vector.write_lock import WriteLock
 from hippocampai.versioning import AuditEntry, ChangeType, MemoryVersionControl
 
@@ -4637,10 +4641,29 @@ class MemoryClient:
                 with ExitStack() as stack:
                     for lock_user in sorted(users):
                         stack.enter_context(self.write_lock(lock_user))
-                    by_collection: dict[str, list[dict[str, Any]]] = {}
-                    for item in pending:
-                        by_collection.setdefault(item["collection"], []).append(item)
                     failed_items: list[tuple[dict[str, Any], Exception]] = []
+                    # Same check as remember(): no new memories in a deleted session.
+                    state_collection = session_state_collection(self.config.collection_facts)
+                    refused: dict[tuple[str, Optional[str]], Optional[Exception]] = {}
+                    writable: list[dict[str, Any]] = []
+                    for item in pending:
+                        key = (str(item["memory"].user_id), item["memory"].session_id)
+                        if key not in refused:
+                            try:
+                                ensure_session_writable(
+                                    self.qdrant.client, state_collection, key[0], key[1]
+                                )
+                                refused[key] = None
+                            except SessionDeletedError as exc:
+                                refused[key] = exc
+                        blocked = refused[key]
+                        if blocked is None:
+                            writable.append(item)
+                        else:
+                            failed_items.append((item, blocked))
+                    by_collection: dict[str, list[dict[str, Any]]] = {}
+                    for item in writable:
+                        by_collection.setdefault(item["collection"], []).append(item)
                     for collection, items in by_collection.items():
                         payloads: list[dict[str, Any]] = [
                             {
