@@ -189,8 +189,8 @@ def test_id_fields_and_namespace_are_scrubbed_consistently():
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("call +6581234567", "call +[PHONE]"),
-        ("call +555-123-4567", "call +[PHONE]"),
+        ("call +6581234567", "call [PHONE]"),
+        ("call +555-123-4567", "call [PHONE]"),
         ("call +1 555 123 4567", "call [PHONE]"),
     ],
 )
