@@ -1,0 +1,131 @@
+name: Keep PR branches current
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report eligible updates without writing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-branch-sync-main
+  cancel-in-progress: false
+
+jobs:
+  branch-sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Restrict this environment to deployments from main before adding the key.
+    environment: pr-branch-sync
+    env:
+      # Evaluate presence without passing the private key to a shell or condition.
+      APP_CONFIGURED: ${{ vars.PR_SYNC_APP_ID != '' && secrets.PR_SYNC_APP_PRIVATE_KEY != '' }}
+    steps:
+      - name: Create repository-scoped installation token
+        id: app-token
+        if: env.APP_CONFIGURED == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.PR_SYNC_APP_ID }}
+          private-key: ${{ secrets.PR_SYNC_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+
+      # No checkout, contributor-provided scripts, or pull_request_target event.
+      - name: Update eligible same-repository branches
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          APPLY: ${{ steps.app-token.outputs.token != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          summary="$GITHUB_STEP_SUMMARY"
+          echo '## PR branch synchronization' >> "$summary"
+          if [[ "$APPLY" != true ]]; then
+            echo 'Read-only mode: dry run or dedicated GitHub App not configured.' >> "$summary"
+          fi
+
+          # Read only PR numbers from the listing. Re-fetch each PR immediately
+          # before operating on it; never evaluate branch names or PR text.
+          prs=$(gh api --paginate --method GET "repos/$repo/pulls" \
+            -f state=open -f base=main -F per_page=100 --jq '.[].number')
+          failures=0
+          while IFS= read -r number; do
+            [[ "$number" =~ ^[0-9]+$ ]] || continue
+            if ! pr=$(gh api "repos/$repo/pulls/$number"); then
+              echo "- #$number: metadata unavailable; will retry on the next run." >> "$summary"
+              failures=$((failures + 1))
+              continue
+            fi
+            if ! jq -e '.state == "open" and .draft == false and .base.ref == "main"' <<< "$pr" >/dev/null; then
+              echo "- #$number: no longer eligible." >> "$summary"
+              continue
+            fi
+            if ! jq -e --arg repo "$repo" '.head.repo.full_name == $repo' <<< "$pr" >/dev/null; then
+              echo "- #$number: external fork or deleted head; author/authorized maintainer must update." >> "$summary"
+              continue
+            fi
+            if ! jq -e '.mergeable == true' <<< "$pr" >/dev/null; then
+              echo "- #$number: mergeability unknown or conflicting; no update attempted." >> "$summary"
+              continue
+            fi
+            head_sha=$(jq -er '.head.sha | select(test("^[0-9a-f]{40}$"))' <<< "$pr")
+            base_sha=$(jq -er '.base.sha | select(test("^[0-9a-f]{40}$"))' <<< "$pr")
+            if ! behind=$(gh api "repos/$repo/compare/$base_sha...$head_sha" --jq '.behind_by'); then
+              echo "- #$number: comparison failed; will retry on the next run." >> "$summary"
+              failures=$((failures + 1))
+              continue
+            fi
+            [[ "$behind" =~ ^[0-9]+$ ]] || { echo "::error::Unexpected comparison response"; exit 1; }
+            if [[ "$behind" == 0 ]]; then
+              echo "- #$number: already current." >> "$summary"
+              continue
+            fi
+            if [[ "$APPLY" != true ]]; then
+              echo "- #$number: eligible for update (behind by $behind)." >> "$summary"
+              continue
+            fi
+            head_ref=$(jq -er '.head.ref | select(type == "string" and length > 0)' <<< "$pr")
+            if [[ "$head_ref" == main ]] || ! git check-ref-format "refs/heads/$head_ref"; then
+              echo "- #$number: unsafe head ref; no update attempted." >> "$summary"
+              continue
+            fi
+            # Revalidate PR targeting, refs and both tips immediately before writing.
+            if ! latest=$(gh api "repos/$repo/pulls/$number"); then
+              echo "- #$number: final metadata check failed; will retry on the next run." >> "$summary"
+              failures=$((failures + 1))
+              continue
+            fi
+            if ! jq -e --arg repo "$repo" --arg head "$head_sha" --arg base "$base_sha" \
+              --arg ref "$head_ref" '.state == "open" and .draft == false and .mergeable == true and
+              .base.ref == "main" and .base.sha == $base and .head.repo.full_name == $repo and
+              .head.ref == $ref and .head.sha == $head' <<< "$latest" >/dev/null; then
+              echo "- #$number: PR metadata changed; retry on the next run." >> "$summary"
+              continue
+            fi
+            # The PR update-branch endpoint follows a mutable base ref. Instead
+            # merge the revalidated immutable main SHA into the named head branch.
+            # GitHub merges without force; a concurrent head push is not overwritten.
+            if gh api --silent --method POST "repos/$repo/merges" \
+              -f base="$head_ref" -f head="$base_sha" -f commit_message="Merge main into PR #$number"; then
+              echo "- #$number: main merged into head (or already current); GitHub will run checks on any new commit." >> "$summary"
+            else
+              echo "- #$number: update rejected (permission, conflict, or concurrent change); not force-pushed." >> "$summary"
+              failures=$((failures + 1))
+            fi
+          done <<< "$prs"
+          if (( failures > 0 )); then
+            echo "::error::$failures PR sync operation(s) failed; see run summary."
+            exit 1
+          fi
