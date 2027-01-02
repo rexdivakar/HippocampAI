@@ -61,15 +61,7 @@ class TieredStorageManager:
             return StorageTier(tier_meta)
 
         # Calculate based on last access
-        last_access = memory.metadata.get("last_accessed")
-        if last_access:
-            if isinstance(last_access, str):
-                last_access = datetime.fromisoformat(last_access.replace("Z", "+00:00"))
-        else:
-            last_access = memory.updated_at
-
-        now = datetime.now(timezone.utc)
-        days_since_access = (now - last_access).days
+        days_since_access = (datetime.now(timezone.utc) - self._last_access(memory)).days
 
         if days_since_access < self.config.hot_to_warm_days:
             return StorageTier.HOT
@@ -95,19 +87,25 @@ class TieredStorageManager:
         try:
             memories = self.client.get_memories(user_id, limit=100000)
 
+            # StorageTier enum values are names ("hot"/"warm"/...), so
+            # lexicographic string comparison would treat "frozen" < "hot"
+            # as a promotion. Compare explicit lifecycle order instead.
+            tier_rank = {
+                StorageTier.HOT: 0,
+                StorageTier.WARM: 1,
+                StorageTier.COLD: 2,
+                StorageTier.FROZEN: 3,
+            }
             for memory in memories:
-                current_tier = self.get_tier(memory)
-                target_tier = self._calculate_target_tier(memory)
+                try:
+                    current_tier = self._stored_tier(memory)
+                    target_tier = self._calculate_target_tier(memory)
+                except Exception as e:
+                    # One memory with a bad tier value or timestamp should not
+                    # stop the rest of the user's memories from migrating.
+                    stats.errors.append(f"Tier {memory.id}: {e}")
+                    continue
 
-                # StorageTier enum values are names ("hot"/"warm"/...), so
-                # lexicographic string comparison would treat "frozen" < "hot"
-                # as a promotion. Compare explicit lifecycle order instead.
-                tier_rank = {
-                    StorageTier.HOT: 0,
-                    StorageTier.WARM: 1,
-                    StorageTier.COLD: 2,
-                    StorageTier.FROZEN: 3,
-                }
                 if tier_rank[target_tier] > tier_rank[current_tier]:
                     # Demote to colder tier
                     try:
@@ -140,6 +138,36 @@ class TieredStorageManager:
         )
         return stats
 
+    @staticmethod
+    def _last_access(memory: "Memory") -> datetime:
+        """Last access time as an aware UTC datetime."""
+        last_access = memory.metadata.get("last_accessed")
+        if last_access:
+            if isinstance(last_access, str):
+                last_access = datetime.fromisoformat(last_access.replace("Z", "+00:00"))
+        else:
+            last_access = memory.updated_at
+        if last_access.tzinfo is None:
+            # Timestamps written without an offset are UTC in this codebase;
+            # comparing a naive one with an aware "now" raises TypeError.
+            last_access = last_access.replace(tzinfo=timezone.utc)
+        return last_access
+
+    @staticmethod
+    def _stored_tier(memory: "Memory") -> StorageTier:
+        """Tier a memory is actually stored in.
+
+        A memory that has never been migrated carries no ``storage_tier`` and
+        still holds its full text, so it is in the hot tier. ``get_tier``
+        estimates a tier from age for such memories, which is fine for
+        reporting but can't be the starting point for a migration: the target
+        tier is computed from the same age minus a retention bonus, so it is
+        never colder than that estimate and untagged memories would never be
+        demoted.
+        """
+        tier_meta = memory.metadata.get("storage_tier")
+        return StorageTier(tier_meta) if tier_meta else StorageTier.HOT
+
     def _calculate_target_tier(self, memory: "Memory") -> StorageTier:
         """Calculate target tier based on access patterns."""
         # High importance memories stay hot longer
@@ -152,15 +180,8 @@ class TieredStorageManager:
         # Combine factors
         retention_bonus = int((importance_factor + access_factor) * 30)
 
-        last_access = memory.metadata.get("last_accessed")
-        if last_access:
-            if isinstance(last_access, str):
-                last_access = datetime.fromisoformat(last_access.replace("Z", "+00:00"))
-        else:
-            last_access = memory.updated_at
-
         now = datetime.now(timezone.utc)
-        days_since_access = (now - last_access).days - retention_bonus
+        days_since_access = (now - self._last_access(memory)).days - retention_bonus
 
         if days_since_access < self.config.hot_to_warm_days:
             return StorageTier.HOT
