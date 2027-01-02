@@ -10,11 +10,15 @@ This module provides REST API endpoints for:
 """
 
 import logging
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
+from hippocampai.api.tenant_scope import authenticated_owner
 from hippocampai.config import get_config
 from hippocampai.models.memory import Memory
 from hippocampai.pipeline.entity_recognition import EntityRecognizer, EntityType, RelationType
@@ -30,10 +34,54 @@ router = APIRouter(prefix="/v1/intelligence", tags=["intelligence"])
 # Initialize services
 config = get_config()
 fact_extractor = FactExtractionPipeline()
-entity_recognizer = EntityRecognizer()
-relationship_mapper = RelationshipMapper()
 semantic_categorizer = SemanticCategorizer()
 temporal_analytics = TemporalAnalytics()
+
+
+@dataclass
+class _EntityStores:
+    """Entities and relationships one caller has sent to these routes."""
+
+    recognizer: EntityRecognizer = field(default_factory=EntityRecognizer)
+    mapper: RelationshipMapper = field(default_factory=RelationshipMapper)
+
+
+# The recognizer and mapper keep every entity, mention (with up to 200
+# characters of the source text and the caller's context) and relationship
+# they are given. One shared pair would let any user read what other users
+# sent, so each authenticated user gets their own pair. Local/unauthenticated
+# mode has no user, so it keeps using the single shared pair below.
+_LOCAL_STORE_KEY = ""
+MAX_TENANT_STORES = 1024
+_local_stores = _EntityStores()
+entity_recognizer = _local_stores.recognizer
+relationship_mapper = _local_stores.mapper
+_tenant_stores: "OrderedDict[str, _EntityStores]" = OrderedDict()
+_tenant_stores_lock = threading.Lock()
+
+
+def _stores_for(http_request: Request) -> _EntityStores:
+    """Return the entity stores of the caller, creating them on first use.
+
+    These routes keep the read scope they had (the middleware treats
+    ``/v1/intelligence/`` POSTs as read-only), since a caller can now only add
+    to and read from their own stores. The number of per-user stores is
+    bounded; the least recently used one is dropped past the limit. They are
+    in-memory and lost on restart anyway.
+    """
+    actor = authenticated_owner(http_request, write=False)
+    if actor is None:
+        return _local_stores
+    with _tenant_stores_lock:
+        stores = _tenant_stores.get(actor)
+        if stores is None:
+            stores = _EntityStores()
+            _tenant_stores[actor] = stores
+            while len(_tenant_stores) > MAX_TENANT_STORES:
+                _tenant_stores.popitem(last=False)
+        else:
+            _tenant_stores.move_to_end(actor)
+        return stores
 
 
 # ==================== Request/Response Models ====================
@@ -164,17 +212,20 @@ async def extract_facts(request: FactExtractionRequest) -> FactExtractionRespons
 
 
 @router.post("/entities:extract", response_model=EntityExtractionResponse)
-async def extract_entities(request: EntityExtractionRequest) -> EntityExtractionResponse:
+async def extract_entities(
+    request: EntityExtractionRequest, http_request: Request
+) -> EntityExtractionResponse:
     """Extract and recognize named entities from text.
 
     Supports recognition of people, organizations, locations, dates, skills,
     products, emails, URLs, frameworks, certifications, and more.
     """
+    recognizer = _stores_for(http_request).recognizer
     try:
-        entities = entity_recognizer.extract_entities(text=request.text, context=request.context)
+        entities = recognizer.extract_entities(text=request.text, context=request.context)
 
         # Get statistics
-        stats = entity_recognizer.get_entity_statistics()
+        stats = recognizer.get_entity_statistics()
 
         return EntityExtractionResponse(
             entities=[entity.model_dump() for entity in entities],
@@ -191,16 +242,17 @@ async def extract_entities(request: EntityExtractionRequest) -> EntityExtraction
 
 
 @router.post("/entities:search", response_model=dict[str, Any])
-async def search_entities(request: EntitySearchRequest) -> dict[str, Any]:
+async def search_entities(request: EntitySearchRequest, http_request: Request) -> dict[str, Any]:
     """Search for entities by query string.
 
     Searches across entity canonical names and aliases. Supports filtering
     by entity type and minimum mention count.
     """
+    recognizer = _stores_for(http_request).recognizer
     try:
         entity_type = EntityType(request.entity_type) if request.entity_type else None
 
-        results = entity_recognizer.search_entities(
+        results = recognizer.search_entities(
             query=request.query, entity_type=entity_type, min_mentions=request.min_mentions
         )
 
@@ -218,14 +270,15 @@ async def search_entities(request: EntitySearchRequest) -> dict[str, Any]:
 
 
 @router.get("/entities/{entity_id}", response_model=dict[str, Any])
-async def get_entity_profile(entity_id: str) -> dict[str, Any]:
+async def get_entity_profile(entity_id: str, http_request: Request) -> dict[str, Any]:
     """Get complete profile for an entity.
 
     Returns the entity's canonical name, aliases, relationships, mentions,
     and timeline of activity.
     """
+    recognizer = _stores_for(http_request).recognizer
     try:
-        profile = entity_recognizer.get_entity_profile(entity_id)
+        profile = recognizer.get_entity_profile(entity_id)
 
         if not profile:
             raise HTTPException(
@@ -234,7 +287,7 @@ async def get_entity_profile(entity_id: str) -> dict[str, Any]:
 
         return {
             "entity": profile.model_dump(),
-            "timeline": entity_recognizer.get_entity_timeline(entity_id),
+            "timeline": recognizer.get_entity_timeline(entity_id),
         }
 
     except HTTPException:
@@ -250,30 +303,32 @@ async def get_entity_profile(entity_id: str) -> dict[str, Any]:
 @router.post("/relationships:analyze", response_model=RelationshipAnalysisResponse)
 async def analyze_relationships(
     request: RelationshipAnalysisRequest,
+    http_request: Request,
 ) -> RelationshipAnalysisResponse:
     """Analyze relationships between entities.
 
     Extracts relationships from text and computes relationship strength scores,
     network structure, and visualization data.
     """
+    stores = _stores_for(http_request)
     try:
         # Extract entities first
-        entities = entity_recognizer.extract_entities(text=request.text)
+        entities = stores.recognizer.extract_entities(text=request.text)
 
         # Extract relationships
-        relationships = entity_recognizer.extract_relationships(
+        relationships = stores.recognizer.extract_relationships(
             text=request.text, entities=entities
         )
 
         # Add to relationship mapper
         for rel in relationships:
-            relationship_mapper.add_relationship_from_entity_relationship(rel)
+            stores.mapper.add_relationship_from_entity_relationship(rel)
 
         # Analyze network
-        network = relationship_mapper.analyze_network()
+        network = stores.mapper.analyze_network()
 
         # Get visualization data
-        viz_data = relationship_mapper.export_for_visualization()
+        viz_data = stores.mapper.export_for_visualization()
 
         return RelationshipAnalysisResponse(
             relationships=[rel.model_dump() for rel in relationships],
@@ -292,6 +347,7 @@ async def analyze_relationships(
 @router.get("/relationships/{entity_id}", response_model=dict[str, Any])
 async def get_entity_relationships(
     entity_id: str,
+    http_request: Request,
     relation_type: Optional[str] = None,
     min_strength: float = 0.0,
 ) -> dict[str, Any]:
@@ -300,15 +356,16 @@ async def get_entity_relationships(
     Returns relationships filtered by type and minimum strength, sorted by
     relationship strength score.
     """
+    mapper = _stores_for(http_request).mapper
     try:
         rel_type = RelationType(relation_type) if relation_type else None
 
-        relationships = relationship_mapper.get_entity_relationships(
+        relationships = mapper.get_entity_relationships(
             entity_id=entity_id, relation_type=rel_type, min_strength=min_strength
         )
 
         # Get co-occurring entities
-        co_occurring = relationship_mapper.get_co_occurring_entities(entity_id)
+        co_occurring = mapper.get_co_occurring_entities(entity_id)
 
         return {
             "entity_id": entity_id,
@@ -325,16 +382,17 @@ async def get_entity_relationships(
 
 
 @router.get("/relationships:network", response_model=dict[str, Any])
-async def get_relationship_network() -> dict[str, Any]:
+async def get_relationship_network(http_request: Request) -> dict[str, Any]:
     """Get complete relationship network analysis.
 
     Returns comprehensive network analysis including entities, relationships,
     clusters, central entities, and network density metrics.
     """
+    mapper = _stores_for(http_request).mapper
     try:
-        network = relationship_mapper.analyze_network()
-        viz_data = relationship_mapper.export_for_visualization()
-        stats = relationship_mapper.get_relationship_statistics()
+        network = mapper.analyze_network()
+        viz_data = mapper.export_for_visualization()
+        stats = mapper.get_relationship_statistics()
 
         return {
             "network": network.model_dump(),
