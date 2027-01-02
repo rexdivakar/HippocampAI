@@ -58,48 +58,71 @@ class _EntityStores:
 # sent, so each authenticated user gets their own pair. Local/unauthenticated
 # mode has no user, so it keeps using the single shared pair below.
 # 0 (the default) keeps every user's stores, like the single shared store
-# before. A positive value bounds memory by dropping the least recently used
-# user's stores past that many users.
-MAX_TENANT_STORES = int(os.getenv("HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES", "0"))
+# before. A positive value caps how many users can have stores: once it is
+# reached, a new user's write is refused (503) instead of dropping another
+# user's entities, relationships or idempotency records.
+MAX_TENANT_STORES_ENV = "HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES"
+
+
+def _max_tenant_stores(raw: Optional[str]) -> int:
+    """Parse the tenant store cap, refusing values that aren't a whole number >= 0."""
+    if raw is None or not raw.strip():
+        return 0
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        raise ValueError(f"{MAX_TENANT_STORES_ENV} must be a whole number, got {raw!r}") from None
+    if value < 0:
+        raise ValueError(f"{MAX_TENANT_STORES_ENV} must be 0 (no cap) or more, got {value}")
+    return value
+
+
+MAX_TENANT_STORES = _max_tenant_stores(os.getenv(MAX_TENANT_STORES_ENV))
 MAX_IDEMPOTENCY_KEYS = 1000
 MAX_IDEMPOTENCY_KEY_LENGTH = 255
 _local_stores = _EntityStores()
 entity_recognizer = _local_stores.recognizer
 relationship_mapper = _local_stores.mapper
-_tenant_stores: "OrderedDict[str, _EntityStores]" = OrderedDict()
+_tenant_stores: dict[str, _EntityStores] = {}
 _tenant_stores_lock = threading.Lock()
 
 
 def _stores_for(http_request: Request, *, write: bool) -> _EntityStores:
-    """Return the entity stores of the caller, creating them on first use.
+    """Return the entity stores of the caller.
 
     ``write=True`` is for the routes that add entities or relationships: they
     need the ``memories:write`` scope, so a read-only key can only search and
-    read its own stores.
+    read its own stores. Only a write creates a user's stores; a read by a
+    user who has none gets an empty, unregistered pair, so reads never take
+    up a place under the cap.
 
     The stores are in memory (lost on restart, as before) and are kept for
-    every user by default. An operator who wants to bound memory can set
-    ``HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES``; past that many users the
-    least recently used user's stores are dropped and a warning is logged.
+    every user by default. With ``HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES``
+    set, a write by a new user once the cap is reached gets a 503; no other
+    user's stores are ever dropped to make room.
     """
     actor = authenticated_owner(http_request, write=write)
     if actor is None:
         return _local_stores
     with _tenant_stores_lock:
         stores = _tenant_stores.get(actor)
-        if stores is None:
-            stores = _EntityStores()
-            _tenant_stores[actor] = stores
-            while MAX_TENANT_STORES > 0 and len(_tenant_stores) > MAX_TENANT_STORES:
-                _tenant_stores.popitem(last=False)
-                logger.warning(
-                    "Dropped the least recently used intelligence entity store "
-                    "(more than %d users); raise "
-                    "HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES to keep more",
-                    MAX_TENANT_STORES,
-                )
-        else:
-            _tenant_stores.move_to_end(actor)
+        if stores is not None:
+            return stores
+        if not write:
+            return _EntityStores()
+        if MAX_TENANT_STORES > 0 and len(_tenant_stores) >= MAX_TENANT_STORES:
+            logger.warning(
+                "Refused a new intelligence entity store: %d users already have one "
+                "(%s); existing stores are kept",
+                MAX_TENANT_STORES,
+                MAX_TENANT_STORES_ENV,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Entity store capacity reached; existing data is kept. Try again later.",
+            )
+        stores = _EntityStores()
+        _tenant_stores[actor] = stores
         return stores
 
 

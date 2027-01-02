@@ -113,7 +113,7 @@ def test_relationship_network_is_per_user() -> None:
 
     assert bob_network.status_code == 200
     assert "initech" not in bob_network.text.lower()
-    assert not routes._tenant_stores["bob"].mapper.relationships
+    assert "bob" not in routes._tenant_stores
 
 
 def test_other_user_cannot_read_entity_relationships() -> None:
@@ -172,33 +172,86 @@ def test_read_only_key_can_still_read_its_own_entities() -> None:
     assert network.status_code == 200
 
 
-def test_tenant_store_count_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(routes, "MAX_TENANT_STORES", 2)
-    for user in ("u1", "u2"):
-        _client(user).get("/v1/intelligence/relationships:network")
-    # Using u1 again makes u2 the least recently used one.
-    _client("u1").get("/v1/intelligence/relationships:network")
-    _client("u3").get("/v1/intelligence/relationships:network")
-
-    assert list(routes._tenant_stores) == ["u1", "u3"]
-
-
-def test_dropping_a_store_is_logged(
+def test_cap_refuses_a_new_user_instead_of_dropping_another(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(routes, "MAX_TENANT_STORES", 1)
-    _client("u1").get("/v1/intelligence/relationships:network")
-    with caplog.at_level("WARNING", logger=routes.logger.name):
-        _client("u2").get("/v1/intelligence/relationships:network")
+    _extract(_client("alice"))
 
-    assert list(routes._tenant_stores) == ["u2"]
+    with caplog.at_level("WARNING", logger=routes.logger.name):
+        resp = _client("bob").post("/v1/intelligence/entities:extract", json={"text": SECRET_TEXT})
+
+    assert resp.status_code == 503
+    assert list(routes._tenant_stores) == ["alice"]
     assert "HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES" in caplog.text
+    # alice's data is still there and she can keep writing.
+    search = _client("alice").post("/v1/intelligence/entities:search", json={"query": "alice"})
+    assert search.json()["count"] >= 1
+    _extract(_client("alice"), "Bob Smith joined Initech")
+
+
+def test_cap_keeps_idempotency_records_of_existing_users(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(routes, "MAX_TENANT_STORES", 1)
+    alice = _client("alice")
+    headers = {"Idempotency-Key": "req-1"}
+    first = alice.post(
+        "/v1/intelligence/entities:extract", json={"text": SECRET_TEXT}, headers=headers
+    )
+    _client("bob").post("/v1/intelligence/entities:extract", json={"text": SECRET_TEXT})
+
+    retry = alice.post(
+        "/v1/intelligence/entities:extract", json={"text": SECRET_TEXT}, headers=headers
+    )
+
+    assert retry.status_code == 200
+    assert retry.json() == first.json()
+    assert _mention_counts("alice") == [1] * len(_mention_counts("alice"))
+
+
+def test_reads_by_a_user_without_stores_do_not_take_a_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(routes, "MAX_TENANT_STORES", 1)
+    _extract(_client("alice"))
+
+    for user in ("u1", "u2", "u3"):
+        network = _client(user).get("/v1/intelligence/relationships:network")
+        search = _client(user).post("/v1/intelligence/entities:search", json={"query": "alice"})
+        assert network.status_code == 200
+        assert search.status_code == 200
+        assert search.json()["count"] == 0
+
+    assert list(routes._tenant_stores) == ["alice"]
+
+
+@pytest.mark.parametrize("raw", ["-1", "ten", "1.5"])
+def test_invalid_cap_is_rejected(raw: str) -> None:
+    with pytest.raises(ValueError, match="HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES"):
+        routes._max_tenant_stores(raw)
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(None, 0), ("", 0), (" 0 ", 0), ("25", 25)])
+def test_valid_cap_is_parsed(raw: Optional[str], expected: int) -> None:
+    assert routes._max_tenant_stores(raw) == expected
+
+
+def test_missing_auth_is_refused_when_auth_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("USER_AUTH_ENABLED", "true")
+    anonymous = _client(None)
+
+    extract = anonymous.post("/v1/intelligence/entities:extract", json={"text": SECRET_TEXT})
+    network = anonymous.get("/v1/intelligence/relationships:network")
+
+    assert extract.status_code == 401
+    assert network.status_code == 401
+    assert not routes._tenant_stores
+    assert not routes._local_stores.recognizer.entities
 
 
 def test_stores_are_kept_for_every_user_by_default() -> None:
     assert routes.MAX_TENANT_STORES == 0
     for n in range(5):
-        _client(f"u{n}").get("/v1/intelligence/relationships:network")
+        _extract(_client(f"u{n}"))
 
     assert len(routes._tenant_stores) == 5
 
