@@ -1,10 +1,12 @@
 """Memory importer for restore and migration."""
 
 import gzip
+import hashlib
 import inspect
 import json
 import logging
 import time
+import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Iterator, Optional
 from uuid import uuid4
@@ -390,6 +392,7 @@ class MemoryImporter:
                     "confidence": snapshot.get("confidence"),
                     "raise_on_error": True,
                     "replace_metadata": True,
+                    "expected_owner": snapshot_owner,
                 },
             )
             if updated is None:
@@ -423,6 +426,54 @@ class MemoryImporter:
                 remember_kwargs[key] = value
         self._call_with_supported_kwargs(self._remember_target(), remember_kwargs)
 
+    @staticmethod
+    def _owner_of(memory: Any) -> Optional[str]:
+        """Return the stored owner of a memory or payload, or None if unknown."""
+        if isinstance(memory, dict):
+            owner = memory.get("user_id")
+        else:
+            owner = getattr(memory, "user_id", None)
+        if owner is None or str(owner) == "":
+            return None
+        return str(owner)
+
+    @staticmethod
+    def _owner_conflict_message(record: MemoryRecord) -> str:
+        return (
+            f"Memory id {record.id} already belongs to another user or has no known "
+            "owner; import it with preserve_ids=False to create a copy"
+        )
+
+    def _check_preserved_id_owner(self, record: MemoryRecord) -> None:
+        """Refuse a preserved id whose stored point isn't owned by the record's user.
+
+        ``get_memory`` hides deleted and retracted memories and turns lookup
+        errors into None, so it can't tell "free id" from "someone else's
+        hidden memory" or "lookup failed". Read the raw points instead, and
+        fail closed: a failed lookup or a point with no owner stops this record.
+        """
+        store = getattr(self.client, "qdrant", None)
+        config = getattr(self.client, "config", None)
+        if store is None or config is None or not hasattr(store, "get"):
+            return
+        for collection in (
+            getattr(config, "collection_facts", None),
+            getattr(config, "collection_prefs", None),
+        ):
+            if not collection:
+                continue
+            try:
+                point = store.get(collection_name=collection, id=record.id, raise_on_error=True)
+            except Exception as e:
+                raise RuntimeError(
+                    f"Could not check the owner of memory id {record.id}: {e}"
+                ) from e
+            if not point:
+                continue
+            payload = point.get("payload") if isinstance(point, dict) else None
+            if self._owner_of(payload or {}) != str(record.user_id):
+                raise PermissionError(self._owner_conflict_message(record))
+
     def _import_record(
         self,
         record: MemoryRecord,
@@ -432,21 +483,73 @@ class MemoryImporter:
         """Import a single record and return (action, memory_id, rollback_snapshot)."""
         if options.dry_run:
             return "imported", None, None
+        write_lock = getattr(self.client, "write_lock", None)
+        if options.preserve_ids and callable(write_lock) and not self._client_enforces_id_owner():
+            # A client without its own check: hold a lock on the preserved id
+            # from the owner check to the write, so two imports of the same id
+            # can't both pass the check and then overwrite each other.
+            # MemoryClient does this itself, under the owner's lock and then the
+            # id's lock, right at the write; taking the id lock here as well
+            # would lock it twice.
+            with write_lock(self._preserved_id_lock_key(record.id)):
+                return self._import_record_unlocked(record, options, stats)
+        return self._import_record_unlocked(record, options, stats)
+
+    def _client_enforces_id_owner(self) -> bool:
+        """True when the client checks preserved-id owners itself at the write."""
+        return callable(getattr(self.client, "_require_id_owner", None))
+
+    # A fixed number of lock keys, so the lock collection doesn't grow by one
+    # point for every imported id
+    PRESERVED_ID_LOCK_BUCKETS = 256
+
+    @classmethod
+    def _preserved_id_lock_key(cls, memory_id: str) -> str:
+        """Bucket a memory id into one of a fixed set of lock keys.
+
+        Spellings of the same UUID share a bucket, since the canonical value is used.
+        """
+        try:
+            value = uuid.UUID(str(memory_id)).int
+        except ValueError:
+            value = int.from_bytes(
+                hashlib.sha256(str(memory_id).encode("utf-8")).digest()[:8], "big"
+            )
+        return f"import-preserved-id:{value % cls.PRESERVED_ID_LOCK_BUCKETS}"
+
+    def _import_record_unlocked(
+        self,
+        record: MemoryRecord,
+        options: ImportOptions,
+        stats: ImportStats,
+    ) -> tuple[str, Optional[str], Optional[dict[str, Any]]]:
 
         # Check for existing memory with same ID
         existing = None
         if options.preserve_ids:
+            # Memory ids are global, so a preserved id can already belong to
+            # another user, e.g. when a backup is restored with remap_user_id.
+            # Check the stored owner first, hidden (deleted or retracted)
+            # records included, so that user's memory is never skipped into,
+            # replaced, merged or reused.
+            self._check_preserved_id_owner(record)
             try:
-                existing = self.client.get_memory(record.id)
+                existing = self._call_with_supported_kwargs(
+                    self.client.get_memory,
+                    {"memory_id": record.id, "raise_on_error": True},
+                )
             except (KeyError, ValueError, LookupError):
                 # Memory not found - expected for new imports
                 existing = None
 
         if existing:
+            if self._owner_of(existing) != str(record.user_id):
+                raise PermissionError(self._owner_conflict_message(record))
             snapshot = self._snapshot_memory(existing)
             if options.merge_strategy == "skip":
                 return "skipped", None, None
             if options.merge_strategy == "replace":
+                self._check_preserved_id_owner(record)
                 updated = self._call_with_supported_kwargs(
                     self._update_target(),
                     {
@@ -458,6 +561,7 @@ class MemoryImporter:
                         "confidence": record.confidence,
                         "raise_on_error": True,
                         "replace_metadata": True,
+                        "expected_owner": str(record.user_id),
                     },
                 )
                 if updated is None:
@@ -476,6 +580,7 @@ class MemoryImporter:
             if not isinstance(old_tags, list):
                 old_tags = snapshot.get("tags", []) if snapshot else []
             merged_metadata = {**old_metadata, **record.metadata}
+            self._check_preserved_id_owner(record)
             updated = self._call_with_supported_kwargs(
                 self._update_target(),
                 {
@@ -487,6 +592,7 @@ class MemoryImporter:
                     "confidence": record.confidence,
                     "raise_on_error": True,
                     "replace_metadata": True,
+                    "expected_owner": str(record.user_id),
                 },
             )
             if updated is None:
@@ -509,6 +615,10 @@ class MemoryImporter:
             "tags": list(record.tags),
         }
         remember_kwargs.update(self._optional_remember_kwargs(record, options))
+        if options.preserve_ids:
+            # Check again right before writing with the preserved id, so a point
+            # another user created since the first check isn't upserted over.
+            self._check_preserved_id_owner(record)
         created = self._call_with_supported_kwargs(self._remember_target(), remember_kwargs)
         created_id = str(getattr(created, "id", record.id))
         return "imported", created_id, None

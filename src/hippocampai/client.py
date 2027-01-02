@@ -7,6 +7,7 @@ import os
 import socket
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -79,7 +80,7 @@ from hippocampai.storage import MemoryKVStore
 from hippocampai.telemetry import LLMInvocation, MemoryTrace, OperationType, get_telemetry
 from hippocampai.utils.context_injection import ContextInjector
 from hippocampai.vector.qdrant_store import QdrantStore
-from hippocampai.vector.write_lock import WriteLock
+from hippocampai.vector.write_lock import WriteLock, WriteLockError
 from hippocampai.versioning import AuditEntry, ChangeType, MemoryVersionControl
 
 if TYPE_CHECKING:
@@ -91,6 +92,11 @@ if TYPE_CHECKING:
     from hippocampai.storage.bitemporal_store import BiTemporalStore
 
 logger = logging.getLogger(__name__)
+
+
+class MemoryOwnerConflictError(PermissionError):
+    """A write to a caller-chosen memory id that belongs to another user, or to no known owner."""
+
 
 PresetType = Literal["local", "cloud", "production", "development"]
 _CACHE_CONTENT_FIELDS = (
@@ -1022,10 +1028,72 @@ class MemoryClient:
         if created and hasattr(retriever, "clear_recreated_collections"):
             retriever.clear_recreated_collections(created)
 
+    # A fixed number of id lock keys, so the lock collection doesn't grow by one
+    # point for every caller-chosen id.
+    PRESERVED_ID_LOCK_BUCKETS = 256
+
+    @classmethod
+    def preserved_id_lock_key(cls, memory_id: str) -> str:
+        """The lock key that guards writes to a caller-chosen memory id.
+
+        Ids are bucketed into a fixed set of keys. Spellings of the same UUID share
+        a bucket, since the canonical value is used.
+        """
+        try:
+            value = uuid.UUID(str(memory_id)).int
+        except ValueError:
+            value = int.from_bytes(
+                hashlib.sha256(str(memory_id).encode("utf-8")).digest()[:8], "big"
+            )
+        return f"import-preserved-id:{value % cls.PRESERVED_ID_LOCK_BUCKETS}"
+
+    def _require_id_owner(
+        self, memory_id: str, user_id: str, payload: Optional[dict[str, Any]] = None
+    ) -> None:
+        """Refuse a write to ``memory_id`` unless its stored point is ``user_id``'s.
+
+        Reads the raw points, so deleted and retracted memories count. A point with
+        no owner, or a lookup that fails, is refused too (fail closed). A missing
+        point is fine. ``payload`` skips the read when the caller already has it.
+        """
+        payloads: list[dict[str, Any]] = []
+        if payload is not None:
+            payloads.append(payload)
+        else:
+            for collection in (self.config.collection_facts, self.config.collection_prefs):
+                try:
+                    point = self.qdrant.get(
+                        collection_name=collection, id=memory_id, raise_on_error=True
+                    )
+                except Exception as e:
+                    raise MemoryOwnerConflictError(
+                        f"Could not check the owner of memory id {memory_id}: {e}"
+                    ) from e
+                if point:
+                    payloads.append(point.get("payload") or {})
+        for stored in payloads:
+            owner = stored.get("user_id")
+            if owner is None or str(owner) == "" or str(owner) != str(user_id):
+                raise MemoryOwnerConflictError(
+                    f"Memory id {memory_id} already belongs to another user or has no "
+                    "known owner"
+                )
+
     def _store_unless_duplicate(
-        self, memory: Memory, trace_id: str, user_id: str, lock: WriteLock, vector: np.ndarray
+        self,
+        memory: Memory,
+        trace_id: str,
+        user_id: str,
+        lock: WriteLock,
+        vector: np.ndarray,
+        id_lock: Optional[WriteLock] = None,
     ) -> tuple[Memory, Optional[str]]:
-        """Store a new memory or return an exact, active same-scope duplicate."""
+        """Store a new memory or return an exact, active same-scope duplicate.
+
+        ``id_lock`` is given when the caller chose the memory id (import with
+        preserved ids). The stored point's owner is then checked under both locks
+        and the write refused if it belongs to another user or to no known owner.
+        """
         self.telemetry.add_event(trace_id, "deduplication_check", status="in_progress")
         dedup_action, dup_ids = self.deduplicator.check_duplicate(memory, user_id, vector)
         self.telemetry.add_event(
@@ -1046,6 +1114,9 @@ class MemoryClient:
                 return existing, None
 
         lock.ensure_held()
+        if id_lock is not None:
+            id_lock.ensure_held()
+            self._require_id_owner(memory.id, str(memory.user_id))
         collection: str = memory.collection_name(
             self.config.collection_facts, self.config.collection_prefs
         )
@@ -1074,6 +1145,10 @@ class MemoryClient:
             durable_operation_id = record.operation_id
             fencing_token = record.fencing_token
         try:
+            # Both locks must still be ours at the write itself.
+            lock.ensure_held()
+            if id_lock is not None:
+                id_lock.ensure_held()
             collection = self._store_memory_in_qdrant(memory, trace_id, vector)
             self._clear_recreated_collection_lexical()
             self.retriever.add_to_corpus(
@@ -1486,9 +1561,17 @@ class MemoryClient:
             vector = self.embedder.encode_single(memory.text)
             self.telemetry.add_event(trace_id, "embedding", status="success")
             with self.write_lock(user_id) as lock:
-                memory, collection = self._store_unless_duplicate(
-                    memory, trace_id, user_id, lock, vector
-                )
+                if memory_id is None:
+                    memory, collection = self._store_unless_duplicate(
+                        memory, trace_id, user_id, lock, vector
+                    )
+                else:
+                    # A caller-chosen id can already belong to someone else.
+                    # Lock order everywhere: the owner's lock first, then the id's lock.
+                    with self.write_lock(self.preserved_id_lock_key(memory.id)) as id_lock:
+                        memory, collection = self._store_unless_duplicate(
+                            memory, trace_id, user_id, lock, vector, id_lock=id_lock
+                        )
             if collection is None:
                 return memory
 
@@ -2347,6 +2430,48 @@ class MemoryClient:
         raise_on_error: bool = False,
         *,
         replace_metadata: bool = False,
+        expected_owner: Optional[str] = None,
+    ) -> Optional[Memory]:
+        """Update an existing memory.
+
+        With ``expected_owner`` (used by import and rollback with preserved ids),
+        the update holds that owner's write lock and then the memory id's lock,
+        re-reads the stored point under both, and raises
+        :class:`MemoryOwnerConflictError` unless the point belongs to that owner.
+        """
+        kwargs: dict[str, Any] = {
+            "text": text,
+            "importance": importance,
+            "tags": tags,
+            "metadata": metadata,
+            "expires_at": expires_at,
+            "confidence": confidence,
+            "raise_on_error": raise_on_error,
+            "replace_metadata": replace_metadata,
+        }
+        if expected_owner is None:
+            return self._update_memory_record_impl(memory_id, **kwargs)
+        owner = str(expected_owner)
+        # Lock order everywhere: the owner's lock first, then the id's lock.
+        with self.write_lock(owner) as owner_lock:
+            with self.write_lock(self.preserved_id_lock_key(memory_id)) as id_lock:
+                return self._update_memory_record_impl(
+                    memory_id, owner_guard=(owner, owner_lock, id_lock), **kwargs
+                )
+
+    def _update_memory_record_impl(
+        self,
+        memory_id: str,
+        text: Optional[str] = None,
+        importance: Optional[float] = None,
+        tags: Optional[list[str]] = None,
+        metadata: Optional[dict[str, Any]] = None,
+        expires_at: Optional[datetime] = None,
+        confidence: Optional[float] = None,
+        raise_on_error: bool = False,
+        *,
+        replace_metadata: bool = False,
+        owner_guard: Optional[tuple[str, WriteLock, WriteLock]] = None,
     ) -> Optional[Memory]:
         """Update an existing memory.
 
@@ -2384,6 +2509,8 @@ class MemoryClient:
                 self.telemetry.end_trace(trace_id, status="error", result={"error": "not_found"})
                 return None
             raw_payload = memory_data.get("payload") or {}
+            if owner_guard is not None:
+                self._require_id_owner(memory_id, owner_guard[0], raw_payload)
             raw_metadata = raw_payload.get("metadata") or {}
             lifecycle_store = getattr(self, "lifecycle_store", None)
             visibility = None
@@ -2447,6 +2574,10 @@ class MemoryClient:
             # Update in Qdrant
             self.telemetry.add_event(trace_id, "update_vector_store", status="in_progress")
             try:
+                if owner_guard is not None:
+                    # Both locks must still be ours at the write itself.
+                    owner_guard[1].ensure_held()
+                    owner_guard[2].ensure_held()
                 if vector is not None:
                     self.qdrant.upsert(
                         collection_name=collection,
@@ -2609,7 +2740,7 @@ class MemoryClient:
         except Exception as e:
             logger.error(f"Failed to update memory {memory_id}: {e}")
             self.telemetry.end_trace(trace_id, status="error", result={"error": str(e)})
-            if raise_on_error:
+            if raise_on_error or isinstance(e, (MemoryOwnerConflictError, WriteLockError)):
                 raise
             return None
 
