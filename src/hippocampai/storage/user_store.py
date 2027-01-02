@@ -85,6 +85,11 @@ class UserStore:
             )
         """)
 
+        # Added after the table first shipped; older databases get it here.
+        self.conn.execute(
+            "ALTER TABLE soft_deletes ADD COLUMN IF NOT EXISTS state VARCHAR DEFAULT 'deleted'"
+        )
+
         # Create indexes
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_deleted ON sessions(is_deleted)")
@@ -236,6 +241,87 @@ class UserStore:
     # SOFT DELETE OPERATIONS
     # ========================================
 
+    def begin_session_soft_delete(
+        self, session_id: str, deleted_by: str, reason: Optional[str] = None
+    ) -> SoftDeleteRecord:
+        """Record that a session delete has started, before its memories are hidden.
+
+        The record's id is the deletion id written on each memory it hides, and
+        its state stays "deleting" until :meth:`finish_session_soft_delete`.
+        """
+        session = self.get_session(session_id, include_deleted=True)
+        if not session:
+            raise ValueError(f"Session {session_id} not found")
+        record = SoftDeleteRecord(
+            id=str(uuid4()),
+            entity_type="session",
+            entity_id=session_id,
+            user_id=session.user_id,
+            session_id=session_id,
+            deleted_by=deleted_by,
+            reason=reason,
+            original_data=session.model_dump(),
+            state="deleting",
+        )
+        self.conn.execute(
+            """
+            INSERT INTO soft_deletes (id, entity_type, entity_id, user_id, session_id, deleted_at, deleted_by, reason, original_data, state)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+            [
+                record.id,
+                record.entity_type,
+                record.entity_id,
+                record.user_id,
+                record.session_id,
+                record.deleted_at,
+                record.deleted_by,
+                record.reason,
+                json.dumps(record.original_data, default=str),
+                record.state,
+            ],
+        )
+        return record
+
+    def finish_session_soft_delete(self, record_id: str) -> SoftDeleteRecord:
+        """Mark the session deleted once every memory of the delete is hidden."""
+        record = self.get_soft_delete(record_id)
+        if record is None:
+            raise ValueError(f"Soft delete record {record_id} not found")
+        self.conn.execute(
+            """
+            UPDATE sessions
+            SET is_deleted = TRUE, is_active = FALSE, deleted_at = ?, deleted_by = ?, delete_reason = ?
+            WHERE session_id = ?
+        """,
+            [datetime.utcnow(), record.deleted_by, record.reason, record.session_id],
+        )
+        self.set_soft_delete_state(record_id, "deleted")
+        record.state = "deleted"
+        logger.info(f"Soft deleted session {record.session_id} by {record.deleted_by}")
+        return record
+
+    def get_soft_delete(self, record_id: str) -> Optional[SoftDeleteRecord]:
+        """One soft delete record, restored or not."""
+        row = self.conn.execute("SELECT * FROM soft_deletes WHERE id = ?", [record_id]).fetchone()
+        return self._row_to_soft_delete(row) if row else None
+
+    def open_session_deletion(self, session_id: str, user_id: str) -> Optional[SoftDeleteRecord]:
+        """The newest deletion of a session that hasn't been restored, if any."""
+        row = self.conn.execute(
+            """
+            SELECT * FROM soft_deletes
+            WHERE session_id = ? AND user_id = ? AND is_restored = FALSE
+            ORDER BY deleted_at DESC LIMIT 1
+        """,
+            [session_id, user_id],
+        ).fetchone()
+        return self._row_to_soft_delete(row) if row else None
+
+    def set_soft_delete_state(self, record_id: str, state: str) -> None:
+        """Record where a session delete or restore stands."""
+        self.conn.execute("UPDATE soft_deletes SET state = ? WHERE id = ?", [state, record_id])
+
     def soft_delete_session(
         self, session_id: str, deleted_by: str, reason: Optional[str] = None
     ) -> SoftDeleteRecord:
@@ -287,6 +373,17 @@ class UserStore:
 
         logger.info(f"Soft deleted session {session_id} by {deleted_by}")
         return record
+
+    def mark_user_deleted(self, user_id: str) -> None:
+        """Mark a user deleted once each of their sessions has been soft-deleted."""
+        self.conn.execute(
+            """
+            UPDATE users
+            SET is_deleted = TRUE, is_active = FALSE, deleted_at = ?
+            WHERE user_id = ?
+        """,
+            [datetime.utcnow(), user_id],
+        )
 
     def soft_delete_user_data(
         self, user_id: str, deleted_by: str, reason: Optional[str] = None
@@ -361,7 +458,7 @@ class UserStore:
         self.conn.execute(
             """
             UPDATE soft_deletes 
-            SET is_restored = TRUE, restored_at = ?, restored_by = ?
+            SET is_restored = TRUE, restored_at = ?, restored_by = ?, state = 'restored'
             WHERE id = ?
         """,
             [datetime.utcnow(), restored_by, record_id],
@@ -390,6 +487,7 @@ class UserStore:
             is_restored=row[9],
             restored_at=row[10],
             restored_by=row[11],
+            state=(row[12] if len(row) > 12 and row[12] else "deleted"),
         )
 
     # ========================================

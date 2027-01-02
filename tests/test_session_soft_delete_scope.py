@@ -1,219 +1,496 @@
-"""Session soft delete and restore must touch only that user's session memories."""
+"""Session soft delete and restore: owner scoping, deletion ids, locking and retries.
+
+Most tests run against a real Qdrant (the qdrant-client local engine) and a real
+DuckDB UserStore, so scroll paging, payload filters and the record states are the
+real ones.
+"""
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
+from qdrant_client import QdrantClient
+from qdrant_client.models import Distance, PointStruct, VectorParams
 
 from hippocampai.api import session_routes
+from hippocampai.client import SESSION_SOFT_DELETE_MARK
+from hippocampai.storage.models import Session
+from hippocampai.storage.user_store import UserStore
+from hippocampai.vector.session_state import (
+    SessionDeletedError,
+    active_deletion,
+    ensure_session_writable,
+    mark_session_deleted,
+)
+from hippocampai.vector.write_lock import WriteLock
 
 pytestmark = pytest.mark.unit
 
-
-class _FakeQdrant:
-    """Enough of QdrantClient for the soft-delete helpers."""
-
-    def __init__(self, points: dict[str, dict[str, Any]], page_size: int = 2) -> None:
-        self.points = points  # id -> payload, all in hippocampai_facts
-        self.page_size = page_size
-
-    def collection_exists(self, name: str) -> bool:
-        return name == "hippocampai_facts"
-
-    def scroll(
-        self,
-        collection_name: str,
-        scroll_filter: Any,
-        limit: int,
-        offset: Optional[int] = None,
-        with_payload: Any = True,
-    ) -> tuple[list[Any], Optional[int]]:
-        def matches(payload: dict[str, Any]) -> bool:
-            return all(payload.get(c.key) == c.match.value for c in scroll_filter.must)
-
-        hits = [
-            SimpleNamespace(id=pid, payload=dict(p))
-            for pid, p in sorted(self.points.items())
-            if matches(p)
-        ]
-        start = offset or 0
-        size = min(limit, self.page_size)
-        page = hits[start : start + size]
-        nxt = start + size if start + size < len(hits) else None
-        return page, nxt
-
-    def set_payload(self, collection_name: str, payload: dict[str, Any], points: Any) -> None:
-        for pid in points.points:
-            self.points[pid].update(payload)
-
-
-def _point(user: str, session: str, **extra: Any) -> dict[str, Any]:
-    return {"user_id": user, "session_id": session, **extra}
+FACTS = "hippocampai_facts"
+STATE = session_routes._SESSION_STATE_COLLECTION
 
 
 def _run(coro: Any) -> Any:
     return asyncio.run(coro)
 
 
-def test_soft_delete_leaves_another_users_session_with_the_same_id_alone() -> None:
-    client = _FakeQdrant({"a1": _point("alice", "default"), "b1": _point("bob", "default")})
-
-    _run(session_routes._soft_delete_qdrant_memories("default", "alice", client=client))
-
-    assert client.points["a1"]["is_deleted"] is True
-    assert "is_deleted" not in client.points["b1"]
-
-
-def test_soft_delete_follows_every_scroll_page() -> None:
-    points = {f"a{i}": _point("alice", "s1") for i in range(5)}
-    client = _FakeQdrant(points, page_size=2)
-
-    count = _run(session_routes._soft_delete_qdrant_memories("s1", "alice", client=client))
-
-    assert count == 5
-    assert all(p["is_deleted"] for p in client.points.values())
+@pytest.fixture
+def qdrant(monkeypatch: pytest.MonkeyPatch) -> QdrantClient:
+    client = QdrantClient(":memory:")
+    client.create_collection(FACTS, vectors_config=VectorParams(size=2, distance=Distance.COSINE))
+    monkeypatch.setattr(session_routes, "_qdrant_client", lambda: client)
+    monkeypatch.setattr(session_routes, "_SCROLL_PAGE", 2)  # several pages with a few points
+    return client
 
 
-def test_restore_does_not_bring_back_a_memory_deleted_on_its_own() -> None:
-    client = _FakeQdrant(
-        {
-            "kept": _point("alice", "s1"),
-            "own_delete": _point("alice", "s1", is_deleted=True),  # user deleted this one
-        }
-    )
-
-    _run(session_routes._soft_delete_qdrant_memories("s1", "alice", client=client))
-    _run(session_routes._restore_qdrant_memories("s1", "alice", client=client))
-
-    assert client.points["kept"]["is_deleted"] is False
-    assert client.points["own_delete"]["is_deleted"] is True
-
-
-def test_restore_leaves_another_users_deleted_memories_alone() -> None:
-    client = _FakeQdrant(
-        {
-            "a1": _point("alice", "default", is_deleted=True, deleted_at="2027-01-01T00:00:00"),
-            "b1": _point("bob", "default", is_deleted=True, deleted_at="2027-01-01T00:00:00"),
-        }
-    )
-
-    _run(session_routes._restore_qdrant_memories("default", "alice", client=client))
-
-    assert client.points["a1"]["is_deleted"] is False
-    assert client.points["b1"]["is_deleted"] is True
-
-
-def test_restore_still_handles_points_hidden_before_the_mark_existed() -> None:
-    client = _FakeQdrant(
-        {"old": _point("alice", "s1", is_deleted=True, deleted_at="2026-12-01T00:00:00")}
-    )
-
-    count = _run(session_routes._restore_qdrant_memories("s1", "alice", client=client))
-
-    assert count == 1
-    assert client.points["old"]["is_deleted"] is False
-
-
-def test_soft_delete_route_checks_the_session_before_touching_memories(monkeypatch: Any) -> None:
-    calls: list[tuple[str, str]] = []
-
-    async def fake_soft_delete(session_id: str, user_id: str, client: Any = None) -> int:
-        calls.append((session_id, user_id))
-        return 0
-
-    store = SimpleNamespace(get_session=lambda session_id, include_deleted=False: None)
-    monkeypatch.setattr(session_routes, "get_user_store", lambda: store)
-    monkeypatch.setattr(session_routes, "_soft_delete_qdrant_memories", fake_soft_delete)
+@pytest.fixture
+def store(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> UserStore:
+    user_store = UserStore(str(tmp_path / "users.duckdb"))
+    monkeypatch.setattr(session_routes, "get_user_store", lambda: user_store)
     monkeypatch.setattr(session_routes, "_acting_admin_id", lambda request, admin: "admin")
+    return user_store
 
-    payload = session_routes.SoftDeleteRequest(session_id="missing", admin_user_id="admin")
+
+def _add(client: QdrantClient, pid: int, user: str, session: str, **payload: Any) -> None:
+    client.upsert(
+        FACTS,
+        points=[
+            PointStruct(
+                id=pid,
+                vector=[1.0, 0.0],
+                payload={"user_id": user, "session_id": session, **payload},
+            )
+        ],
+    )
+
+
+def _payload(client: QdrantClient, pid: int) -> dict[str, Any]:
+    return dict(client.retrieve(FACTS, ids=[pid], with_payload=True)[0].payload or {})
+
+
+def _hidden(client: QdrantClient, pid: int) -> bool:
+    return bool(_payload(client, pid).get("is_deleted"))
+
+
+def _delete_route(session_id: str) -> Any:
+    payload = session_routes.SoftDeleteRequest(session_id=session_id, admin_user_id="admin")
+    return _run(session_routes.soft_delete_session(SimpleNamespace(), payload))  # type: ignore[arg-type]
+
+
+def _restore_route(record_id: str) -> Any:
+    payload = session_routes.RestoreSessionRequest(record_id=record_id, admin_user_id="admin")
+    return _run(session_routes.restore_session(SimpleNamespace(), payload))  # type: ignore[arg-type]
+
+
+# -- owner scoping and paging ---------------------------------------------------
+
+
+def test_two_owners_sharing_a_session_id_stay_separate(
+    qdrant: QdrantClient, store: UserStore
+) -> None:
+    store.create_session(Session(session_id="default", user_id="alice"))
+    _add(qdrant, 1, "alice", "default")
+    _add(qdrant, 2, "bob", "default")
+
+    record = _delete_route("default")
+    assert _hidden(qdrant, 1) and not _hidden(qdrant, 2)
+
+    _restore_route(record.id)
+    assert not _hidden(qdrant, 1) and not _hidden(qdrant, 2)
+
+
+def test_every_scroll_page_is_hidden_and_restored(qdrant: QdrantClient, store: UserStore) -> None:
+    store.create_session(Session(session_id="s1", user_id="alice"))
+    for pid in range(1, 8):
+        _add(qdrant, pid, "alice", "s1")
+
+    record = _delete_route("s1")
+    assert all(_hidden(qdrant, pid) for pid in range(1, 8))
+    assert all(_payload(qdrant, pid)[SESSION_SOFT_DELETE_MARK] == record.id for pid in range(1, 8))
+
+    _restore_route(record.id)
+    assert not any(_hidden(qdrant, pid) for pid in range(1, 8))
+
+
+# -- deletion ids ----------------------------------------------------------------
+
+
+def test_a_memory_deleted_on_its_own_before_the_session_delete_stays_deleted(
+    qdrant: QdrantClient, store: UserStore
+) -> None:
+    store.create_session(Session(session_id="s1", user_id="alice"))
+    _add(qdrant, 1, "alice", "s1")
+    _add(qdrant, 2, "alice", "s1", is_deleted=True)
+
+    record = _delete_route("s1")
+    _restore_route(record.id)
+
+    assert not _hidden(qdrant, 1)
+    assert _hidden(qdrant, 2)
+
+
+def test_a_memory_deleted_on_its_own_after_the_session_delete_stays_deleted(
+    qdrant: QdrantClient, store: UserStore
+) -> None:
+    store.create_session(Session(session_id="s1", user_id="alice"))
+    _add(qdrant, 1, "alice", "s1")
+    _add(qdrant, 2, "alice", "s1")
+    record = _delete_route("s1")
+    # What MemoryClient.soft_delete_memory() writes: the single delete supersedes.
+    qdrant.set_payload(
+        FACTS, payload={"is_deleted": True, SESSION_SOFT_DELETE_MARK: None}, points=[2]
+    )
+
+    _restore_route(record.id)
+
+    assert not _hidden(qdrant, 1)
+    assert _hidden(qdrant, 2)
+
+
+def test_a_stale_deletion_id_restores_nothing_of_a_newer_deletion(
+    qdrant: QdrantClient, store: UserStore
+) -> None:
+    store.create_session(Session(session_id="s1", user_id="alice"))
+    _add(qdrant, 1, "alice", "s1")
+    first = _delete_route("s1")
+    _restore_route(first.id)
+    second = _delete_route("s1")
+
+    restored = _run(session_routes._restore_qdrant_memories("s1", "alice", first.id))
+
+    assert restored == 0
+    assert _hidden(qdrant, 1)
+    assert _payload(qdrant, 1)[SESSION_SOFT_DELETE_MARK] == second.id
+    # The stale restore doesn't lift the newer deletion either.
+    assert active_deletion(qdrant, STATE, "alice", "s1") == second.id
     with pytest.raises(session_routes.HTTPException) as err:
-        _run(session_routes.soft_delete_session(SimpleNamespace(), payload))  # type: ignore[arg-type]
-
+        _restore_route(first.id)
     assert err.value.status_code == 404
-    assert calls == []
 
 
-class _FailingQdrant(_FakeQdrant):
-    def set_payload(self, collection_name: str, payload: dict[str, Any], points: Any) -> None:
-        raise RuntimeError("qdrant is down")
-
-
-def test_soft_delete_raises_when_qdrant_update_fails() -> None:
-    client = _FailingQdrant({"a1": _point("alice", "s1")})
-
-    with pytest.raises(RuntimeError):
-        _run(session_routes._soft_delete_qdrant_memories("s1", "alice", client=client))
-
-
-def test_restore_raises_when_qdrant_update_fails() -> None:
-    client = _FailingQdrant(
-        {"a1": _point("alice", "s1", is_deleted=True, session_soft_deleted=True)}
-    )
-
-    with pytest.raises(RuntimeError):
-        _run(session_routes._restore_qdrant_memories("s1", "alice", client=client))
-
-
-def test_soft_delete_updates_one_page_at_a_time() -> None:
-    sizes: list[int] = []
-
-    class _Recording(_FakeQdrant):
-        def set_payload(self, collection_name: str, payload: dict[str, Any], points: Any) -> None:
-            sizes.append(len(points.points))
-            super().set_payload(collection_name, payload, points)
-
-    client = _Recording({f"a{i}": _point("alice", "s1") for i in range(5)}, page_size=2)
-    _run(session_routes._soft_delete_qdrant_memories("s1", "alice", client=client))
-
-    assert sizes == [2, 2, 1]
-
-
-def test_restore_skips_a_memory_deleted_on_its_own_after_the_session_delete() -> None:
-    # MemoryClient.soft_delete_memory() clears the mark on a point that is already hidden.
-    client = _FakeQdrant(
-        {
-            "kept": _point("alice", "s1"),
-            "later_own_delete": _point("alice", "s1"),
-        }
-    )
-    _run(session_routes._soft_delete_qdrant_memories("s1", "alice", client=client))
-    client.points["later_own_delete"].update(
-        {"is_deleted": True, session_routes.SESSION_SOFT_DELETE_MARK: False}
-    )
-
-    _run(session_routes._restore_qdrant_memories("s1", "alice", client=client))
-
-    assert client.points["kept"]["is_deleted"] is False
-    assert client.points["later_own_delete"]["is_deleted"] is True
-
-
-def test_legacy_restore_only_takes_points_deleted_with_the_record() -> None:
+def test_restore_route_refuses_an_older_record_when_a_newer_one_is_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from datetime import datetime
 
-    client = _FakeQdrant(
-        {
-            "same_time": _point("alice", "s1", is_deleted=True, deleted_at="2026-12-01T10:00:03"),
-            "other_time": _point("alice", "s1", is_deleted=True, deleted_at="2026-11-01T08:00:00"),
-        }
-    )
+    def record(record_id: str, day: int) -> Any:
+        return SimpleNamespace(
+            id=record_id,
+            session_id="s1",
+            user_id="alice",
+            deleted_at=datetime(2027, 1, day),
+            is_restored=False,
+            state="deleted",
+        )
 
-    count = _run(
-        session_routes._restore_qdrant_memories(
-            "s1", "alice", client=client, deleted_at=datetime(2026, 12, 1, 10, 0, 4)
+    store = SimpleNamespace(
+        get_soft_deletes=lambda include_restored=False: [record("new", 2), record("old", 1)]
+    )
+    monkeypatch.setattr(session_routes, "get_user_store", lambda: store)
+    monkeypatch.setattr(session_routes, "_acting_admin_id", lambda request, admin: "admin")
+
+    with pytest.raises(session_routes.HTTPException) as err:
+        _restore_route("old")
+    assert err.value.status_code == 409
+
+
+# -- legacy rows -------------------------------------------------------------------
+
+
+def test_legacy_rows_stay_hidden_and_are_only_reported(
+    qdrant: QdrantClient, store: UserStore
+) -> None:
+    store.create_session(Session(session_id="s1", user_id="alice"))
+    _add(qdrant, 1, "alice", "s1")
+    # Hidden by the old session-only code: is_deleted and deleted_at, no deletion id.
+    _add(qdrant, 2, "alice", "s1", is_deleted=True, deleted_at="2026-12-01T10:00:00")
+    record = _delete_route("s1")
+
+    _restore_route(record.id)
+    assert not _hidden(qdrant, 1)
+    assert _hidden(qdrant, 2)
+
+    report = _run(session_routes.legacy_restore_report(record.id))
+    assert report["read_only"] is True
+    assert [c["memory_id"] for c in report["candidates"]] == ["2"]
+    assert report["candidates"][0]["deleted_at"] == "2026-12-01T10:00:00"
+    assert _hidden(qdrant, 2)  # the report changed nothing
+
+
+# -- failures and retries ------------------------------------------------------------
+
+
+class _FailOnce:
+    """Passes everything to the real client, but one set_payload call fails."""
+
+    def __init__(self, client: QdrantClient, fail_on_call: int) -> None:
+        self._client = client
+        self._calls = 0
+        self._fail_on_call = fail_on_call
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    def set_payload(self, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("collection_name", args[0] if args else None) == FACTS:
+            self._calls += 1
+            if self._calls == self._fail_on_call:
+                raise RuntimeError("qdrant went away")
+        return self._client.set_payload(*args, **kwargs)
+
+
+def test_a_delete_that_fails_part_way_is_finished_by_a_retry(
+    qdrant: QdrantClient, store: UserStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.create_session(Session(session_id="s1", user_id="alice"))
+    for pid in range(1, 6):
+        _add(qdrant, pid, "alice", "s1")
+    flaky = _FailOnce(qdrant, fail_on_call=2)  # the second page fails
+    monkeypatch.setattr(session_routes, "_qdrant_client", lambda: flaky)
+
+    with pytest.raises(session_routes.HTTPException) as err:
+        _delete_route("s1")
+    assert err.value.status_code == 500
+    pending = store.open_session_deletion("s1", "alice")
+    assert pending is not None and pending.state == "deleting"
+    assert not store.get_session("s1", include_deleted=True).is_deleted
+    # A restore of a delete that never finished is refused.
+    with pytest.raises(session_routes.HTTPException) as err:
+        _restore_route(pending.id)
+    assert err.value.status_code == 409
+
+    record = _delete_route("s1")  # retry resumes the same deletion
+
+    assert record.id == pending.id
+    assert store.get_session("s1", include_deleted=True).is_deleted
+    assert all(_payload(qdrant, pid)[SESSION_SOFT_DELETE_MARK] == pending.id for pid in range(1, 6))
+
+
+def test_a_restore_that_fails_part_way_is_finished_by_a_retry(
+    qdrant: QdrantClient, store: UserStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.create_session(Session(session_id="s1", user_id="alice"))
+    for pid in range(1, 6):
+        _add(qdrant, pid, "alice", "s1")
+    record = _delete_route("s1")
+    monkeypatch.setattr(session_routes, "_qdrant_client", lambda: _FailOnce(qdrant, fail_on_call=2))
+
+    with pytest.raises(session_routes.HTTPException) as err:
+        _restore_route(record.id)
+    assert err.value.status_code == 500
+    assert store.get_soft_delete(record.id).state == "restoring"
+    assert store.get_session("s1", include_deleted=True).is_deleted
+
+    monkeypatch.setattr(session_routes, "_qdrant_client", lambda: qdrant)
+    _restore_route(record.id)
+
+    assert store.get_soft_delete(record.id).state == "restored"
+    assert not any(_hidden(qdrant, pid) for pid in range(1, 6))
+    assert active_deletion(qdrant, STATE, "alice", "s1") is None
+
+
+def test_soft_delete_route_checks_the_session_before_touching_memories(
+    qdrant: QdrantClient, store: UserStore
+) -> None:
+    _add(qdrant, 1, "alice", "missing")
+
+    with pytest.raises(session_routes.HTTPException) as err:
+        _delete_route("missing")
+
+    assert err.value.status_code == 404
+    assert not _hidden(qdrant, 1)
+    assert active_deletion(qdrant, STATE, "alice", "missing") is None
+
+
+def test_soft_delete_route_refuses_a_session_that_is_already_deleted(
+    qdrant: QdrantClient, store: UserStore
+) -> None:
+    store.create_session(Session(session_id="s1", user_id="alice"))
+    _delete_route("s1")
+
+    with pytest.raises(session_routes.HTTPException) as err:
+        _delete_route("s1")
+    assert err.value.status_code == 409
+
+
+def test_restore_route_returns_404_for_an_unknown_record(store: UserStore) -> None:
+    with pytest.raises(session_routes.HTTPException) as err:
+        _restore_route("nope")
+    assert err.value.status_code == 404
+
+
+# -- new memories and the session state ----------------------------------------------
+
+
+def test_writes_are_refused_while_the_session_is_deleted_and_allowed_after_restore(
+    qdrant: QdrantClient, store: UserStore
+) -> None:
+    store.create_session(Session(session_id="s1", user_id="alice"))
+    record = _delete_route("s1")
+
+    with pytest.raises(SessionDeletedError):
+        ensure_session_writable(qdrant, STATE, "alice", "s1")
+    ensure_session_writable(qdrant, STATE, "bob", "s1")  # another owner is not affected
+    ensure_session_writable(qdrant, STATE, "alice", None)  # no session, nothing to check
+
+    _restore_route(record.id)
+    ensure_session_writable(qdrant, STATE, "alice", "s1")
+
+
+def test_the_real_owner_lock_serializes_with_remember_side_checks(qdrant: QdrantClient) -> None:
+    _add(qdrant, 1, "alice", "s1")
+    _run(session_routes._soft_delete_qdrant_memories("s1", "alice", "d1"))
+
+    # What remember() does: take the same lock, then check the session.
+    with WriteLock(qdrant, session_routes._LOCK_COLLECTION, "alice") as lock:
+        lock.ensure_held()
+        with pytest.raises(SessionDeletedError):
+            ensure_session_writable(qdrant, STATE, "alice", "s1")
+
+
+class _GatedLock:
+    """A per-owner lock shared by the delete and the other writer, with a pause point."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+
+    def __call__(self, client: Any, user_id: str) -> "_GatedLock":
+        return self
+
+    async def __aenter__(self) -> "_GatedLock":
+        self.lock.acquire()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        self.lock.release()
+
+    def ensure_held(self) -> None:
+        assert self.lock.locked()
+
+
+class _PausingClient:
+    """Stops the first memory page write until the test lets it go on."""
+
+    def __init__(self, client: QdrantClient) -> None:
+        self._client = client
+        self.paused = threading.Event()
+        self.go_on = threading.Event()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    def set_payload(self, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("collection_name") == FACTS and not self.paused.is_set():
+            self.paused.set()
+            assert self.go_on.wait(5)
+        return self._client.set_payload(*args, **kwargs)
+
+
+def test_a_write_racing_a_session_delete_waits_and_is_refused(
+    qdrant: QdrantClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = _GatedLock()
+    monkeypatch.setattr(session_routes, "_owner_lock", gate)
+    for pid in range(1, 5):
+        _add(qdrant, pid, "alice", "s1")
+    pausing = _PausingClient(qdrant)
+    deleter = threading.Thread(
+        target=lambda: _run(
+            session_routes._soft_delete_qdrant_memories("s1", "alice", "d1", pausing)
         )
     )
+    deleter.start()
+    assert pausing.paused.wait(5)  # the delete holds the lock, part way through
 
-    assert count == 1
-    assert client.points["same_time"]["is_deleted"] is False
-    assert client.points["other_time"]["is_deleted"] is True
+    outcome: dict[str, Any] = {}
+
+    def writer() -> None:
+        with gate.lock:  # remember() takes the owner's lock first
+            outcome["all_hidden_when_it_ran"] = all(_hidden(qdrant, pid) for pid in range(1, 5))
+            try:
+                ensure_session_writable(qdrant, STATE, "alice", "s1")
+                outcome["result"] = "written"
+            except SessionDeletedError:
+                outcome["result"] = "refused"
+
+    write_thread = threading.Thread(target=writer)
+    write_thread.start()
+    write_thread.join(0.3)
+    assert write_thread.is_alive()  # blocked behind the delete
+
+    pausing.go_on.set()
+    deleter.join(5)
+    write_thread.join(5)
+
+    assert outcome == {"all_hidden_when_it_ran": True, "result": "refused"}
 
 
-def test_client_soft_delete_clears_the_session_mark() -> None:
+def test_a_single_delete_racing_a_session_restore_is_not_undone(
+    qdrant: QdrantClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = _GatedLock()
+    monkeypatch.setattr(session_routes, "_owner_lock", gate)
+    for pid in range(1, 5):
+        _add(qdrant, pid, "alice", "s1")
+    _run(session_routes._soft_delete_qdrant_memories("s1", "alice", "d1"))
+    pausing = _PausingClient(qdrant)
+    restorer = threading.Thread(
+        target=lambda: _run(session_routes._restore_qdrant_memories("s1", "alice", "d1", pausing))
+    )
+    restorer.start()
+    assert pausing.paused.wait(5)
+
+    def single_delete() -> None:
+        with gate.lock:  # MemoryClient.soft_delete_memory() takes the owner's lock
+            qdrant.set_payload(
+                FACTS, payload={"is_deleted": True, SESSION_SOFT_DELETE_MARK: None}, points=[4]
+            )
+
+    deleter = threading.Thread(target=single_delete)
+    deleter.start()
+    deleter.join(0.3)
+    assert deleter.is_alive()
+
+    pausing.go_on.set()
+    restorer.join(5)
+    deleter.join(5)
+
+    assert not any(_hidden(qdrant, pid) for pid in range(1, 4))
+    assert _hidden(qdrant, 4)  # the single delete, applied after the restore, stands
+
+
+def test_session_state_is_recorded_before_any_memory_is_hidden(qdrant: QdrantClient) -> None:
+    seen: list[Optional[str]] = []
+
+    class _Watching(_PausingClient):
+        def set_payload(self, *args: Any, **kwargs: Any) -> Any:
+            if kwargs.get("collection_name") == FACTS:
+                seen.append(active_deletion(self._client, STATE, "alice", "s1"))
+            return self._client.set_payload(*args, **kwargs)
+
+    _add(qdrant, 1, "alice", "s1")
+    _run(session_routes._soft_delete_qdrant_memories("s1", "alice", "d1", _Watching(qdrant)))
+
+    assert seen == ["d1"]
+
+
+def test_clearing_the_state_needs_the_matching_deletion_id(qdrant: QdrantClient) -> None:
+    mark_session_deleted(qdrant, STATE, "alice", "s1", "d2")
+
+    _run(session_routes._restore_qdrant_memories("s1", "alice", "d1"))
+
+    assert active_deletion(qdrant, STATE, "alice", "s1") == "d2"
+
+
+# -- the client side ----------------------------------------------------------------------
+
+
+def _memory_client() -> Any:
     from unittest.mock import MagicMock
 
-    from hippocampai.client import SESSION_SOFT_DELETE_MARK, MemoryClient
+    from hippocampai.client import MemoryClient
 
     mc = MemoryClient.__new__(MemoryClient)
     mc.mutation_coordinator = None
@@ -224,91 +501,27 @@ def test_client_soft_delete_clears_the_session_mark() -> None:
     mc.qdrant.update.return_value = True
     mc.kv_store = MagicMock()
     mc.retriever = MagicMock()
+    return mc
+
+
+def test_client_single_delete_takes_the_owner_lock_and_clears_the_deletion_id() -> None:
+    mc = _memory_client()
 
     assert mc.soft_delete_memory("m1", "alice") is True
+
+    mc.qdrant.write_lock.assert_called_once_with("alice")
     payload = mc.qdrant.update.call_args.kwargs["payload"]
-    assert payload == {"is_deleted": True, SESSION_SOFT_DELETE_MARK: False}
+    assert payload == {"is_deleted": True, SESSION_SOFT_DELETE_MARK: None}
 
 
-def _route_store(session: Any) -> Any:
-    return SimpleNamespace(
-        get_session=lambda session_id, include_deleted=False: session,
-        soft_delete_session=lambda **kw: pytest.fail("session must not be marked deleted"),
-    )
+def test_client_single_restore_takes_the_owner_lock_and_clears_the_deletion_id() -> None:
+    mc = _memory_client()
+    mc._logical_deletions_fallback = {
+        "m1": {"user_id": "alice", "mode": "logical_delete", "collection": "facts"}
+    }
 
+    assert mc.restore_soft_deleted_memory("m1", "alice") is True
 
-def test_soft_delete_route_refuses_a_session_that_is_already_deleted(monkeypatch: Any) -> None:
-    calls: list[str] = []
-
-    async def fake_soft_delete(session_id: str, user_id: str, client: Any = None) -> int:
-        calls.append(session_id)
-        return 0
-
-    session = SimpleNamespace(session_id="s1", user_id="alice", is_deleted=True)
-    monkeypatch.setattr(session_routes, "get_user_store", lambda: _route_store(session))
-    monkeypatch.setattr(session_routes, "_soft_delete_qdrant_memories", fake_soft_delete)
-    monkeypatch.setattr(session_routes, "_acting_admin_id", lambda request, admin: "admin")
-
-    payload = session_routes.SoftDeleteRequest(session_id="s1", admin_user_id="admin")
-    with pytest.raises(session_routes.HTTPException) as err:
-        _run(session_routes.soft_delete_session(SimpleNamespace(), payload))  # type: ignore[arg-type]
-
-    assert err.value.status_code == 409
-    assert calls == []
-
-
-def test_soft_delete_route_does_not_mark_the_session_when_qdrant_fails(monkeypatch: Any) -> None:
-    async def failing(session_id: str, user_id: str, client: Any = None) -> int:
-        raise RuntimeError("qdrant is down")
-
-    session = SimpleNamespace(session_id="s1", user_id="alice", is_deleted=False)
-    monkeypatch.setattr(session_routes, "get_user_store", lambda: _route_store(session))
-    monkeypatch.setattr(session_routes, "_soft_delete_qdrant_memories", failing)
-    monkeypatch.setattr(session_routes, "_acting_admin_id", lambda request, admin: "admin")
-
-    payload = session_routes.SoftDeleteRequest(session_id="s1", admin_user_id="admin")
-    with pytest.raises(session_routes.HTTPException) as err:
-        _run(session_routes.soft_delete_session(SimpleNamespace(), payload))  # type: ignore[arg-type]
-
-    assert err.value.status_code == 500
-
-
-def _record(record_id: str, deleted_at: Any) -> Any:
-    return SimpleNamespace(
-        id=record_id, session_id="s1", user_id="alice", deleted_at=deleted_at, is_restored=False
-    )
-
-
-def test_restore_route_refuses_an_older_record_when_a_newer_one_is_open(monkeypatch: Any) -> None:
-    from datetime import datetime
-
-    restored: list[str] = []
-
-    async def fake_restore(*args: Any, **kwargs: Any) -> int:
-        restored.append(args[0])
-        return 0
-
-    old, new = _record("old", datetime(2027, 1, 1)), _record("new", datetime(2027, 1, 2))
-    store = SimpleNamespace(get_soft_deletes=lambda include_restored=False: [new, old])
-    monkeypatch.setattr(session_routes, "get_user_store", lambda: store)
-    monkeypatch.setattr(session_routes, "_restore_qdrant_memories", fake_restore)
-    monkeypatch.setattr(session_routes, "_acting_admin_id", lambda request, admin: "admin")
-
-    payload = session_routes.RestoreSessionRequest(record_id="old", admin_user_id="admin")
-    with pytest.raises(session_routes.HTTPException) as err:
-        _run(session_routes.restore_session(SimpleNamespace(), payload))  # type: ignore[arg-type]
-
-    assert err.value.status_code == 409
-    assert restored == []
-
-
-def test_restore_route_returns_404_for_an_unknown_record(monkeypatch: Any) -> None:
-    store = SimpleNamespace(get_soft_deletes=lambda include_restored=False: [])
-    monkeypatch.setattr(session_routes, "get_user_store", lambda: store)
-    monkeypatch.setattr(session_routes, "_acting_admin_id", lambda request, admin: "admin")
-
-    payload = session_routes.RestoreSessionRequest(record_id="nope", admin_user_id="admin")
-    with pytest.raises(session_routes.HTTPException) as err:
-        _run(session_routes.restore_session(SimpleNamespace(), payload))  # type: ignore[arg-type]
-
-    assert err.value.status_code == 404
+    mc.qdrant.write_lock.assert_called_once_with("alice")
+    payload = mc.qdrant.update.call_args.kwargs["payload"]
+    assert payload == {"is_deleted": False, SESSION_SOFT_DELETE_MARK: None}
