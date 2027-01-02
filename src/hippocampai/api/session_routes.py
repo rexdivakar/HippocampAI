@@ -2,15 +2,25 @@
 
 import logging
 import os
-from datetime import datetime
-from typing import Annotated, Optional
+from collections.abc import Iterator
+from datetime import datetime, timezone
+from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from hippocampai.api.middleware import is_admin_request, require_admin
 from hippocampai.api.tenant_scope import authenticated_owner, require_owner
+
+# Marks memories a session soft delete hid, so a restore brings back only those.
+from hippocampai.client import SESSION_SOFT_DELETE_MARK
 from hippocampai.storage import get_user_store
+from hippocampai.vector.session_state import (
+    clear_session_deletion,
+    mark_session_deleted,
+    session_state_collection,
+)
+from hippocampai.vector.write_lock import WriteLock, ensure_lock_collection
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +168,38 @@ async def get_session(
     )
 
 
+async def _delete_session(
+    store: Any, session_id: str, deleted_by: str, reason: Optional[str]
+) -> Any:
+    """Soft delete one session: record it, hide its memories, then mark it deleted.
+
+    The record is written first with state "deleting" and its id tags every
+    memory hidden. If hiding fails part way, the record stays "deleting" and the
+    session isn't marked deleted; the next call picks up the same record and
+    finishes the job.
+    """
+    session = store.get_session(session_id, include_deleted=True)
+    if session is None:
+        raise ValueError(f"Session {session_id} not found")
+    open_record = store.open_session_deletion(session_id, session.user_id)
+    if open_record is not None and open_record.state == "deleting":
+        record = open_record  # resume an interrupted delete
+    elif session.is_deleted:
+        # A second record would let an old restore undo this deletion.
+        raise HTTPException(status_code=409, detail="Session is already deleted")
+    elif open_record is not None and open_record.state == "restoring":
+        raise HTTPException(
+            status_code=409, detail="A restore of this session is still in progress"
+        )
+    else:
+        record = store.begin_session_soft_delete(session_id, deleted_by, reason)
+
+    # Session ids are chosen by clients ("default", "chat-1"), so only this
+    # owner's memories are touched.
+    await _soft_delete_qdrant_memories(session_id, session.user_id, record.id)
+    return store.finish_session_soft_delete(record.id)
+
+
 @router.post("/soft-delete", dependencies=[Depends(require_admin)])
 async def soft_delete_session(request: Request, payload: SoftDeleteRequest) -> SoftDeleteResponse:
     """
@@ -171,12 +213,7 @@ async def soft_delete_session(request: Request, payload: SoftDeleteRequest) -> S
     deleted_by = _acting_admin_id(request, payload.admin_user_id)
 
     try:
-        # Also soft-delete memories in Qdrant
-        await _soft_delete_qdrant_memories(payload.session_id)
-
-        record = store.soft_delete_session(
-            session_id=payload.session_id, deleted_by=deleted_by, reason=payload.reason
-        )
+        record = await _delete_session(store, payload.session_id, deleted_by, payload.reason)
 
         logger.info(f"Soft deleted session {payload.session_id} by {deleted_by}")
 
@@ -191,6 +228,8 @@ async def soft_delete_session(request: Request, payload: SoftDeleteRequest) -> S
             reason=record.reason,
             is_restored=record.is_restored,
         )
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -216,17 +255,19 @@ async def wipe_user_data(request: Request, payload: WipeUserDataRequest) -> dict
     deleted_by = _acting_admin_id(request, payload.admin_user_id)
 
     try:
-        # Get all sessions first
-        sessions = store.get_user_sessions(payload.user_id, include_deleted=False)
-
-        # Soft delete memories in Qdrant for each session
+        # Each session goes through the same delete as a single soft delete, so
+        # its memories are tagged with its own deletion id and a failure part
+        # way can be retried.
+        sessions = store.get_user_sessions(payload.user_id, include_deleted=True)
+        records = []
         for session in sessions:
-            await _soft_delete_qdrant_memories(session.session_id)
-
-        # Soft delete all sessions in DuckDB
-        records = store.soft_delete_user_data(
-            user_id=payload.user_id, deleted_by=deleted_by, reason=payload.reason
-        )
+            open_record = store.open_session_deletion(session.session_id, payload.user_id)
+            if session.is_deleted and not (open_record and open_record.state == "deleting"):
+                continue
+            records.append(
+                await _delete_session(store, session.session_id, deleted_by, payload.reason)
+            )
+        store.mark_user_deleted(payload.user_id)
 
         logger.warning(f"Wiped all data for user {payload.user_id} by {deleted_by}")
 
@@ -292,8 +333,31 @@ async def restore_session(request: Request, payload: RestoreSessionRequest) -> S
         if not record.session_id:
             raise HTTPException(status_code=400, detail="Record has no session_id")
 
-        # Restore memories in Qdrant
-        await _restore_qdrant_memories(record.session_id)
+        # Only the newest open deletion of a session can be restored; an older
+        # one would bring back memories a later deletion hid.
+        newer = [
+            r
+            for r in records
+            if r.id != record.id
+            and r.session_id == record.session_id
+            and r.user_id == record.user_id
+            and r.deleted_at > record.deleted_at
+        ]
+        if newer:
+            raise HTTPException(
+                status_code=409,
+                detail="A newer deletion of this session exists; restore that record instead",
+            )
+        if record.state == "deleting":
+            raise HTTPException(
+                status_code=409,
+                detail="This deletion didn't finish; run the soft delete again before restoring",
+            )
+
+        # Restore memories in Qdrant. The record stays "restoring" until the
+        # session is marked restored, so a failed run can be started again.
+        store.set_soft_delete_state(record.id, "restoring")
+        await _restore_qdrant_memories(record.session_id, record.user_id, record.id)
 
         # Restore session in DuckDB
         session = store.restore_session(payload.record_id, restored_by)
@@ -309,11 +373,47 @@ async def restore_session(request: Request, payload: RestoreSessionRequest) -> S
             is_deleted=session.is_deleted,
             memory_count=session.memory_count,
         )
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.exception(f"Failed to restore session: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/deleted/{record_id}/legacy-report", dependencies=[Depends(require_admin)])
+async def legacy_restore_report(record_id: str) -> dict[str, Any]:
+    """List hidden memories in a deleted session that no restore will bring back.
+
+    Read-only. Memories hidden before deletions carried an id can't be told
+    apart from memories the user deleted on their own, so a restore leaves them
+    hidden. This shows them, with what is known about each, so an admin can
+    decide by hand; nothing here changes any memory.
+    """
+    store = get_user_store()
+    record = store.get_soft_delete(record_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Soft delete record not found")
+    if not record.session_id:
+        raise HTTPException(status_code=400, detail="Record has no session_id")
+    candidates = _legacy_restore_candidates(record.session_id, None)
+    for candidate in candidates:
+        candidate["seconds_from_record"] = _seconds_apart(
+            candidate["deleted_at"], record.deleted_at
+        )
+    return {
+        "record_id": record.id,
+        "session_id": record.session_id,
+        "user_id": record.user_id,
+        "record_deleted_at": record.deleted_at,
+        "read_only": True,
+        # The record's own owner: hidden by the old code or deleted on their own.
+        "candidates": [c for c in candidates if c["user_id"] == record.user_id],
+        # Other owners of the same session id that the old session-only code may
+        # have hidden by mistake. Close seconds_from_record values are the likely ones.
+        "other_owner_candidates": [c for c in candidates if c["user_id"] != record.user_id],
+    }
 
 
 @router.post("/sync-from-qdrant", dependencies=[Depends(require_admin)])
@@ -430,101 +530,218 @@ async def sync_from_qdrant() -> dict:
 # ============================================
 
 
-async def _soft_delete_qdrant_memories(session_id: str) -> int:
-    """Mark memories in Qdrant as soft-deleted by adding is_deleted flag."""
+_QDRANT_COLLECTIONS = ["hippocampai_facts", "hippocampai_prefs", "personal_facts"]
+_SCROLL_PAGE = 1000
+# The per-user write lock and session-state collections MemoryClient uses for
+# its default collection names, so a session delete and remember() share them.
+_LOCK_COLLECTION = "hippocampai_facts_locks"
+_SESSION_STATE_COLLECTION = session_state_collection("hippocampai_facts")
+
+
+def _qdrant_client() -> Any:
     from qdrant_client import QdrantClient
-    from qdrant_client.models import FieldCondition, Filter, MatchValue, PointIdsList
 
     qdrant_url = os.getenv("QDRANT_URL", "http://localhost:6333")
     qdrant_api_key = os.getenv("QDRANT_API_KEY")
-    client = QdrantClient(url=qdrant_url, api_key=qdrant_api_key)
+    return QdrantClient(url=qdrant_url, api_key=qdrant_api_key)
 
-    collections = ["hippocampai_facts", "hippocampai_prefs", "personal_facts"]
-    total_updated = 0
 
-    for collection in collections:
+def _owner_lock(client: Any, user_id: str) -> WriteLock:
+    """The per-user write lock remember() and single-memory deletes also take."""
+    ensure_lock_collection(client, _LOCK_COLLECTION)
+    return WriteLock(client, _LOCK_COLLECTION, user_id)
+
+
+def _session_pages(
+    client: Any, collection: str, session_id: str, user_id: Optional[str]
+) -> Iterator[list[Any]]:
+    """One user's session points, a scroll page at a time.
+
+    Pages are handled one by one so a large session never has to fit in memory
+    or in a single Qdrant request. ``user_id=None`` is only for the read-only
+    legacy report, which has to look across owners.
+    """
+    from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+    conditions: list[Any] = [FieldCondition(key="session_id", match=MatchValue(value=session_id))]
+    if user_id is not None:
+        conditions.append(FieldCondition(key="user_id", match=MatchValue(value=user_id)))
+    session_filter = Filter(must=conditions)
+    offset = None
+    while True:
+        page, offset = client.scroll(
+            collection_name=collection,
+            scroll_filter=session_filter,
+            limit=_SCROLL_PAGE,
+            offset=offset,
+            with_payload=True,
+        )
+        if page:
+            yield list(page)
+        if offset is None or not page:
+            return
+
+
+def _parse_timestamp(value: Any) -> Optional[datetime]:
+    """A stored timestamp as a naive UTC datetime, or None if it can't be read."""
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
         try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
+async def _soft_delete_qdrant_memories(
+    session_id: str, user_id: str, deletion_id: str, client: Optional[Any] = None
+) -> int:
+    """Hide one user's session memories and tag each with ``deletion_id``.
+
+    Runs with the owner's write lock held, the lock remember() and the
+    single-memory delete and restore take, so none of them interleave with it.
+    The session is recorded as deleted first, so remember() refuses new
+    memories for it from then on. Memories that are already deleted are left
+    alone, so a restore doesn't bring back a memory deleted on its own. A run
+    that stops part way can be started again with the same ``deletion_id``:
+    memories it already hid are skipped. A failure is raised, so the caller
+    doesn't mark the session deleted while its memories are still visible.
+    """
+    from qdrant_client.models import PointIdsList
+
+    client = client or _qdrant_client()
+    total_updated = 0
+    deleted_at = datetime.utcnow().isoformat()
+
+    async with _owner_lock(client, user_id) as lock:
+        mark_session_deleted(client, _SESSION_STATE_COLLECTION, user_id, session_id, deletion_id)
+        for collection in _QDRANT_COLLECTIONS:
             if not client.collection_exists(collection):
                 continue
-
-            # Find all memories with this session_id
-            session_filter = Filter(
-                must=[FieldCondition(key="session_id", match=MatchValue(value=session_id))]
-            )
-
-            # Get all matching points
-            results, _ = client.scroll(
-                collection_name=collection,
-                scroll_filter=session_filter,
-                limit=10000,
-                with_payload=False,
-            )
-
-            if results:
-                point_ids = [p.id for p in results]
-
-                # Set is_deleted flag on all matching points
+            for page in _session_pages(client, collection, session_id, user_id):
+                point_ids = [p.id for p in page if not (p.payload or {}).get("is_deleted")]
+                if not point_ids:
+                    continue
+                lock.ensure_held()
                 client.set_payload(
                     collection_name=collection,
-                    payload={"is_deleted": True, "deleted_at": datetime.utcnow().isoformat()},
+                    payload={
+                        "is_deleted": True,
+                        "deleted_at": deleted_at,
+                        SESSION_SOFT_DELETE_MARK: deletion_id,
+                    },
                     points=PointIdsList(points=point_ids),
                 )
-
                 total_updated += len(point_ids)
-                logger.info(f"Soft deleted {len(point_ids)} memories in {collection}")
-
-        except Exception as e:
-            logger.warning(f"Could not soft delete from {collection}: {e}")
+            logger.info(f"Soft deleted {total_updated} memories so far (up to {collection})")
 
     return total_updated
 
 
-async def _restore_qdrant_memories(session_id: str) -> int:
-    """Remove soft-delete flag from memories in Qdrant."""
-    from qdrant_client import QdrantClient
-    from qdrant_client.models import FieldCondition, Filter, MatchValue, PointIdsList
+async def _restore_qdrant_memories(
+    session_id: str, user_id: str, deletion_id: str, client: Optional[Any] = None
+) -> int:
+    """Bring back the memories that deletion ``deletion_id`` hid for one user.
 
-    qdrant_url = os.getenv("QDRANT_URL", "http://localhost:6333")
-    qdrant_api_key = os.getenv("QDRANT_API_KEY")
-    client = QdrantClient(url=qdrant_url, api_key=qdrant_api_key)
+    Only points tagged with this deletion's id come back. A memory deleted on
+    its own carries no id (a single-memory delete clears it), and a memory a
+    newer deletion hid carries that deletion's id, so both stay hidden. Points
+    hidden by code older than the deletion ids can't be told apart from
+    memories deleted on their own, so they stay hidden too; see
+    :func:`_legacy_restore_candidates`. Runs with the owner's write lock held,
+    and lifts the session's deleted state at the end, unless a newer deletion
+    covers the session. A failure is raised, so the caller doesn't mark the
+    session restored while its memories are still hidden; running it again
+    finishes the job.
+    """
+    from qdrant_client.models import PointIdsList
 
-    collections = ["hippocampai_facts", "hippocampai_prefs", "personal_facts"]
+    client = client or _qdrant_client()
     total_updated = 0
 
-    for collection in collections:
-        try:
+    def hidden_by_this_deletion(payload: dict[str, Any]) -> bool:
+        return (
+            bool(payload.get("is_deleted")) and payload.get(SESSION_SOFT_DELETE_MARK) == deletion_id
+        )
+
+    async with _owner_lock(client, user_id) as lock:
+        for collection in _QDRANT_COLLECTIONS:
             if not client.collection_exists(collection):
                 continue
-
-            # Find all soft-deleted memories with this session_id
-            session_filter = Filter(
-                must=[
-                    FieldCondition(key="session_id", match=MatchValue(value=session_id)),
-                    FieldCondition(key="is_deleted", match=MatchValue(value=True)),
-                ]
-            )
-
-            results, _ = client.scroll(
-                collection_name=collection,
-                scroll_filter=session_filter,
-                limit=10000,
-                with_payload=False,
-            )
-
-            if results:
-                point_ids = [p.id for p in results]
-
-                # Remove is_deleted flag
+            for page in _session_pages(client, collection, session_id, user_id):
+                point_ids = [p.id for p in page if hidden_by_this_deletion(p.payload or {})]
+                if not point_ids:
+                    continue
+                lock.ensure_held()
                 client.set_payload(
                     collection_name=collection,
-                    payload={"is_deleted": False, "deleted_at": None},
+                    payload={
+                        "is_deleted": False,
+                        "deleted_at": None,
+                        SESSION_SOFT_DELETE_MARK: None,
+                    },
                     points=PointIdsList(points=point_ids),
                 )
-
                 total_updated += len(point_ids)
-                logger.info(f"Restored {len(point_ids)} memories in {collection}")
-
-        except Exception as e:
-            logger.warning(f"Could not restore from {collection}: {e}")
+            logger.info(f"Restored {total_updated} memories so far (up to {collection})")
+        lock.ensure_held()
+        clear_session_deletion(client, _SESSION_STATE_COLLECTION, user_id, session_id, deletion_id)
 
     return total_updated
+
+
+def _legacy_restore_candidates(
+    session_id: str, user_id: Optional[str], client: Optional[Any] = None
+) -> list[dict[str, Any]]:
+    """Hidden points in a session that carry no deletion id. Read-only.
+
+    Code older than the deletion ids marked a session delete only with
+    ``is_deleted`` and ``deleted_at``, and also hid other users' memories that
+    shared the session id. Those points can't be told apart from
+    memories deleted on their own, so nothing restores them automatically. This
+    lists them with what is known about each, for an admin to review. With
+    ``user_id=None`` it covers every owner of that session id.
+    """
+    client = client or _qdrant_client()
+    candidates: list[dict[str, Any]] = []
+    for collection in _QDRANT_COLLECTIONS:
+        if not client.collection_exists(collection):
+            continue
+        for page in _session_pages(client, collection, session_id, user_id):
+            for point in page:
+                payload = point.payload or {}
+                if not payload.get("is_deleted"):
+                    continue
+                mark = payload.get(SESSION_SOFT_DELETE_MARK)
+                if isinstance(mark, str) and mark:
+                    continue  # hidden by a deletion with an id; its restore handles it
+                candidates.append(
+                    {
+                        "memory_id": str(point.id),
+                        "collection": collection,
+                        "user_id": payload.get("user_id"),
+                        # A session delete wrote deleted_at; a single-memory
+                        # delete doesn't, but a later one keeps an earlier value.
+                        "deleted_at": payload.get("deleted_at"),
+                    }
+                )
+    return candidates
+
+
+def _seconds_apart(value: Any, reference: Any) -> Optional[float]:
+    """Seconds between a stored deleted_at and the record's time, if both parse."""
+    if not value or not isinstance(reference, datetime):
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    if (parsed.tzinfo is None) != (reference.tzinfo is None):
+        parsed = parsed.replace(tzinfo=None)
+        reference = reference.replace(tzinfo=None)
+    return abs((parsed - reference).total_seconds())

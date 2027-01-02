@@ -51,3 +51,8 @@ class SoftDeleteRecord(BaseModel):
     is_restored: bool = False
     restored_at: Optional[datetime] = None
     restored_by: Optional[str] = None
+    # Where a session delete or restore stands: "deleting" until every
+    # memory is hidden, then "deleted"; "restoring" until every memory is back,
+    # then "restored". A failed run leaves the in-between state, so a retry can
+    # pick up the same record instead of starting a new one.
+    state: str = "deleted"

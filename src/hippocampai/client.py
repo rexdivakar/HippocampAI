@@ -79,6 +79,11 @@ from hippocampai.storage import MemoryKVStore
 from hippocampai.telemetry import LLMInvocation, MemoryTrace, OperationType, get_telemetry
 from hippocampai.utils.context_injection import ContextInjector
 from hippocampai.vector.qdrant_store import QdrantStore
+from hippocampai.vector.session_state import (
+    SessionDeletedError,
+    ensure_session_writable,
+    session_state_collection,
+)
 from hippocampai.vector.write_lock import WriteLock
 from hippocampai.versioning import AuditEntry, ChangeType, MemoryVersionControl
 
@@ -91,6 +96,12 @@ if TYPE_CHECKING:
     from hippocampai.storage.bitemporal_store import BiTemporalStore
 
 logger = logging.getLogger(__name__)
+
+# Payload key set on memories hidden by an admin session soft delete
+# (api/session_routes.py). It holds the id of that deletion, so a restore only
+# brings back the memories its own deletion hid. An individual delete or
+# restore clears it.
+SESSION_SOFT_DELETE_MARK = "session_deletion_id"
 
 PresetType = Literal["local", "cloud", "production", "development"]
 _CACHE_CONTENT_FIELDS = (
@@ -1046,6 +1057,17 @@ class MemoryClient:
                 return existing, None
 
         lock.ensure_held()
+        # A session soft delete holds this same lock while it hides the
+        # session's memories, so checking here keeps a new memory from landing
+        # in a session that is being, or has been, deleted.
+        qdrant_client = getattr(self.qdrant, "client", None)
+        if qdrant_client is not None:
+            ensure_session_writable(
+                qdrant_client,
+                session_state_collection(self.config.collection_facts),
+                user_id,
+                memory.session_id,
+            )
         collection: str = memory.collection_name(
             self.config.collection_facts, self.config.collection_prefs
         )
@@ -3603,10 +3625,18 @@ class MemoryClient:
         )
 
     def soft_delete_memory(self, memory_id: str, user_id: str) -> bool:
-        """Logically hide a memory while keeping it restorable."""
+        """Logically hide a memory while keeping it restorable.
+
+        Takes the user's write lock, which an admin session delete or restore
+        also holds, so the two can't interleave on the same memory.
+        """
         coordinator = getattr(self, "mutation_coordinator", None)
         if coordinator is not None and coordinator.is_tombstoned(memory_id):
             return False
+        with self.write_lock(user_id):
+            return self._soft_delete_memory_locked(memory_id, user_id)
+
+    def _soft_delete_memory_locked(self, memory_id: str, user_id: str) -> bool:
         for collection in [self.config.collection_facts, self.config.collection_prefs]:
             point = self.qdrant.get(collection, memory_id)
             if not point:
@@ -3614,8 +3644,13 @@ class MemoryClient:
             payload = point.get("payload") or {}
             if payload.get("user_id") != user_id:
                 return False
+            # An individual delete supersedes a session deletion: clearing the
+            # session deletion id keeps a later session restore from bringing
+            # back a memory the user deleted on its own.
             if not self.qdrant.update(
-                collection_name=collection, id=memory_id, payload={"is_deleted": True}
+                collection_name=collection,
+                id=memory_id,
+                payload={"is_deleted": True, SESSION_SOFT_DELETE_MARK: None},
             ):
                 return False
             self.kv_store.delete_memory(memory_id)
@@ -3645,6 +3680,10 @@ class MemoryClient:
         coordinator = getattr(self, "mutation_coordinator", None)
         if coordinator is not None and coordinator.is_tombstoned(memory_id):
             return False
+        with self.write_lock(user_id):
+            return self._restore_soft_deleted_memory_locked(memory_id, user_id)
+
+    def _restore_soft_deleted_memory_locked(self, memory_id: str, user_id: str) -> bool:
         record = None
         lifecycle_store = getattr(self, "lifecycle_store", None)
         if lifecycle_store is not None:
@@ -3666,11 +3705,14 @@ class MemoryClient:
         if point is None or (point.get("payload") or {}).get("user_id") != user_id:
             return False
         if not self.qdrant.update(
-            collection_name=collection, id=memory_id, payload={"is_deleted": False}
+            collection_name=collection,
+            id=memory_id,
+            payload={"is_deleted": False, SESSION_SOFT_DELETE_MARK: None},
         ):
             return False
         payload = dict(point.get("payload") or {})
         payload["is_deleted"] = False
+        payload[SESSION_SOFT_DELETE_MARK] = None
         self.kv_store.set_memory(memory_id, payload)
         self.retriever.add_to_corpus(
             memory_id,
@@ -4599,10 +4641,29 @@ class MemoryClient:
                 with ExitStack() as stack:
                     for lock_user in sorted(users):
                         stack.enter_context(self.write_lock(lock_user))
-                    by_collection: dict[str, list[dict[str, Any]]] = {}
-                    for item in pending:
-                        by_collection.setdefault(item["collection"], []).append(item)
                     failed_items: list[tuple[dict[str, Any], Exception]] = []
+                    # Same check as remember(): no new memories in a deleted session.
+                    state_collection = session_state_collection(self.config.collection_facts)
+                    refused: dict[tuple[str, Optional[str]], Optional[Exception]] = {}
+                    writable: list[dict[str, Any]] = []
+                    for item in pending:
+                        key = (str(item["memory"].user_id), item["memory"].session_id)
+                        if key not in refused:
+                            try:
+                                ensure_session_writable(
+                                    self.qdrant.client, state_collection, key[0], key[1]
+                                )
+                                refused[key] = None
+                            except SessionDeletedError as exc:
+                                refused[key] = exc
+                        blocked = refused[key]
+                        if blocked is None:
+                            writable.append(item)
+                        else:
+                            failed_items.append((item, blocked))
+                    by_collection: dict[str, list[dict[str, Any]]] = {}
+                    for item in writable:
+                        by_collection.setdefault(item["collection"], []).append(item)
                     for collection, items in by_collection.items():
                         payloads: list[dict[str, Any]] = [
                             {
