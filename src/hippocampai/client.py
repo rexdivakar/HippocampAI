@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import numpy as np
 
@@ -1375,6 +1375,39 @@ class MemoryClient:
             auto_resolve_conflicts=auto_resolve_conflicts,
             resolution_strategy=resolution_strategy,
         )
+
+    def _remember_once(
+        self, request_id: str, text: str, user_id: str, **kwargs: Any
+    ) -> Optional[Memory]:
+        """Store a memory at most once per ``(user_id, request_id)``.
+
+        The memory gets an id derived from ``user_id`` and ``request_id``, and
+        a later call with the same pair returns the memory the first call
+        stored instead of storing a second copy. The offline sync uses this
+        with the queue row id, which stays the same across retries, so a
+        replay after a crash (the backend stored the memory but the row was
+        never marked done) doesn't store it twice. ``kwargs`` are the same
+        options ``remember`` takes.
+
+        If the first call's memory was removed since (soft deleted, retracted,
+        archived or durably deleted), nothing is stored and None is returned,
+        so a retried replay never brings back data that was removed on purpose.
+        """
+        memory_id = str(uuid5(NAMESPACE_URL, f"hippocampai-remember:{user_id}:{request_id}"))
+        coordinator = getattr(self, "mutation_coordinator", None)
+        if coordinator is not None and coordinator.is_tombstoned(memory_id):
+            return None
+        for collection in (self.config.collection_facts, self.config.collection_prefs):
+            point = self.qdrant.get(collection_name=collection, id=memory_id, raise_on_error=True)
+            if not point:
+                continue
+            payload = point.get("payload") or {}
+            if str(payload.get("user_id")) != str(user_id):
+                raise ValueError(f"Memory {memory_id} belongs to another user")
+            existing = self.get_memory(memory_id, raise_on_error=True)
+            # Stored by the first call but hidden since: it was removed.
+            return existing
+        return self._remember_record(text=text, user_id=user_id, memory_id=memory_id, **kwargs)
 
     def _remember_record(
         self,
