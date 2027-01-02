@@ -4,7 +4,7 @@ import hashlib
 import logging
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from hippocampai.tiered.models import (
     CompressedMemory,
@@ -61,15 +61,7 @@ class TieredStorageManager:
             return StorageTier(tier_meta)
 
         # Calculate based on last access
-        last_access = memory.metadata.get("last_accessed")
-        if last_access:
-            if isinstance(last_access, str):
-                last_access = datetime.fromisoformat(last_access.replace("Z", "+00:00"))
-        else:
-            last_access = memory.updated_at
-
-        now = datetime.now(timezone.utc)
-        days_since_access = (now - last_access).days
+        days_since_access = (datetime.now(timezone.utc) - self._last_access(memory)).days
 
         if days_since_access < self.config.hot_to_warm_days:
             return StorageTier.HOT
@@ -83,6 +75,11 @@ class TieredStorageManager:
     def migrate_tiers(self, user_id: str) -> MigrationStats:
         """Migrate memories between tiers based on access patterns.
 
+        This assigns and persists each memory's tier. It is not storage
+        compaction: the original text is kept, because there is no durable
+        archive to restore it from yet, so a demotion records the tier without
+        reducing the stored size.
+
         Args:
             user_id: User ID to migrate
 
@@ -95,31 +92,53 @@ class TieredStorageManager:
         try:
             memories = self.client.get_memories(user_id, limit=100000)
 
+            # StorageTier enum values are names ("hot"/"warm"/...), so
+            # lexicographic string comparison would treat "frozen" < "hot"
+            # as a promotion. Compare explicit lifecycle order instead.
+            tier_rank = {
+                StorageTier.HOT: 0,
+                StorageTier.WARM: 1,
+                StorageTier.COLD: 2,
+                StorageTier.FROZEN: 3,
+            }
             for memory in memories:
-                current_tier = self.get_tier(memory)
-                target_tier = self._calculate_target_tier(memory)
+                try:
+                    current_tier = self._stored_tier(memory)
+                    target_tier = self._calculate_target_tier(memory)
+                except Exception as e:
+                    # One memory with a bad tier value or timestamp should not
+                    # stop the rest of the user's memories from migrating.
+                    stats.errors.append(f"Tier {memory.id}: {e}")
+                    continue
 
-                # StorageTier enum values are names ("hot"/"warm"/...), so
-                # lexicographic string comparison would treat "frozen" < "hot"
-                # as a promotion. Compare explicit lifecycle order instead.
-                tier_rank = {
-                    StorageTier.HOT: 0,
-                    StorageTier.WARM: 1,
-                    StorageTier.COLD: 2,
-                    StorageTier.FROZEN: 3,
-                }
                 if tier_rank[target_tier] > tier_rank[current_tier]:
-                    # Demote to colder tier
+                    # Demote to colder tier. The listed memory can miss the
+                    # access time that track_memory_access() keeps on the stored
+                    # record, so check that before moving a memory someone has
+                    # just used.
+                    try:
+                        recent = self._stored_last_accessed_at(memory)
+                        if recent is not None:
+                            target_tier = self._calculate_target_tier(memory, last_access=recent)
+                    except Exception as e:
+                        stats.errors.append(f"Tier {memory.id}: {e}")
+                        continue
+                    if tier_rank[target_tier] <= tier_rank[current_tier]:
+                        continue
                     try:
                         self._demote_memory(memory, target_tier)
-                        if target_tier == StorageTier.WARM:
-                            stats.hot_to_warm += 1
-                        elif target_tier == StorageTier.COLD:
-                            stats.warm_to_cold += 1
-                        elif target_tier == StorageTier.FROZEN:
-                            stats.cold_to_frozen += 1
                     except Exception as e:
                         stats.errors.append(f"Demote {memory.id}: {e}")
+                        continue
+                    # Count every boundary the memory crossed, so HOT -> COLD
+                    # adds to both hot_to_warm and warm_to_cold.
+                    start, end = tier_rank[current_tier], tier_rank[target_tier]
+                    if start < 1 <= end:
+                        stats.hot_to_warm += 1
+                    if start < 2 <= end:
+                        stats.warm_to_cold += 1
+                    if start < 3 <= end:
+                        stats.cold_to_frozen += 1
 
                 elif tier_rank[target_tier] < tier_rank[current_tier]:
                     # Promote to hotter tier (due to recent access)
@@ -140,7 +159,78 @@ class TieredStorageManager:
         )
         return stats
 
-    def _calculate_target_tier(self, memory: "Memory") -> StorageTier:
+    @staticmethod
+    def _as_utc(value: Any) -> Optional[datetime]:
+        """Parse an access timestamp into an aware UTC datetime."""
+        if not value:
+            return None
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if not isinstance(value, datetime):
+            return None
+        if value.tzinfo is None:
+            # Timestamps written without an offset are UTC in this codebase;
+            # comparing a naive one with an aware "now" raises TypeError.
+            value = value.replace(tzinfo=timezone.utc)
+        return value
+
+    def _last_access(self, memory: "Memory") -> datetime:
+        """Most recent access time known for the memory, as aware UTC.
+
+        Uses the newest recorded access (``metadata["last_accessed"]`` or a
+        top-level ``last_accessed_at``, which ``track_memory_access()``
+        writes), and ``updated_at`` only when neither is recorded.
+        """
+        accesses = [
+            a
+            for a in (
+                self._as_utc(memory.metadata.get("last_accessed")),
+                self._as_utc(getattr(memory, "last_accessed_at", None)),
+            )
+            if a is not None
+        ]
+        if accesses:
+            return max(accesses)
+        return self._as_utc(memory.updated_at) or datetime.now(timezone.utc)
+
+    def _stored_last_accessed_at(self, memory: "Memory") -> Optional[datetime]:
+        """``last_accessed_at`` from the stored record, if the client has one.
+
+        ``track_memory_access()`` writes ``last_accessed_at`` at the top level
+        of the stored payload, but the ``Memory`` model has no such field, so
+        memories from ``get_memories()`` don't carry it.
+        """
+        qdrant = getattr(self.client, "qdrant", None)
+        config = getattr(self.client, "config", None)
+        if qdrant is None or config is None:
+            return None
+        try:
+            collection = memory.collection_name(config.collection_facts, config.collection_prefs)
+            data = qdrant.get(collection, memory.id)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"Could not read stored access time for {memory.id}: {e}")
+            return None
+        payload = (data or {}).get("payload") or {}
+        return self._as_utc(payload.get("last_accessed_at"))
+
+    @staticmethod
+    def _stored_tier(memory: "Memory") -> StorageTier:
+        """Tier a memory is actually stored in.
+
+        A memory that has never been migrated carries no ``storage_tier`` and
+        still holds its full text, so it is in the hot tier. ``get_tier``
+        estimates a tier from age for such memories, which is fine for
+        reporting but can't be the starting point for a migration: the target
+        tier is computed from the same age minus a retention bonus, so it is
+        never colder than that estimate and untagged memories would never be
+        demoted.
+        """
+        tier_meta = memory.metadata.get("storage_tier")
+        return StorageTier(tier_meta) if tier_meta else StorageTier.HOT
+
+    def _calculate_target_tier(
+        self, memory: "Memory", last_access: Optional[datetime] = None
+    ) -> StorageTier:
         """Calculate target tier based on access patterns."""
         # High importance memories stay hot longer
         importance_factor = memory.importance / 10.0
@@ -152,15 +242,11 @@ class TieredStorageManager:
         # Combine factors
         retention_bonus = int((importance_factor + access_factor) * 30)
 
-        last_access = memory.metadata.get("last_accessed")
-        if last_access:
-            if isinstance(last_access, str):
-                last_access = datetime.fromisoformat(last_access.replace("Z", "+00:00"))
-        else:
-            last_access = memory.updated_at
-
         now = datetime.now(timezone.utc)
-        days_since_access = (now - last_access).days - retention_bonus
+        accessed = self._last_access(memory)
+        if last_access is not None and last_access > accessed:
+            accessed = last_access
+        days_since_access = (now - accessed).days - retention_bonus
 
         if days_since_access < self.config.hot_to_warm_days:
             return StorageTier.HOT
@@ -181,6 +267,10 @@ class TieredStorageManager:
         else:
             compressed_text = self._compress_frozen(memory)
 
+        # An earlier compression (apply_compression_recommendation) may have
+        # shortened the text already and recorded the real original length.
+        original_length = int(memory.metadata.get("original_length") or len(memory.text))
+
         # Store compressed version
         compressed = CompressedMemory(
             id=f"compressed_{memory.id}",
@@ -188,9 +278,9 @@ class TieredStorageManager:
             user_id=memory.user_id,
             tier=target_tier,
             summary=compressed_text,
-            original_length=len(memory.text),
+            original_length=original_length,
             compressed_length=len(compressed_text),
-            compression_ratio=len(compressed_text) / max(1, len(memory.text)),
+            compression_ratio=len(compressed_text) / max(1, original_length),
             memory_type=memory.type.value if hasattr(memory.type, "value") else str(memory.type),
             importance=memory.importance,
             tags=memory.tags,
@@ -206,16 +296,18 @@ class TieredStorageManager:
         # restore path exists. Overwriting stored text with a lossy summary here
         # would irreversibly discard memory content because _compressed_store is
         # process-local and restore_memory() is not yet backed by durable state.
-        self.client.update_memory(
-            memory_id=memory.id,
-            metadata={
-                **memory.metadata,
-                "storage_tier": target_tier.value,
-                "compressed": True,
-                "compressed_preview_available": True,
-                "original_length": len(memory.text),
-            },
-        )
+        # Send only the keys this step sets: update_memory merges them into
+        # the stored metadata, so metadata changed since get_memories() isn't
+        # overwritten with the copy read at the start of the run. Keep an
+        # original_length that an earlier compression already recorded.
+        tier_metadata: dict[str, Any] = {
+            "storage_tier": target_tier.value,
+            "compressed": True,
+            "compressed_preview_available": True,
+        }
+        if "original_length" not in memory.metadata:
+            tier_metadata["original_length"] = len(memory.text)
+        self._update_tier_metadata(memory.id, tier_metadata)
 
     def _promote_memory(self, memory: "Memory", target_tier: StorageTier) -> None:
         """Promote memory to hotter tier, restoring if needed."""
@@ -223,14 +315,25 @@ class TieredStorageManager:
         _ = self._compressed_store.get(memory.id)
 
         # Update tier metadata
-        self.client.update_memory(
-            memory_id=memory.id,
-            metadata={
-                **memory.metadata,
+        self._update_tier_metadata(
+            memory.id,
+            {
                 "storage_tier": target_tier.value,
                 "promoted_at": datetime.now(timezone.utc).isoformat(),
             },
         )
+
+    def _update_tier_metadata(self, memory_id: str, metadata: dict[str, Any]) -> None:
+        """Write tier metadata and fail loudly if the update didn't happen.
+
+        ``update_memory()`` returns None on failure unless ``raise_on_error``
+        is set, and a silent None would be counted as a successful move.
+        """
+        updated = self.client.update_memory(
+            memory_id=memory_id, metadata=metadata, raise_on_error=True
+        )
+        if updated is None:
+            raise LookupError(f"Memory {memory_id} was not updated")
 
     def _compress_warm(self, memory: "Memory") -> str:
         """Light compression for warm tier."""
@@ -263,13 +366,23 @@ class TieredStorageManager:
         return f"[{memory.type}] {memory.text[:100]}..."
 
     def get_tier_stats(self, user_id: str) -> dict[StorageTier, TierStats]:
-        """Get statistics for each tier."""
+        """Get statistics for each tier.
+
+        Each tier's ``stored_count`` and ``estimated_count`` say how many of its
+        memories have a persisted tier and how many are only placed there by
+        age. ``storage_bytes`` is the text as stored now, not a saving; see
+        :class:`TierStats`.
+        """
         stats = {tier: TierStats(tier=tier) for tier in StorageTier}
 
         memories = self.client.get_memories(user_id, limit=100000)
         for memory in memories:
             tier = self.get_tier(memory)
             stats[tier].memory_count += 1
+            if memory.metadata.get("storage_tier"):
+                stats[tier].stored_count += 1
+            else:
+                stats[tier].estimated_count += 1
             stats[tier].storage_bytes += len(memory.text.encode())
 
             oldest = stats[tier].oldest_memory
