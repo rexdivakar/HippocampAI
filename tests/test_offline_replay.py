@@ -64,7 +64,8 @@ def test_remember_replay_keeps_ttl_agent_and_visibility(tmp_path: Any) -> None:
 
     assert stats.successful == 1
     call = client.remembered[0]
-    assert call["ttl_days"] == 1
+    # Counted from when it was queued, so a little under one day is left.
+    assert 0.99 < call["ttl_days"] <= 1
     assert call["agent_id"] == "agent-7"
     assert call["run_id"] == "run-1"
     assert call["visibility"] == "private"
@@ -200,9 +201,11 @@ def test_later_update_waits_while_an_earlier_one_is_retried(tmp_path: Any) -> No
 
     first = sync.sync()
     assert first.retried == 1
-    assert first.skipped == 1
+    # The later update isn't even claimed while the earlier one is queued.
+    assert first.total_operations == 1
     assert [call["text"] for call in client.updated] == ["old"]
 
+    sync.sync()
     sync.sync()
     # The old text is applied before the new one, so "new" wins.
     assert [call["text"] for call in client.updated] == ["old", "old", "new"]
@@ -284,7 +287,7 @@ def test_remember_replay_reuses_the_queue_row_id_across_retries(tmp_path: Any) -
     sync.sync()
 
     assert client.request_ids == [op_id, op_id]
-    assert client.remembered[0]["ttl_days"] == 2
+    assert 1.99 < client.remembered[0]["ttl_days"] <= 2
 
 
 def test_client_without_remember_once_is_called_as_before(tmp_path: Any) -> None:
@@ -317,8 +320,20 @@ def test_client_without_remember_once_is_called_as_before(tmp_path: Any) -> None
 def _bare_memory_client(stored: dict[str, Any]) -> Any:
     from hippocampai.client import MemoryClient
 
+    from types import SimpleNamespace
+
     client = MemoryClient.__new__(MemoryClient)
     calls: list[dict[str, Any]] = []
+    client.config = SimpleNamespace(collection_facts="facts", collection_prefs="prefs")
+    client.mutation_coordinator = None
+
+    def get_point(collection_name: str, id: str, raise_on_error: bool = False) -> Any:
+        memory = stored.get(id)
+        if memory is None or collection_name != "facts":
+            return None
+        return {"payload": memory.model_dump(mode="json")}
+
+    client.qdrant = SimpleNamespace(get=get_point)
 
     def get_memory(memory_id: str, raise_on_error: bool = False) -> Any:
         return stored.get(memory_id)

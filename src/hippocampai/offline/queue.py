@@ -14,6 +14,10 @@ from uuid import uuid4
 logger = logging.getLogger(__name__)
 
 
+class StaleClaimError(RuntimeError):
+    """A worker tried to change a row it no longer holds the claim on."""
+
+
 class OperationType(str, Enum):
     """Types of queued operations."""
 
@@ -37,6 +41,9 @@ class QueuedOperation:
     priority: int = 0  # Higher = more important
     session_id: Optional[str] = None
     error: Optional[str] = None
+    # Set by claim_pending(): the claim this worker holds on the row. State
+    # changes made with it only apply while the claim is still this worker's.
+    claim_token: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
@@ -112,13 +119,33 @@ class OfflineQueue:
                     status TEXT DEFAULT 'pending',
                     error TEXT,
                     completed_at TEXT,
-                    claimed_at TEXT
+                    claimed_at TEXT,
+                    claim_token TEXT,
+                    memory_key TEXT
                 )
             """)
             columns = {row[1] for row in conn.execute("PRAGMA table_info(operations)")}
+            # Queues created before claims existed.
             if "claimed_at" not in columns:
-                # Queues created before claims existed.
                 conn.execute("ALTER TABLE operations ADD COLUMN claimed_at TEXT")
+            if "claim_token" not in columns:
+                conn.execute("ALTER TABLE operations ADD COLUMN claim_token TEXT")
+            if "memory_key" not in columns:
+                conn.execute("ALTER TABLE operations ADD COLUMN memory_key TEXT")
+                # Rows queued before the column existed still keep their order.
+                rows = conn.execute("SELECT id, user_id, data FROM operations").fetchall()
+                for op_id, row_user, raw in rows:
+                    try:
+                        key = self._memory_key(row_user, json.loads(raw))
+                    except (TypeError, ValueError):
+                        key = None
+                    if key is not None:
+                        conn.execute(
+                            "UPDATE operations SET memory_key = ? WHERE id = ?", (key, op_id)
+                        )
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_memory_key ON operations(memory_key)
+            """)
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_status ON operations(status)
             """)
@@ -126,6 +153,14 @@ class OfflineQueue:
                 CREATE INDEX IF NOT EXISTS idx_user ON operations(user_id)
             """)
             conn.commit()
+
+    @staticmethod
+    def _memory_key(user_id: str, data: Any) -> Optional[str]:
+        """The (user, memory) an operation acts on, or None if it names no memory."""
+        memory_id = data.get("memory_id") if isinstance(data, dict) else None
+        if memory_id is None:
+            return None
+        return json.dumps([str(user_id), str(memory_id)])
 
     def enqueue(
         self,
@@ -154,9 +189,9 @@ class OfflineQueue:
             with sqlite3.connect(self.db_path) as conn:
                 conn.execute(
                     """
-                    INSERT INTO operations 
-                    (id, operation, user_id, session_id, data, created_at, priority)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO operations
+                    (id, operation, user_id, session_id, data, created_at, priority, memory_key)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         op_id,
@@ -166,6 +201,7 @@ class OfflineQueue:
                         json.dumps(data),
                         created_at,
                         priority,
+                        self._memory_key(user_id, data),
                     ),
                 )
                 conn.commit()
@@ -237,9 +273,17 @@ class OfflineQueue:
 
         Claimed rows move to ``in_progress`` in one write transaction, so two
         sync managers (or two processes) sharing this database never replay the
-        same row at the same time. A claim older than ``lease_seconds`` is
-        treated as abandoned (the process that took it stopped) and can be
-        claimed again.
+        same row at the same time. Each claim gets its own token, returned on the
+        operation; :meth:`release`, :meth:`mark_completed`, :meth:`mark_failed`
+        and :meth:`renew_claim` given that token only act while the claim is
+        still held. A claim older than ``lease_seconds`` is treated as abandoned
+        and can be claimed again, with a new token, so the old worker can no
+        longer change the row.
+
+        Operations on one memory (same user and ``memory_id``) run in the order
+        they were queued, whatever their priority and across workers and
+        batches: a row is only claimed when no earlier row for that memory is
+        still pending or in progress.
         """
         from datetime import timedelta
 
@@ -252,17 +296,27 @@ class OfflineQueue:
                 conn.execute("BEGIN IMMEDIATE")
                 rows = conn.execute(
                     """
-                    SELECT * FROM operations
-                    WHERE status = 'pending'
-                       OR (status = 'in_progress' AND claimed_at < ?)
-                    ORDER BY priority DESC, created_at ASC
+                    SELECT * FROM operations AS op
+                    WHERE (op.status = 'pending'
+                           OR (op.status = 'in_progress' AND op.claimed_at < ?))
+                      AND (op.memory_key IS NULL OR NOT EXISTS (
+                           SELECT 1 FROM operations AS earlier
+                           WHERE earlier.memory_key = op.memory_key
+                             AND earlier.rowid < op.rowid
+                             AND earlier.status IN ('pending', 'in_progress')))
+                    ORDER BY op.priority DESC, op.created_at ASC, op.rowid ASC
                     LIMIT ?
                     """,
                     (stale_before, limit),
                 ).fetchall()
+                claims = [(row["id"], uuid4().hex) for row in rows]
                 conn.executemany(
-                    "UPDATE operations SET status = 'in_progress', claimed_at = ? WHERE id = ?",
-                    [(now.isoformat(), row["id"]) for row in rows],
+                    """
+                    UPDATE operations
+                    SET status = 'in_progress', claimed_at = ?, claim_token = ?
+                    WHERE id = ?
+                    """,
+                    [(now.isoformat(), token, op_id) for op_id, token in claims],
                 )
                 conn.execute("COMMIT")
             except Exception:
@@ -270,20 +324,50 @@ class OfflineQueue:
                 raise
             finally:
                 conn.close()
-        return [self._row_to_operation(row) for row in rows]
+        operations = [self._row_to_operation(row) for row in rows]
+        for operation, (_, token) in zip(operations, claims, strict=True):
+            operation.claim_token = token
+        return operations
 
-    def release(self, op_id: str) -> None:
-        """Put a claimed operation back to pending without counting a retry."""
+    def renew_claim(self, op_id: str, claim_token: str) -> bool:
+        """Extend a claim's lease. False if the claim is no longer this worker's."""
         with self._lock:
             with sqlite3.connect(self.db_path) as conn:
-                conn.execute(
+                cursor = conn.execute(
                     """
-                    UPDATE operations SET status = 'pending', claimed_at = NULL
-                    WHERE id = ? AND status = 'in_progress'
+                    UPDATE operations SET claimed_at = ?
+                    WHERE id = ? AND status = 'in_progress' AND claim_token = ?
                     """,
-                    (op_id,),
+                    (datetime.now(timezone.utc).isoformat(), op_id, claim_token),
                 )
                 conn.commit()
+                return cursor.rowcount == 1
+
+    @staticmethod
+    def _claim_clause(claim_token: Optional[str]) -> tuple[str, tuple[Any, ...]]:
+        if claim_token is None:
+            return "", ()
+        return " AND status = 'in_progress' AND claim_token = ?", (claim_token,)
+
+    def release(self, op_id: str, claim_token: Optional[str] = None) -> bool:
+        """Put a claimed operation back to pending without counting a retry.
+
+        With ``claim_token``, only while that claim is still held. Returns True
+        if the row was put back.
+        """
+        clause, args = self._claim_clause(claim_token)
+        with self._lock:
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.execute(
+                    """
+                    UPDATE operations
+                    SET status = 'pending', claimed_at = NULL, claim_token = NULL
+                    WHERE id = ? AND status = 'in_progress'"""
+                    + clause,
+                    (op_id, *args),
+                )
+                conn.commit()
+                return cursor.rowcount == 1
 
     @staticmethod
     def _row_to_operation(row: sqlite3.Row) -> QueuedOperation:
@@ -300,64 +384,73 @@ class OfflineQueue:
             error=row["error"],
         )
 
-    def mark_completed(self, op_id: str) -> None:
-        """Mark operation as completed."""
+    def mark_completed(self, op_id: str, claim_token: Optional[str] = None) -> None:
+        """Mark operation as completed.
+
+        With ``claim_token``, raises :class:`StaleClaimError` and changes
+        nothing if the claim was lost (its lease ran out and another worker
+        claimed the row).
+        """
+        clause, args = self._claim_clause(claim_token)
         with self._lock:
             with sqlite3.connect(self.db_path) as conn:
-                conn.execute(
+                cursor = conn.execute(
                     """
-                    UPDATE operations 
-                    SET status = 'completed', completed_at = ?, claimed_at = NULL
-                    WHERE id = ?
-                    """,
-                    (datetime.now(timezone.utc).isoformat(), op_id),
+                    UPDATE operations
+                    SET status = 'completed', completed_at = ?, claimed_at = NULL,
+                        claim_token = NULL
+                    WHERE id = ?"""
+                    + clause,
+                    (datetime.now(timezone.utc).isoformat(), op_id, *args),
                 )
                 conn.commit()
+                if claim_token is not None and cursor.rowcount != 1:
+                    raise StaleClaimError(f"Claim on operation {op_id} was lost")
 
-    def mark_failed(self, op_id: str, error: str) -> bool:
+    def mark_failed(self, op_id: str, error: str, claim_token: Optional[str] = None) -> bool:
         """Mark operation as failed, increment retry count.
+
+        With ``claim_token``, raises :class:`StaleClaimError` and changes
+        nothing if the claim was lost.
 
         Returns:
             True if operation should be retried
         """
+        clause, args = self._claim_clause(claim_token)
         with self._lock:
-            with sqlite3.connect(self.db_path) as conn:
-                # Get current retry count
-                cursor = conn.execute(
-                    "SELECT retry_count, max_retries FROM operations WHERE id = ?",
-                    (op_id,),
-                )
-                row = cursor.fetchone()
+            conn = sqlite3.connect(self.db_path, isolation_level=None)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT retry_count, max_retries FROM operations WHERE id = ?" + clause,
+                    (op_id, *args),
+                ).fetchone()
                 if not row:
+                    conn.execute("COMMIT")
+                    if claim_token is not None:
+                        raise StaleClaimError(f"Claim on operation {op_id} was lost")
                     return False
 
                 retry_count, max_retries = row
                 new_retry_count = retry_count + 1
-
-                if new_retry_count >= max_retries:
-                    # Max retries reached
-                    conn.execute(
-                        """
-                        UPDATE operations 
-                        SET status = 'failed', error = ?, retry_count = ?, claimed_at = NULL
-                        WHERE id = ?
-                        """,
-                        (error, new_retry_count, op_id),
-                    )
-                    conn.commit()
-                    return False
-                else:
-                    # Can retry
-                    conn.execute(
-                        """
-                        UPDATE operations 
-                        SET status = 'pending', error = ?, retry_count = ?, claimed_at = NULL
-                        WHERE id = ?
-                        """,
-                        (error, new_retry_count, op_id),
-                    )
-                    conn.commit()
-                    return True
+                retry = new_retry_count < max_retries
+                conn.execute(
+                    """
+                    UPDATE operations
+                    SET status = ?, error = ?, retry_count = ?, claimed_at = NULL,
+                        claim_token = NULL
+                    WHERE id = ?""",
+                    ("pending" if retry else "failed", error, new_retry_count, op_id),
+                )
+                conn.execute("COMMIT")
+                return retry
+            except StaleClaimError:
+                raise
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
 
     def get_stats(self) -> dict[str, int]:
         """Get queue statistics."""
