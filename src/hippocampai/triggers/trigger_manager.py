@@ -21,10 +21,14 @@ def validate_webhook_url(url: str, allow_private: Optional[bool] = None) -> str:
 
     Allows only explicit HTTP(S) URLs without credentials. Unless private
     webhooks are explicitly opted into via ``allow_private=True`` or
-    ``TRIGGER_WEBHOOK_ALLOW_PRIVATE=true``, localhost/loopback/private/link-local/
-    reserved/multicast/unspecified IP targets are rejected, including hostnames
-    that resolve to them. Redirects and environment proxies are disabled by the
-    HTTP client when firing so internal targets cannot be reached via redirect.
+    ``TRIGGER_WEBHOOK_ALLOW_PRIVATE=true``, localhost and any IP destination
+    that is non-global, private, loopback, link-local, reserved, multicast or
+    unspecified are rejected, whether given as a literal or reached through a
+    hostname that resolves to one. The same check runs again at connect time.
+    Redirects and environment proxies are disabled when firing a webhook.
+
+    The private-target opt-in is meant for operators only and should stay off in
+    hosted deployments.
     """
     if not isinstance(url, str) or not url.strip():
         raise ValueError("Webhook URL must be a non-empty string")
@@ -56,10 +60,8 @@ def validate_webhook_url(url: str, allow_private: Optional[bool] = None) -> str:
 def _is_forbidden_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    # ``is_private`` leaves out some non-public ranges, such as the shared
-    # address space 100.64.0.0/10 (carrier-grade NAT, Tailscale, and Alibaba
-    # Cloud's metadata service at 100.100.100.200), so also require a global
-    # address.
+    # ``is_private`` leaves out some special-use ranges that aren't publicly
+    # routable, so also require a global address.
     return bool(
         not ip.is_global
         or ip.is_private
