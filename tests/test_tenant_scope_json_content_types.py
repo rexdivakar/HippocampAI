@@ -112,3 +112,51 @@ def test_bodies_that_are_not_json_are_left_to_the_route(guarded_client):
     )
     assert response.status_code == 422
     service.detect_memory_conflicts.assert_not_awaited()
+
+
+def test_deeply_nested_body_is_refused_cleanly_not_500(guarded_client):
+    client, service = guarded_client
+    depth = 200_000
+    body = ("[" * depth + "]" * depth).encode()
+    response = client.post(
+        "/v1/conflicts/resolve",
+        content=body,
+        headers={"Content-Type": "application/merge-patch+json"},
+    )
+    assert response.status_code == 400
+    assert "nested too deeply" in response.json()["detail"]
+    service.detect_memory_conflicts.assert_not_called()
+
+
+def test_user_id_walk_handles_nesting_deeper_than_the_recursion_limit():
+    from hippocampai.api.middleware import AuthMiddleware
+
+    payload: dict = {"user_id": "bob"}
+    for _ in range(50_000):
+        payload = {"items": [payload]}
+    payload["user_id"] = "alice"
+
+    assert sorted(AuthMiddleware._declared_user_ids(payload)) == ["alice", "bob"]
+
+
+def test_user_id_walk_skips_excluded_keys_and_none():
+    from hippocampai.api.middleware import AuthMiddleware
+
+    excluded = next(iter(AuthMiddleware._TENANT_SCAN_EXCLUDED_KEYS), None)
+    payload = {"user_id": None, "a": [{"user_id": "carol"}, 3, "x"]}
+    if excluded is not None:
+        payload[excluded] = {"user_id": "mallory"}
+    assert list(AuthMiddleware._declared_user_ids(payload)) == ["carol"]
+
+
+def test_sync_app_caps_request_bodies_before_auth():
+    import importlib
+
+    pytest.importorskip("socketio")
+    sync_app_module = importlib.import_module("hippocampai.api.app")
+    from hippocampai.api.middleware import AuthMiddleware, BodySizeLimitMiddleware
+
+    classes = [m.cls for m in sync_app_module.app.user_middleware]
+    assert BodySizeLimitMiddleware in classes
+    # user_middleware is outermost first: the size cap must wrap the auth check.
+    assert classes.index(BodySizeLimitMiddleware) < classes.index(AuthMiddleware)
