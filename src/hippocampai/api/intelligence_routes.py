@@ -9,12 +9,19 @@ This module provides REST API endpoints for:
 - Summarization
 """
 
+import hashlib
+import json
 import logging
+import os
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
+from hippocampai.api.tenant_scope import authenticated_owner
 from hippocampai.config import get_config
 from hippocampai.models.memory import Memory
 from hippocampai.pipeline.entity_recognition import EntityRecognizer, EntityType, RelationType
@@ -30,10 +37,135 @@ router = APIRouter(prefix="/v1/intelligence", tags=["intelligence"])
 # Initialize services
 config = get_config()
 fact_extractor = FactExtractionPipeline()
-entity_recognizer = EntityRecognizer()
-relationship_mapper = RelationshipMapper()
 semantic_categorizer = SemanticCategorizer()
 temporal_analytics = TemporalAnalytics()
+
+
+@dataclass
+class _EntityStores:
+    """Entities and relationships one caller has sent to these routes."""
+
+    recognizer: EntityRecognizer = field(default_factory=EntityRecognizer)
+    mapper: RelationshipMapper = field(default_factory=RelationshipMapper)
+    # Idempotency-Key -> (request fingerprint, response body) of recent adds.
+    replies: "OrderedDict[str, tuple[str, dict[str, Any]]]" = field(default_factory=OrderedDict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+# The recognizer and mapper keep every entity, mention (with up to 200
+# characters of the source text and the caller's context) and relationship
+# they are given. One shared pair would let any user read what other users
+# sent, so each authenticated user gets their own pair. Local/unauthenticated
+# mode has no user, so it keeps using the single shared pair below.
+# 0 (the default) keeps every user's stores, like the single shared store
+# before. A positive value caps how many users can have stores: once it is
+# reached, a new user's write is refused (503) instead of dropping another
+# user's entities, relationships or idempotency records.
+MAX_TENANT_STORES_ENV = "HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES"
+
+
+def _max_tenant_stores(raw: Optional[str]) -> int:
+    """Parse the tenant store cap, refusing values that aren't a whole number >= 0."""
+    if raw is None or not raw.strip():
+        return 0
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        raise ValueError(f"{MAX_TENANT_STORES_ENV} must be a whole number, got {raw!r}") from None
+    if value < 0:
+        raise ValueError(f"{MAX_TENANT_STORES_ENV} must be 0 (no cap) or more, got {value}")
+    return value
+
+
+MAX_TENANT_STORES = _max_tenant_stores(os.getenv(MAX_TENANT_STORES_ENV))
+MAX_IDEMPOTENCY_KEYS = 1000
+MAX_IDEMPOTENCY_KEY_LENGTH = 255
+_local_stores = _EntityStores()
+entity_recognizer = _local_stores.recognizer
+relationship_mapper = _local_stores.mapper
+_tenant_stores: dict[str, _EntityStores] = {}
+_tenant_stores_lock = threading.Lock()
+
+
+def _stores_for(http_request: Request, *, write: bool) -> _EntityStores:
+    """Return the entity stores of the caller.
+
+    ``write=True`` is for the routes that add entities or relationships: they
+    need the ``memories:write`` scope, so a read-only key can only search and
+    read its own stores. Only a write creates a user's stores; a read by a
+    user who has none gets an empty, unregistered pair, so reads never take
+    up a place under the cap.
+
+    The stores are in memory (lost on restart, as before) and are kept for
+    every user by default. With ``HIPPOCAMPAI_INTELLIGENCE_MAX_TENANT_STORES``
+    set, a write by a new user once the cap is reached gets a 503; no other
+    user's stores are ever dropped to make room.
+    """
+    actor = authenticated_owner(http_request, write=write)
+    if actor is None:
+        return _local_stores
+    with _tenant_stores_lock:
+        stores = _tenant_stores.get(actor)
+        if stores is not None:
+            return stores
+        if not write:
+            return _EntityStores()
+        if MAX_TENANT_STORES > 0 and len(_tenant_stores) >= MAX_TENANT_STORES:
+            logger.warning(
+                "Refused a new intelligence entity store: %d users already have one "
+                "(%s); existing stores are kept",
+                MAX_TENANT_STORES,
+                MAX_TENANT_STORES_ENV,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Entity store capacity reached; existing data is kept. Try again later.",
+            )
+        stores = _EntityStores()
+        _tenant_stores[actor] = stores
+        return stores
+
+
+def _idempotent_reply(
+    stores: _EntityStores, route: str, http_request: Request, body: BaseModel
+) -> tuple[Optional[str], str, Optional[dict[str, Any]]]:
+    """Look up an earlier reply for the request's ``Idempotency-Key``.
+
+    Returns ``(cache_key, fingerprint, reply)``. ``cache_key`` is None when the
+    request has no key. ``reply`` is the stored response when the same key was
+    used for the same request before, so a retry doesn't add its mentions and
+    relationships a second time. Reusing a key for a different request is a 409.
+    """
+    fingerprint = hashlib.sha256(
+        json.dumps(body.model_dump(mode="json"), sort_keys=True).encode()
+    ).hexdigest()
+    key = http_request.headers.get("Idempotency-Key")
+    if not key:
+        return None, fingerprint, None
+    if len(key) > MAX_IDEMPOTENCY_KEY_LENGTH:
+        raise HTTPException(status_code=400, detail="Idempotency-Key is too long")
+    cache_key = f"{route}:{key}"
+    with stores.lock:
+        hit = stores.replies.get(cache_key)
+        if hit is None:
+            return cache_key, fingerprint, None
+        stores.replies.move_to_end(cache_key)
+    if hit[0] != fingerprint:
+        raise HTTPException(
+            status_code=409, detail="Idempotency-Key was already used for a different request"
+        )
+    return cache_key, fingerprint, hit[1]
+
+
+def _remember_reply(
+    stores: _EntityStores, cache_key: Optional[str], fingerprint: str, reply: BaseModel
+) -> None:
+    if cache_key is None:
+        return
+    with stores.lock:
+        stores.replies[cache_key] = (fingerprint, reply.model_dump(mode="json"))
+        while len(stores.replies) > MAX_IDEMPOTENCY_KEYS:
+            stores.replies.popitem(last=False)
 
 
 # ==================== Request/Response Models ====================
@@ -164,23 +296,34 @@ async def extract_facts(request: FactExtractionRequest) -> FactExtractionRespons
 
 
 @router.post("/entities:extract", response_model=EntityExtractionResponse)
-async def extract_entities(request: EntityExtractionRequest) -> EntityExtractionResponse:
+async def extract_entities(
+    request: EntityExtractionRequest, http_request: Request
+) -> EntityExtractionResponse:
     """Extract and recognize named entities from text.
 
     Supports recognition of people, organizations, locations, dates, skills,
     products, emails, URLs, frameworks, certifications, and more.
     """
+    stores = _stores_for(http_request, write=True)
+    recognizer = stores.recognizer
+    cache_key, fingerprint, earlier = _idempotent_reply(
+        stores, "entities:extract", http_request, request
+    )
+    if earlier is not None:
+        return EntityExtractionResponse(**earlier)
     try:
-        entities = entity_recognizer.extract_entities(text=request.text, context=request.context)
+        entities = recognizer.extract_entities(text=request.text, context=request.context)
 
         # Get statistics
-        stats = entity_recognizer.get_entity_statistics()
+        stats = recognizer.get_entity_statistics()
 
-        return EntityExtractionResponse(
+        reply = EntityExtractionResponse(
             entities=[entity.model_dump() for entity in entities],
             count=len(entities),
             statistics=stats,
         )
+        _remember_reply(stores, cache_key, fingerprint, reply)
+        return reply
 
     except Exception as e:
         logger.error(f"Entity extraction failed: {e}")
@@ -191,16 +334,17 @@ async def extract_entities(request: EntityExtractionRequest) -> EntityExtraction
 
 
 @router.post("/entities:search", response_model=dict[str, Any])
-async def search_entities(request: EntitySearchRequest) -> dict[str, Any]:
+async def search_entities(request: EntitySearchRequest, http_request: Request) -> dict[str, Any]:
     """Search for entities by query string.
 
     Searches across entity canonical names and aliases. Supports filtering
     by entity type and minimum mention count.
     """
+    recognizer = _stores_for(http_request, write=False).recognizer
     try:
         entity_type = EntityType(request.entity_type) if request.entity_type else None
 
-        results = entity_recognizer.search_entities(
+        results = recognizer.search_entities(
             query=request.query, entity_type=entity_type, min_mentions=request.min_mentions
         )
 
@@ -218,14 +362,15 @@ async def search_entities(request: EntitySearchRequest) -> dict[str, Any]:
 
 
 @router.get("/entities/{entity_id}", response_model=dict[str, Any])
-async def get_entity_profile(entity_id: str) -> dict[str, Any]:
+async def get_entity_profile(entity_id: str, http_request: Request) -> dict[str, Any]:
     """Get complete profile for an entity.
 
     Returns the entity's canonical name, aliases, relationships, mentions,
     and timeline of activity.
     """
+    recognizer = _stores_for(http_request, write=False).recognizer
     try:
-        profile = entity_recognizer.get_entity_profile(entity_id)
+        profile = recognizer.get_entity_profile(entity_id)
 
         if not profile:
             raise HTTPException(
@@ -234,7 +379,7 @@ async def get_entity_profile(entity_id: str) -> dict[str, Any]:
 
         return {
             "entity": profile.model_dump(),
-            "timeline": entity_recognizer.get_entity_timeline(entity_id),
+            "timeline": recognizer.get_entity_timeline(entity_id),
         }
 
     except HTTPException:
@@ -250,36 +395,45 @@ async def get_entity_profile(entity_id: str) -> dict[str, Any]:
 @router.post("/relationships:analyze", response_model=RelationshipAnalysisResponse)
 async def analyze_relationships(
     request: RelationshipAnalysisRequest,
+    http_request: Request,
 ) -> RelationshipAnalysisResponse:
     """Analyze relationships between entities.
 
     Extracts relationships from text and computes relationship strength scores,
     network structure, and visualization data.
     """
+    stores = _stores_for(http_request, write=True)
+    cache_key, fingerprint, earlier = _idempotent_reply(
+        stores, "relationships:analyze", http_request, request
+    )
+    if earlier is not None:
+        return RelationshipAnalysisResponse(**earlier)
     try:
         # Extract entities first
-        entities = entity_recognizer.extract_entities(text=request.text)
+        entities = stores.recognizer.extract_entities(text=request.text)
 
         # Extract relationships
-        relationships = entity_recognizer.extract_relationships(
+        relationships = stores.recognizer.extract_relationships(
             text=request.text, entities=entities
         )
 
         # Add to relationship mapper
         for rel in relationships:
-            relationship_mapper.add_relationship_from_entity_relationship(rel)
+            stores.mapper.add_relationship_from_entity_relationship(rel)
 
         # Analyze network
-        network = relationship_mapper.analyze_network()
+        network = stores.mapper.analyze_network()
 
         # Get visualization data
-        viz_data = relationship_mapper.export_for_visualization()
+        viz_data = stores.mapper.export_for_visualization()
 
-        return RelationshipAnalysisResponse(
+        reply = RelationshipAnalysisResponse(
             relationships=[rel.model_dump() for rel in relationships],
             network=network.model_dump(),
             visualization_data=viz_data,
         )
+        _remember_reply(stores, cache_key, fingerprint, reply)
+        return reply
 
     except Exception as e:
         logger.error(f"Relationship analysis failed: {e}")
@@ -292,6 +446,7 @@ async def analyze_relationships(
 @router.get("/relationships/{entity_id}", response_model=dict[str, Any])
 async def get_entity_relationships(
     entity_id: str,
+    http_request: Request,
     relation_type: Optional[str] = None,
     min_strength: float = 0.0,
 ) -> dict[str, Any]:
@@ -300,15 +455,16 @@ async def get_entity_relationships(
     Returns relationships filtered by type and minimum strength, sorted by
     relationship strength score.
     """
+    mapper = _stores_for(http_request, write=False).mapper
     try:
         rel_type = RelationType(relation_type) if relation_type else None
 
-        relationships = relationship_mapper.get_entity_relationships(
+        relationships = mapper.get_entity_relationships(
             entity_id=entity_id, relation_type=rel_type, min_strength=min_strength
         )
 
         # Get co-occurring entities
-        co_occurring = relationship_mapper.get_co_occurring_entities(entity_id)
+        co_occurring = mapper.get_co_occurring_entities(entity_id)
 
         return {
             "entity_id": entity_id,
@@ -325,16 +481,17 @@ async def get_entity_relationships(
 
 
 @router.get("/relationships:network", response_model=dict[str, Any])
-async def get_relationship_network() -> dict[str, Any]:
+async def get_relationship_network(http_request: Request) -> dict[str, Any]:
     """Get complete relationship network analysis.
 
     Returns comprehensive network analysis including entities, relationships,
     clusters, central entities, and network density metrics.
     """
+    mapper = _stores_for(http_request, write=False).mapper
     try:
-        network = relationship_mapper.analyze_network()
-        viz_data = relationship_mapper.export_for_visualization()
-        stats = relationship_mapper.get_relationship_statistics()
+        network = mapper.analyze_network()
+        viz_data = mapper.export_for_visualization()
+        stats = mapper.get_relationship_statistics()
 
         return {
             "network": network.model_dump(),
