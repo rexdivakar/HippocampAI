@@ -258,3 +258,110 @@ def test_offline_update_with_datetime_expiry_can_be_queued(tmp_path: Any) -> Non
 
     pending = offline.queue.get_pending()
     assert pending[0].data["expires_at"] == expires.isoformat()
+
+
+def test_remember_replay_reuses_the_queue_row_id_across_retries(tmp_path: Any) -> None:
+    client, queue, sync = _setup(tmp_path)
+    attempts = {"n": 0}
+    original = client.remember
+
+    def crash_once(**kwargs: Any) -> dict[str, Any]:
+        attempts["n"] += 1
+        result = original(**kwargs)
+        if attempts["n"] == 1:
+            # The backend stored it, then the reply was lost.
+            raise ConnectionError("lost reply")
+        return result
+
+    client.remember = crash_once  # type: ignore[method-assign]
+    op_id = queue.enqueue(OperationType.REMEMBER, "alice", {"text": "note"})
+
+    sync.sync()
+    sync.sync()
+
+    assert [call["request_id"] for call in client.remembered] == [op_id, op_id]
+
+
+def test_client_without_request_id_is_called_as_before(tmp_path: Any) -> None:
+    class OldClient:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        def remember(
+            self,
+            text: str,
+            user_id: str,
+            session_id: Optional[str] = None,
+            type: str = "fact",
+            importance: Optional[float] = None,
+            tags: Optional[list[str]] = None,
+        ) -> dict[str, Any]:
+            self.calls.append({"text": text, "user_id": user_id})
+            return {}
+
+    client = OldClient()
+    queue = OfflineQueue(str(tmp_path / "queue.db"))
+    queue.enqueue(OperationType.REMEMBER, "alice", {"text": "note"})
+
+    stats = SyncManager(client, queue).sync()  # type: ignore[arg-type]
+
+    assert stats.successful == 1
+    assert client.calls == [{"text": "note", "user_id": "alice"}]
+
+
+def _bare_memory_client(stored: dict[str, Any]) -> Any:
+    from hippocampai.client import MemoryClient
+
+    client = MemoryClient.__new__(MemoryClient)
+    calls: list[dict[str, Any]] = []
+
+    def get_memory(memory_id: str, raise_on_error: bool = False) -> Any:
+        return stored.get(memory_id)
+
+    def remember_record(**kwargs: Any) -> Any:
+        from hippocampai.models.memory import Memory
+
+        calls.append(kwargs)
+        memory = Memory(
+            id=kwargs["memory_id"] or "random",
+            text=kwargs["text"],
+            user_id=kwargs["user_id"],
+            type="fact",
+        )
+        stored[memory.id] = memory
+        return memory
+
+    client.get_memory = get_memory  # type: ignore[method-assign]
+    client._remember_record = remember_record  # type: ignore[method-assign]
+    client._test_calls = calls  # type: ignore[attr-defined]
+    return client
+
+
+def test_remember_with_same_request_id_stores_once() -> None:
+    client = _bare_memory_client({})
+
+    first = client.remember("note", "alice", request_id="op-1")
+    second = client.remember("note", "alice", request_id="op-1")
+
+    assert first.id == second.id
+    assert len(client._test_calls) == 1
+
+
+def test_request_id_is_scoped_to_the_user() -> None:
+    client = _bare_memory_client({})
+
+    alice = client.remember("note", "alice", request_id="op-1")
+    bob = client.remember("note", "bob", request_id="op-1")
+
+    assert alice.id != bob.id
+    assert bob.user_id == "bob"
+    assert len(client._test_calls) == 2
+
+
+def test_remember_without_request_id_is_unchanged() -> None:
+    client = _bare_memory_client({})
+
+    client.remember("note", "alice")
+    client.remember("note", "alice")
+
+    assert [call["memory_id"] for call in client._test_calls] == [None, None]

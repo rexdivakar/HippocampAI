@@ -1,11 +1,12 @@
 """Sync manager for offline operations."""
 
+import inspect
 import logging
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 
 from hippocampai.offline.queue import OfflineQueue, OperationType, QueuedOperation
 
@@ -56,6 +57,7 @@ class SyncManager:
         # pending rows, so only one sync may run at a time or an operation is
         # replayed twice (for remember, that stores the memory twice).
         self._sync_lock = threading.Lock()
+        self._remember_takes_request_id: Optional[bool] = None
 
     def sync(self, batch_size: int = 50) -> SyncStats:
         """Sync pending operations to backend.
@@ -112,6 +114,24 @@ class SyncManager:
         )
         return stats
 
+    def _request_id_kwargs(self, op_id: str) -> dict[str, str]:
+        """Pass the queue row id as ``request_id`` when the client takes one.
+
+        The row id stays the same across retries, so a replay after a crash
+        (the backend stored the memory but the row was never marked done)
+        finds that memory instead of storing it again. Clients whose
+        ``remember`` has no ``request_id`` are called as before.
+        """
+        if self._remember_takes_request_id is None:
+            try:
+                params = inspect.signature(self.client.remember).parameters
+            except (TypeError, ValueError):
+                params = {}  # type: ignore[assignment]
+            self._remember_takes_request_id = "request_id" in params or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        return {"request_id": op_id} if self._remember_takes_request_id else {}
+
     def _execute_operation(self, op: QueuedOperation) -> Any:
         """Execute a queued operation."""
         if op.operation == OperationType.REMEMBER:
@@ -124,6 +144,7 @@ class SyncManager:
                 importance=op.data.get("importance"),
                 tags=op.data.get("tags", []),
                 **extra,
+                **self._request_id_kwargs(op.id),
             )
         elif op.operation == OperationType.UPDATE:
             expires_at = op.data.get("expires_at")

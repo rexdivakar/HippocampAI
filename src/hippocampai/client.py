@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import numpy as np
 
@@ -1359,8 +1359,25 @@ class MemoryClient:
         visibility: Optional[str] = None,
         auto_resolve_conflicts: bool = False,
         resolution_strategy: str = "temporal",
+        *,
+        request_id: Optional[str] = None,
     ) -> Memory:
-        """Store a memory. See ``_remember_record`` for full options."""
+        """Store a memory. See ``_remember_record`` for full options.
+
+        ``request_id`` makes the call safe to retry: the memory gets an id
+        derived from ``user_id`` and ``request_id``, and a later call with the
+        same pair returns the memory the first call stored instead of storing a
+        second copy (for example when a queued offline save is replayed after a
+        crash that happened before it was marked done).
+        """
+        memory_id: Optional[str] = None
+        if request_id is not None:
+            memory_id = str(uuid5(NAMESPACE_URL, f"hippocampai-remember:{user_id}:{request_id}"))
+            existing = self.get_memory(memory_id, raise_on_error=True)
+            if existing is not None:
+                if existing.user_id != user_id:
+                    raise ValueError(f"Memory {memory_id} belongs to another user")
+                return existing
         return self._remember_record(
             text=text,
             user_id=user_id,
@@ -1374,6 +1391,7 @@ class MemoryClient:
             visibility=visibility,
             auto_resolve_conflicts=auto_resolve_conflicts,
             resolution_strategy=resolution_strategy,
+            memory_id=memory_id,
         )
 
     def _remember_record(
