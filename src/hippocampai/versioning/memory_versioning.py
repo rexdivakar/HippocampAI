@@ -2,6 +2,7 @@
 
 import difflib
 import logging
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -86,6 +87,9 @@ class MemoryVersionControl:
         self.max_versions = max_versions_per_memory
         self._versions: dict[str, list[MemoryVersion]] = {}  # memory_id -> versions
         self._audit_trail: list[AuditEntry] = []
+        # Numbering a version and storing it must happen together, or two
+        # saves at the same moment can read the same highest number.
+        self._versions_lock = threading.RLock()
 
     def create_version(
         self,
@@ -106,25 +110,28 @@ class MemoryVersionControl:
         Returns:
             MemoryVersion object
         """
-        if memory_id not in self._versions:
-            self._versions[memory_id] = []
+        with self._versions_lock:
+            existing = self._versions.setdefault(memory_id, [])
 
-        version_number = len(self._versions[memory_id]) + 1
-        version = MemoryVersion(
-            version_id=str(uuid4()),
-            memory_id=memory_id,
-            version_number=version_number,
-            data=data.copy(),
-            created_at=datetime.now(timezone.utc),
-            created_by=created_by,
-            change_summary=change_summary,
-        )
+            # Number from the highest kept version, not the list length: once
+            # old versions are trimmed the length stops growing, and every new
+            # version would get the same number.
+            version_number = max((v.version_number for v in existing), default=0) + 1
+            version = MemoryVersion(
+                version_id=str(uuid4()),
+                memory_id=memory_id,
+                version_number=version_number,
+                data=data.copy(),
+                created_at=datetime.now(timezone.utc),
+                created_by=created_by,
+                change_summary=change_summary,
+            )
 
-        self._versions[memory_id].append(version)
+            existing.append(version)
 
-        # Trim old versions if needed
-        if len(self._versions[memory_id]) > self.max_versions:
-            self._versions[memory_id] = self._versions[memory_id][-self.max_versions :]
+            # Trim old versions if needed
+            if len(existing) > self.max_versions:
+                self._versions[memory_id] = existing[-self.max_versions :]
 
         logger.debug(f"Created version {version_number} for memory {memory_id}")
         return version
@@ -166,7 +173,8 @@ class MemoryVersionControl:
         Audit trail entries remain (without memory text) so deletions stay
         accountable without retaining the forgotten payload itself.
         """
-        versions = self._versions.pop(memory_id, [])
+        with self._versions_lock:
+            versions = self._versions.pop(memory_id, [])
         return len(versions)
 
     def compare_versions(
