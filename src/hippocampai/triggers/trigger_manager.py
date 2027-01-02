@@ -2,16 +2,27 @@
 
 import ipaddress
 import logging
+import math
 import os
 import re
 import socket
+import threading
+from collections import deque
 from datetime import datetime, timezone
 from enum import Enum
+from functools import lru_cache
 from typing import Any, Optional
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
+
+try:
+    # The ``regex`` engine takes a per-match timeout, which ``re`` can't. It is
+    # already installed with ``transformers``, a core dependency.
+    import regex as _bounded_regex
+except ImportError:  # pragma: no cover - only without transformers
+    _bounded_regex = None
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +201,137 @@ class TriggerCondition(BaseModel):
     value: Any
 
 
+CONDITION_OPERATORS = frozenset({"eq", "gt", "lt", "contains", "matches"})
+MAX_PATTERN_LENGTH = 512
+# Fires kept per trigger, so one busy trigger can't push out another's history.
+MAX_FIRE_HISTORY = 1_000
+# Only this much of a field is searched by a "matches" condition.
+MAX_MATCH_TEXT = 10_000
+# Hard limit on one "matches" search. A search that runs longer counts as no
+# match, so one user's pattern can't hold up the worker that runs everyone's
+# triggers.
+MATCH_TIMEOUT_SECONDS = 0.05
+# Per user, so one user can't use up the shared process: triggers they may
+# register, and fires kept across all their triggers (oldest dropped first).
+MAX_TRIGGERS_PER_USER = 100
+MAX_USER_FIRE_HISTORY = 5_000
+
+
+@lru_cache(maxsize=1024)
+def _compile_pattern(pattern: str) -> Any:
+    """Compile a "matches" pattern with the bounded engine (cached)."""
+    if _bounded_regex is None:
+        raise ValueError(
+            "'matches' conditions need the 'regex' package, which runs each match with a time limit"
+        )
+    try:
+        return _bounded_regex.compile(pattern)
+    except _bounded_regex.error as exc:
+        raise ValueError(f"Invalid regular expression: {exc}") from exc
+
+
+def _bounded_search(pattern: str, text: str) -> bool:
+    """Search ``text`` for ``pattern`` within MATCH_TIMEOUT_SECONDS; no match on timeout."""
+    try:
+        compiled = _compile_pattern(pattern)
+    except ValueError:
+        return False
+    try:
+        return compiled.search(text[:MAX_MATCH_TEXT], timeout=MATCH_TIMEOUT_SECONDS) is not None
+    except TimeoutError:
+        logger.warning(
+            "A 'matches' condition took longer than %ss and counts as no match",
+            MATCH_TIMEOUT_SECONDS,
+        )
+        return False
+
+
+def _as_number(value: Any) -> Optional[float]:
+    """``value`` as a finite float, or None if it isn't a number."""
+    if value is None or isinstance(value, (bool, list, dict, set, tuple)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def validate_conditions(conditions: list[TriggerCondition]) -> None:
+    """Reject conditions that could never be evaluated, at registration time."""
+    for condition in conditions:
+        if condition.operator not in CONDITION_OPERATORS:
+            raise ValueError(
+                f"Unknown condition operator {condition.operator!r}; "
+                f"expected one of {sorted(CONDITION_OPERATORS)}"
+            )
+        if condition.operator == "eq" and condition.value is None:
+            raise ValueError(
+                f"Condition on {condition.field!r} with 'eq' needs a value; a missing field never matches"
+            )
+        if condition.operator in ("gt", "lt") and _as_number(condition.value) is None:
+            raise ValueError(
+                f"Condition on {condition.field!r} with {condition.operator!r} needs a number, "
+                f"got {condition.value!r}"
+            )
+        if condition.operator == "matches":
+            if not isinstance(condition.value, str):
+                raise ValueError("A 'matches' condition needs a regular expression string")
+            if len(condition.value) > MAX_PATTERN_LENGTH:
+                raise ValueError(
+                    f"Regular expression is longer than {MAX_PATTERN_LENGTH} characters"
+                )
+            try:
+                re.compile(condition.value)
+            except re.error as exc:
+                raise ValueError(f"Invalid regular expression: {exc}") from exc
+            # Evaluation uses the bounded engine, so it must accept the pattern too.
+            _compile_pattern(condition.value)
+            if _has_nested_repeat(condition.value):
+                raise ValueError(
+                    "Regular expression repeats a group that itself repeats (like (a+)+), "
+                    "which can take exponential time to match"
+                )
+
+
+def _has_nested_repeat(pattern: str) -> bool:
+    """True if a repeated group contains another repeat, the usual shape of
+    catastrophic backtracking such as ``(a+)+`` or ``(a|a*)*``."""
+    try:
+        from re import _parser as sre_parse  # type: ignore[attr-defined]
+    except ImportError:  # Python < 3.11
+        import sre_parse  # type: ignore[no-redef]
+
+    repeat_ops = {sre_parse.MAX_REPEAT, sre_parse.MIN_REPEAT}
+    possessive = getattr(sre_parse, "POSSESSIVE_REPEAT", None)
+    if possessive is not None:
+        repeat_ops.add(possessive)
+
+    def walk(items: Any, inside_repeat: bool) -> bool:
+        for op, arg in items:
+            if op in repeat_ops:
+                low, high, sub = arg
+                if inside_repeat and low != high:
+                    return True
+                if walk(sub, inside_repeat or high > 1):
+                    return True
+            elif op == sre_parse.SUBPATTERN:
+                if walk(arg[-1], inside_repeat):
+                    return True
+            elif op == sre_parse.BRANCH:
+                if any(walk(branch, inside_repeat) for branch in arg[1]):
+                    return True
+            elif op in (sre_parse.ASSERT, sre_parse.ASSERT_NOT):
+                if walk(arg[1], inside_repeat):
+                    return True
+        return False
+
+    try:
+        return walk(sre_parse.parse(pattern), False)
+    except Exception:  # noqa: BLE001 - re.compile already accepted it
+        return False
+
+
 class TriggerFire(BaseModel):
     """Record of a trigger firing."""
 
@@ -222,7 +364,15 @@ class TriggerManager:
     def __init__(self, webhook_timeout: int = 10) -> None:
         self.webhook_timeout = webhook_timeout
         self._triggers: dict[str, Trigger] = {}  # trigger_id -> Trigger
-        self._fire_history: list[TriggerFire] = []
+        # Kept in memory only, so capped per trigger and per user: every
+        # matching event adds one entry, and one trigger or user mustn't push
+        # out another user's history.
+        self._fire_history: dict[str, deque[TriggerFire]] = {}
+        self._user_fire_count: dict[str, int] = {}
+        # One lock for the registry and the history, so registering, removing
+        # and firing at the same time never leaves history without a trigger.
+        self._lock = threading.RLock()
+        self._history_lock = self._lock  # kept for callers of the old name
 
     def register_trigger(self, trigger: Trigger) -> Trigger:
         """Register a new trigger.
@@ -232,10 +382,25 @@ class TriggerManager:
 
         Returns:
             The registered Trigger.
+
+        Raises:
+            ValueError: if the webhook or a condition is invalid, or the user
+                already has ``MAX_TRIGGERS_PER_USER`` triggers.
         """
         if trigger.action == TriggerAction.WEBHOOK:
             validate_webhook_url(str(trigger.action_config.get("url") or ""))
-        self._triggers[trigger.id] = trigger
+        validate_conditions(trigger.conditions)
+        with self._lock:
+            owned = sum(
+                1
+                for existing in self._triggers.values()
+                if existing.user_id == trigger.user_id and existing.id != trigger.id
+            )
+            if owned >= MAX_TRIGGERS_PER_USER:
+                raise ValueError(
+                    f"A user can have at most {MAX_TRIGGERS_PER_USER} triggers; remove one first"
+                )
+            self._triggers[trigger.id] = trigger
         logger.info(
             f"Registered trigger '{trigger.name}' (id={trigger.id}) "
             f"for event={trigger.event.value}, user={trigger.user_id}"
@@ -252,17 +417,28 @@ class TriggerManager:
         Returns:
             True if removed, False if not found or unauthorized.
         """
-        trigger = self._triggers.get(trigger_id)
-        if trigger is None:
-            return False
-        if trigger.user_id != user_id:
-            logger.warning(
-                f"User {user_id} tried to remove trigger {trigger_id} owned by {trigger.user_id}"
-            )
-            return False
-        del self._triggers[trigger_id]
+        with self._lock:
+            trigger = self._triggers.get(trigger_id)
+            if trigger is None:
+                return False
+            if trigger.user_id != user_id:
+                logger.warning(
+                    f"User {user_id} tried to remove trigger {trigger_id} owned by {trigger.user_id}"
+                )
+                return False
+            del self._triggers[trigger_id]
+            dropped = self._fire_history.pop(trigger_id, None)
+            if dropped:
+                self._forget_fires(trigger.user_id, len(dropped))
         logger.info(f"Removed trigger {trigger_id}")
         return True
+
+    def _forget_fires(self, user_id: str, count: int) -> None:
+        left = self._user_fire_count.get(user_id, 0) - count
+        if left > 0:
+            self._user_fire_count[user_id] = left
+        else:
+            self._user_fire_count.pop(user_id, None)
 
     def list_triggers(self, user_id: str) -> list[Trigger]:
         """List all triggers for a user.
@@ -273,15 +449,18 @@ class TriggerManager:
         Returns:
             List of Trigger objects.
         """
-        return [t for t in self._triggers.values() if t.user_id == user_id]
+        with self._lock:
+            return [t for t in self._triggers.values() if t.user_id == user_id]
 
     def get_trigger(self, trigger_id: str) -> Optional[Trigger]:
         """Get a trigger by ID."""
-        return self._triggers.get(trigger_id)
+        with self._lock:
+            return self._triggers.get(trigger_id)
 
     def get_fire_history(self, trigger_id: str, limit: int = 50) -> list[TriggerFire]:
         """Get fire history for a trigger."""
-        history = [f for f in self._fire_history if f.trigger_id == trigger_id]
+        with self._lock:
+            history = list(self._fire_history.get(trigger_id, ()))
         history.sort(key=lambda f: f.fired_at, reverse=True)
         return history[:limit]
 
@@ -302,14 +481,27 @@ class TriggerManager:
             List of TriggerFire records for triggers that matched and fired.
         """
         fires: list[TriggerFire] = []
-        user_triggers = [
-            t
-            for t in self._triggers.values()
-            if t.user_id == user_id and t.enabled and t.event == event
-        ]
+        # Take a snapshot, so a trigger registered or removed meanwhile can't
+        # change the dict while it is read.
+        with self._lock:
+            user_triggers = [
+                t
+                for t in self._triggers.values()
+                if t.user_id == user_id and t.enabled and t.event == event
+            ]
 
         for trigger in user_triggers:
-            if self._check_conditions(trigger.conditions, memory_data):
+            # One trigger's bad condition must not stop the user's other triggers.
+            try:
+                matched = self._check_conditions(trigger.conditions, memory_data)
+            except Exception as exc:
+                logger.warning(f"Skipping trigger {trigger.id}: condition check failed: {exc}")
+                continue
+            if matched:
+                with self._lock:
+                    still_registered = self._triggers.get(trigger.id) is trigger
+                if not still_registered:
+                    continue  # removed while the others ran
                 fire = self._fire_trigger(trigger, event, memory_data)
                 fires.append(fire)
 
@@ -337,16 +529,19 @@ class TriggerManager:
 
         if operator == "eq":
             return field_value == expected
-        if operator == "gt":
-            return float(field_value) > float(expected)
-        if operator == "lt":
-            return float(field_value) < float(expected)
+        if operator in ("gt", "lt"):
+            # A field that isn't a number (text, tags) simply doesn't match.
+            left = _as_number(field_value)
+            right = _as_number(expected)
+            if left is None or right is None:
+                return False
+            return left > right if operator == "gt" else left < right
         if operator == "contains":
             if isinstance(field_value, list):
                 return expected in field_value
             return str(expected) in str(field_value)
         if operator == "matches":
-            return bool(re.search(str(expected), str(field_value)))
+            return _bounded_search(str(expected), str(field_value))
 
         logger.warning(f"Unknown operator: {operator}")
         return False
@@ -374,16 +569,47 @@ class TriggerManager:
             error = str(e)
             logger.error(f"Trigger {trigger.id} fire failed: {e}")
 
-        trigger.fired_count += 1
-        fire = TriggerFire(
-            trigger_id=trigger.id,
-            memory_id=memory_id,
-            event=event,
-            success=success,
-            error=error,
-        )
-        self._fire_history.append(fire)
+        with self._lock:
+            # Timestamp and append together, so the history stays in time order.
+            fire = TriggerFire(
+                trigger_id=trigger.id,
+                memory_id=memory_id,
+                event=event,
+                success=success,
+                error=error,
+            )
+            if self._triggers.get(trigger.id) is not trigger:
+                # Removed while its action ran: keep no history for it.
+                return fire
+            trigger.fired_count += 1
+            self._record_fire(trigger, fire)
         return fire
+
+    def _record_fire(self, trigger: Trigger, fire: TriggerFire) -> None:
+        """Append a fire, keeping both the per-trigger and per-user caps. Lock held."""
+        history = self._fire_history.get(trigger.id)
+        if history is None:
+            history = deque()
+            self._fire_history[trigger.id] = history
+        history.append(fire)
+        count = self._user_fire_count.get(trigger.user_id, 0) + 1
+        if len(history) > MAX_FIRE_HISTORY:
+            history.popleft()
+            count -= 1
+        while count > MAX_USER_FIRE_HISTORY:
+            # Drop this user's oldest fire, from whichever of their triggers has it.
+            oldest: Optional[deque[TriggerFire]] = None
+            for trigger_id, fires in self._fire_history.items():
+                owner = self._triggers.get(trigger_id)
+                if not fires or owner is None or owner.user_id != trigger.user_id:
+                    continue
+                if oldest is None or fires[0].fired_at < oldest[0].fired_at:
+                    oldest = fires
+            if oldest is None:
+                break
+            oldest.popleft()
+            count -= 1
+        self._user_fire_count[trigger.user_id] = count
 
     @staticmethod
     def _fire_log(
