@@ -392,6 +392,7 @@ class MemoryImporter:
                     "confidence": snapshot.get("confidence"),
                     "raise_on_error": True,
                     "replace_metadata": True,
+                    "expected_owner": snapshot_owner,
                 },
             )
             if updated is None:
@@ -483,14 +484,20 @@ class MemoryImporter:
         if options.dry_run:
             return "imported", None, None
         write_lock = getattr(self.client, "write_lock", None)
-        if options.preserve_ids and callable(write_lock):
-            # Hold a lock on the preserved id from the owner check to the write,
-            # so two imports of the same id (for different users, on any machine
-            # sharing the Qdrant server) can't both pass the check and then
-            # overwrite each other.
+        if options.preserve_ids and callable(write_lock) and not self._client_enforces_id_owner():
+            # A client without its own check: hold a lock on the preserved id
+            # from the owner check to the write, so two imports of the same id
+            # can't both pass the check and then overwrite each other.
+            # MemoryClient does this itself, under the owner's lock and then the
+            # id's lock, right at the write; taking the id lock here as well
+            # would lock it twice.
             with write_lock(self._preserved_id_lock_key(record.id)):
                 return self._import_record_unlocked(record, options, stats)
         return self._import_record_unlocked(record, options, stats)
+
+    def _client_enforces_id_owner(self) -> bool:
+        """True when the client checks preserved-id owners itself at the write."""
+        return callable(getattr(self.client, "_require_id_owner", None))
 
     # A fixed number of lock keys, so the lock collection doesn't grow by one
     # point for every imported id
@@ -554,6 +561,7 @@ class MemoryImporter:
                         "confidence": record.confidence,
                         "raise_on_error": True,
                         "replace_metadata": True,
+                        "expected_owner": str(record.user_id),
                     },
                 )
                 if updated is None:
@@ -584,6 +592,7 @@ class MemoryImporter:
                     "confidence": record.confidence,
                     "raise_on_error": True,
                     "replace_metadata": True,
+                    "expected_owner": str(record.user_id),
                 },
             )
             if updated is None:
