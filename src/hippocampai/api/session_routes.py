@@ -397,14 +397,22 @@ async def legacy_restore_report(record_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Soft delete record not found")
     if not record.session_id:
         raise HTTPException(status_code=400, detail="Record has no session_id")
-    candidates = _legacy_restore_candidates(record.session_id, record.user_id)
+    candidates = _legacy_restore_candidates(record.session_id, None)
+    for candidate in candidates:
+        candidate["seconds_from_record"] = _seconds_apart(
+            candidate["deleted_at"], record.deleted_at
+        )
     return {
         "record_id": record.id,
         "session_id": record.session_id,
         "user_id": record.user_id,
         "record_deleted_at": record.deleted_at,
         "read_only": True,
-        "candidates": candidates,
+        # The record's own owner: hidden by the old code or deleted on their own.
+        "candidates": [c for c in candidates if c["user_id"] == record.user_id],
+        # Other owners of the same session id that the old session-only code may
+        # have hidden by mistake. Close seconds_from_record values are the likely ones.
+        "other_owner_candidates": [c for c in candidates if c["user_id"] != record.user_id],
     }
 
 
@@ -545,21 +553,20 @@ def _owner_lock(client: Any, user_id: str) -> WriteLock:
 
 
 def _session_pages(
-    client: Any, collection: str, session_id: str, user_id: str
+    client: Any, collection: str, session_id: str, user_id: Optional[str]
 ) -> Iterator[list[Any]]:
     """One user's session points, a scroll page at a time.
 
     Pages are handled one by one so a large session never has to fit in memory
-    or in a single Qdrant request.
+    or in a single Qdrant request. ``user_id=None`` is only for the read-only
+    legacy report, which has to look across owners.
     """
     from qdrant_client.models import FieldCondition, Filter, MatchValue
 
-    session_filter = Filter(
-        must=[
-            FieldCondition(key="session_id", match=MatchValue(value=session_id)),
-            FieldCondition(key="user_id", match=MatchValue(value=user_id)),
-        ]
-    )
+    conditions: list[Any] = [FieldCondition(key="session_id", match=MatchValue(value=session_id))]
+    if user_id is not None:
+        conditions.append(FieldCondition(key="user_id", match=MatchValue(value=user_id)))
+    session_filter = Filter(must=conditions)
     offset = None
     while True:
         page, offset = client.scroll(
@@ -689,15 +696,16 @@ async def _restore_qdrant_memories(
 
 
 def _legacy_restore_candidates(
-    session_id: str, user_id: str, client: Optional[Any] = None
+    session_id: str, user_id: Optional[str], client: Optional[Any] = None
 ) -> list[dict[str, Any]]:
-    """Hidden points in one user's session that carry no deletion id. Read-only.
+    """Hidden points in a session that carry no deletion id. Read-only.
 
     Code older than the deletion ids marked a session delete only with
     ``is_deleted`` and ``deleted_at``, and also hid other users' memories that
     shared the session id. Those points can't be told apart from
     memories deleted on their own, so nothing restores them automatically. This
-    lists them with what is known about each, for an admin to review.
+    lists them with what is known about each, for an admin to review. With
+    ``user_id=None`` it covers every owner of that session id.
     """
     client = client or _qdrant_client()
     candidates: list[dict[str, Any]] = []
@@ -716,9 +724,24 @@ def _legacy_restore_candidates(
                     {
                         "memory_id": str(point.id),
                         "collection": collection,
+                        "user_id": payload.get("user_id"),
                         # A session delete wrote deleted_at; a single-memory
                         # delete doesn't, but a later one keeps an earlier value.
                         "deleted_at": payload.get("deleted_at"),
                     }
                 )
     return candidates
+
+
+def _seconds_apart(value: Any, reference: Any) -> Optional[float]:
+    """Seconds between a stored deleted_at and the record's time, if both parse."""
+    if not value or not isinstance(reference, datetime):
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    if (parsed.tzinfo is None) != (reference.tzinfo is None):
+        parsed = parsed.replace(tzinfo=None)
+        reference = reference.replace(tzinfo=None)
+    return abs((parsed - reference).total_seconds())

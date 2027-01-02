@@ -216,7 +216,26 @@ def test_legacy_rows_stay_hidden_and_are_only_reported(
     assert report["read_only"] is True
     assert [c["memory_id"] for c in report["candidates"]] == ["2"]
     assert report["candidates"][0]["deleted_at"] == "2026-12-01T10:00:00"
+    assert report["other_owner_candidates"] == []
     assert _hidden(qdrant, 2)  # the report changed nothing
+
+
+def test_legacy_report_lists_other_owners_the_old_code_may_have_hidden(
+    qdrant: QdrantClient, store: UserStore
+) -> None:
+    store.create_session(Session(session_id="default", user_id="alice"))
+    record = _delete_route("default")
+    when = record.deleted_at.isoformat()
+    _add(qdrant, 7, "bob", "default", is_deleted=True, deleted_at=when)
+    _add(qdrant, 8, "carol", "default")  # not hidden: not listed
+    _add(qdrant, 9, "dave", "other", is_deleted=True, deleted_at=when)  # other session
+
+    report = _run(session_routes.legacy_restore_report(record.id))
+
+    others = report["other_owner_candidates"]
+    assert [(c["memory_id"], c["user_id"]) for c in others] == [("7", "bob")]
+    assert others[0]["seconds_from_record"] == 0
+    assert _hidden(qdrant, 7)  # read-only
 
 
 # -- failures and retries ------------------------------------------------------------
