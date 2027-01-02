@@ -92,6 +92,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Payload key set on memories hidden by an admin session soft delete
+# (api/session_routes.py). Only marked memories come back on a session restore.
+SESSION_SOFT_DELETE_MARK = "session_soft_deleted"
+
 PresetType = Literal["local", "cloud", "production", "development"]
 _CACHE_CONTENT_FIELDS = (
     "text",
@@ -3614,8 +3618,12 @@ class MemoryClient:
             payload = point.get("payload") or {}
             if payload.get("user_id") != user_id:
                 return False
+            # Clearing the session soft-delete mark keeps a later session restore
+            # from bringing back a memory the user deleted on its own.
             if not self.qdrant.update(
-                collection_name=collection, id=memory_id, payload={"is_deleted": True}
+                collection_name=collection,
+                id=memory_id,
+                payload={"is_deleted": True, SESSION_SOFT_DELETE_MARK: False},
             ):
                 return False
             self.kv_store.delete_memory(memory_id)
