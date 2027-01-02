@@ -21,7 +21,7 @@ class _Client:
     def update_memory(self, **kwargs: Any) -> Memory:
         self.calls.append(kwargs)
         memory = self.memories[kwargs["memory_id"]]
-        memory.metadata = kwargs["metadata"]
+        memory.metadata = {**memory.metadata, **kwargs["metadata"]}  # merges, like the client
         return memory
 
 
@@ -68,7 +68,8 @@ def test_each_untagged_memory_lands_in_its_tier() -> None:
     assert _tier(client, "fresh") is None  # still hot, nothing to write
     assert _tier(client, "warm") == StorageTier.WARM.value
     assert _tier(client, "cold") == StorageTier.COLD.value
-    assert (stats.hot_to_warm, stats.warm_to_cold) == (1, 1)
+    # Each boundary crossed is counted: both moves leave hot, one also passes warm.
+    assert (stats.hot_to_warm, stats.warm_to_cold, stats.cold_to_frozen) == (2, 1, 0)
 
 
 def test_untagged_memory_inside_its_retention_bonus_is_not_counted_as_promoted() -> None:
@@ -112,3 +113,73 @@ def test_naive_last_accessed_timestamp_is_read_as_utc() -> None:
 
     assert stats.errors == []
     assert _tier(client, "old") == StorageTier.FROZEN.value
+
+
+def test_recent_access_on_the_stored_record_keeps_a_memory_hot() -> None:
+    # track_memory_access() writes last_accessed_at on the stored payload,
+    # which the Memory model returned by get_memories() doesn't carry.
+    memory = _memory("used", days_old=500)
+    client = _Client([memory])
+    now = datetime.now(timezone.utc).isoformat()
+
+    class _Store:
+        def get(self, collection: str, memory_id: str) -> dict[str, Any]:
+            return {"payload": {"id": memory_id, "last_accessed_at": now}}
+
+    class _Config:
+        collection_facts = "facts"
+        collection_prefs = "prefs"
+
+    client.qdrant = _Store()  # type: ignore[attr-defined]
+    client.config = _Config()  # type: ignore[attr-defined]
+
+    stats = TieredStorageManager(client).migrate_tiers("alice")
+
+    assert stats.errors == []
+    assert client.calls == []
+    assert stats.cold_to_frozen == 0
+
+
+def test_failed_update_is_an_error_not_a_demotion() -> None:
+    client = _Client([_memory("old", days_old=500)])
+    client.update_memory = lambda **kwargs: None  # type: ignore[method-assign]
+
+    stats = TieredStorageManager(client).migrate_tiers("alice")
+
+    assert (stats.hot_to_warm, stats.warm_to_cold, stats.cold_to_frozen) == (0, 0, 0)
+    assert any("old" in err for err in stats.errors)
+
+
+def test_hot_to_frozen_counts_every_boundary() -> None:
+    client = _Client([_memory("old", days_old=500)])
+
+    stats = TieredStorageManager(client).migrate_tiers("alice")
+
+    assert (stats.hot_to_warm, stats.warm_to_cold, stats.cold_to_frozen) == (1, 1, 1)
+
+
+def test_only_tier_keys_are_written_and_errors_raise() -> None:
+    client = _Client([_memory("old", days_old=500, metadata={"source": "chat"})])
+
+    TieredStorageManager(client).migrate_tiers("alice")
+
+    (call,) = client.calls
+    assert call["raise_on_error"] is True
+    assert "source" not in call["metadata"]  # stale copy isn't written back
+    assert call["metadata"]["storage_tier"] == StorageTier.FROZEN.value
+
+
+def test_existing_original_length_is_kept() -> None:
+    memory = _memory(
+        "shortened",
+        days_old=500,
+        metadata={"compression_level": "moderate", "original_length": 900},
+    )
+    client = _Client([memory])
+    manager = TieredStorageManager(client)
+
+    manager.migrate_tiers("alice")
+
+    assert client.memories["shortened"].metadata["original_length"] == 900
+    assert "original_length" not in client.calls[0]["metadata"]
+    assert manager._compressed_store["shortened"].original_length == 900
