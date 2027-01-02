@@ -322,7 +322,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return None
 
         actor = str(key_data["user_id"])
-        mutating = request.method.upper() not in {"GET", "HEAD", "OPTIONS"}
         required_scope = self._required_scope(request)
         if required_scope not in (key_data.get("scopes") or []):
             return JSONResponse(
@@ -340,16 +339,19 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if "user_id" in request.path_params:
             declared.append(request.path_params["user_id"])
 
-        content_type = request.headers.get("content-type", "").lower()
-        if mutating and content_type.startswith("application/json"):
-            body = await request.body()
-            if body:
-                try:
-                    payload = json.loads(body)
-                except (ValueError, UnicodeError):
-                    payload = None
-                if payload is not None:
-                    declared.extend(self._declared_user_ids(payload))
+        # Scan any body that parses as JSON, whatever its Content-Type says.
+        # FastAPI also reads the body of application/*+json requests (e.g.
+        # application/merge-patch+json) and, in older releases, of requests
+        # with no Content-Type at all as JSON, so checking only
+        # "application/json" let those requests act for another user.
+        body = await request.body()
+        if body:
+            try:
+                payload = json.loads(body)
+            except (ValueError, UnicodeError):
+                payload = None
+            if payload is not None:
+                declared.extend(self._declared_user_ids(payload))
 
         for supplied in declared:
             if str(supplied) != actor:
