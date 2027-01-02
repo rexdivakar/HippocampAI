@@ -31,8 +31,19 @@ class ExportOptions:
     date_from: Optional[datetime] = None  # Export from this date
     date_to: Optional[datetime] = None  # Export until this date
     namespace: Optional[str] = None  # Export from specific namespace
-    anonymize: bool = False  # Remove PII before export
+    # Best-effort PII redaction and user_id pseudonymization, not a guarantee
+    # of anonymity: names, addresses, arbitrary metadata and embeddings can
+    # still identify a person. See anonymization_mode.
+    anonymize: bool = False
+    # "best_effort": redact text, tags, metadata and id fields.
+    # "strict": redact text; drop tags, metadata, session/agent ids, namespace
+    # and vectors; pseudonymize every user_id; requires a configured key.
+    anonymization_mode: str = "best_effort"
     encryption_key: Optional[str] = None  # Encrypt export file
+    # Secret for the user_id pseudonyms in anonymized exports (HMAC key).
+    # Falls back to HIPPOCAMPAI_EXPORT_PSEUDONYM_KEY, else a random key per
+    # exporter, in which case erasure by user_id is not supported for the file.
+    pseudonym_key: Optional[str] = None
 
 
 @dataclass

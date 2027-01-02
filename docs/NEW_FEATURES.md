@@ -116,10 +116,34 @@ options = ExportOptions(
     compress=True,
     include_vectors=False,
     filter_types=["fact", "preference"],
-    anonymize=True,  # Remove PII
+    anonymize=True,  # Best-effort PII redaction, see below
+    pseudonym_key=os.environ["EXPORT_PSEUDONYM_KEY"],
 )
 stats = exporter.export_jsonl("backup.jsonl.gz", user_id="alice", options=options)
 ```
+
+`anonymize=True` is best-effort redaction and pseudonymization, not a
+guarantee of anonymity. It redacts emails, SSNs and phone numbers (including
+international formats) in text, tags, id fields and metadata, and replaces a
+`user_id` that holds PII with a keyed pseudonym. Names, street addresses,
+arbitrary metadata and embeddings can still identify a person.
+
+- `anonymization_mode="strict"` keeps only the redacted text and basic fields:
+  tags, metadata, session and agent ids, namespace and vectors are dropped, and
+  every `user_id` is pseudonymized. It needs a configured key.
+- Pseudonym key: set `pseudonym_key` or `HIPPOCAMPAI_EXPORT_PSEUDONYM_KEY` and
+  keep it secret. Without one, a random key is used, and the export's header and
+  `stats.metadata["anonymization"]` say that erasure by `user_id` is not
+  supported for that file. The key itself is never written or logged.
+- Erasure: `forget_from_export(path, user_id=..., pseudonym_key=...)` removes the
+  user's records. If the file holds pseudonyms and no given key made them, it
+  raises `ErasureUnsupportedError` instead of reporting 0 removed. Erasure by
+  `memory_ids` needs no key.
+- Key rotation: each pseudonym starts with a short id of its key, so after
+  rotating, pass the old keys too (`pseudonym_key=[new_key, old_key]`) and keep
+  old keys until the exports made with them are deleted.
+- Exports made before this change kept `user_id` as it was, so erasure by the
+  original `user_id` works on them without a key.
 
 ### Import
 
