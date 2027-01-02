@@ -2,6 +2,7 @@
 
 import logging
 import threading
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Optional
 
 from hippocampai.offline.queue import OfflineQueue, OperationType
@@ -195,6 +196,11 @@ class OfflineClient:
         except Exception as e:
             logger.warning(f"Backend unavailable, queuing update: {e}")
 
+        queued_kwargs = dict(kwargs)
+        # The queue stores JSON, so keep a datetime expiry as ISO text; the sync
+        # turns it back into a datetime.
+        if isinstance(queued_kwargs.get("expires_at"), datetime):
+            queued_kwargs["expires_at"] = queued_kwargs["expires_at"].isoformat()
         self.queue.enqueue(
             operation=OperationType.UPDATE,
             user_id=user_id,
@@ -203,7 +209,7 @@ class OfflineClient:
                 "text": text,
                 "importance": importance,
                 "tags": tags,
-                **kwargs,
+                **queued_kwargs,
             },
         )
         return False

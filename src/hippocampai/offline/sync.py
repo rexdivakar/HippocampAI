@@ -1,8 +1,10 @@
 """Sync manager for offline operations."""
 
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from hippocampai.offline.queue import OfflineQueue, OperationType, QueuedOperation
@@ -11,6 +13,18 @@ if TYPE_CHECKING:
     from hippocampai.client import MemoryClient
 
 logger = logging.getLogger(__name__)
+
+# Optional remember() arguments that a queued operation may carry. They are
+# replayed as given so a memory stored offline ends up the same as one stored
+# online (same expiry, agent, run and visibility).
+_REMEMBER_OPTIONAL_ARGS = (
+    "ttl_days",
+    "agent_id",
+    "run_id",
+    "visibility",
+    "auto_resolve_conflicts",
+    "resolution_strategy",
+)
 
 
 @dataclass
@@ -37,6 +51,10 @@ class SyncManager:
     def __init__(self, client: "MemoryClient", queue: OfflineQueue):
         self.client = client
         self.queue = queue
+        # The background auto-sync thread and a manual sync() read the same
+        # pending rows, so only one sync may run at a time or an operation is
+        # replayed twice (for remember, that stores the memory twice).
+        self._sync_lock = threading.Lock()
 
     def sync(self, batch_size: int = 50) -> SyncStats:
         """Sync pending operations to backend.
@@ -47,6 +65,10 @@ class SyncManager:
         Returns:
             Sync statistics
         """
+        with self._sync_lock:
+            return self._sync_locked(batch_size)
+
+    def _sync_locked(self, batch_size: int) -> SyncStats:
         start_time = time.time()
         stats = SyncStats()
 
@@ -78,6 +100,7 @@ class SyncManager:
     def _execute_operation(self, op: QueuedOperation) -> Any:
         """Execute a queued operation."""
         if op.operation == OperationType.REMEMBER:
+            extra = {key: op.data[key] for key in _REMEMBER_OPTIONAL_ARGS if key in op.data}
             return self.client.remember(
                 text=op.data["text"],
                 user_id=op.user_id,
@@ -85,18 +108,36 @@ class SyncManager:
                 type=op.data.get("type", "fact"),
                 importance=op.data.get("importance"),
                 tags=op.data.get("tags", []),
+                **extra,
             )
         elif op.operation == OperationType.UPDATE:
-            return self.client.update_memory(
+            expires_at = op.data.get("expires_at")
+            if isinstance(expires_at, str):
+                expires_at = datetime.fromisoformat(expires_at)
+            updated = self.client.update_memory(
                 memory_id=op.data["memory_id"],
                 text=op.data.get("text"),
                 importance=op.data.get("importance"),
                 tags=op.data.get("tags"),
+                metadata=op.data.get("metadata"),
+                expires_at=expires_at,
+                confidence=op.data.get("confidence"),
+                raise_on_error=True,
             )
+            # update_memory returns None instead of raising when the memory is
+            # missing; don't mark that as done, so it is retried and then shows
+            # up as failed instead of silently vanishing from the queue.
+            if updated is None:
+                raise LookupError(f"Memory {op.data['memory_id']} was not updated")
+            return updated
         elif op.operation == OperationType.DELETE:
-            return self.client.delete_memory(
+            deleted = self.client.delete_memory(
                 op.data["memory_id"],
                 op.user_id,
+                raise_on_error=True,
             )
+            if not deleted:
+                raise LookupError(f"Memory {op.data['memory_id']} was not deleted")
+            return deleted
         else:
             raise ValueError(f"Unknown operation type: {op.operation}")
