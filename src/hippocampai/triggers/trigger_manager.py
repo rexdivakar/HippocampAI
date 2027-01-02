@@ -2,9 +2,11 @@
 
 import ipaddress
 import logging
+import math
 import os
 import re
 import socket
+from collections import deque
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional
@@ -190,6 +192,48 @@ class TriggerCondition(BaseModel):
     value: Any
 
 
+CONDITION_OPERATORS = frozenset({"eq", "gt", "lt", "contains", "matches"})
+MAX_PATTERN_LENGTH = 512
+MAX_FIRE_HISTORY = 10_000
+
+
+def _as_number(value: Any) -> Optional[float]:
+    """``value`` as a finite float, or None if it isn't a number."""
+    if value is None or isinstance(value, (list, dict, set, tuple)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def validate_conditions(conditions: list[TriggerCondition]) -> None:
+    """Reject conditions that could never be evaluated, at registration time."""
+    for condition in conditions:
+        if condition.operator not in CONDITION_OPERATORS:
+            raise ValueError(
+                f"Unknown condition operator {condition.operator!r}; "
+                f"expected one of {sorted(CONDITION_OPERATORS)}"
+            )
+        if condition.operator in ("gt", "lt") and _as_number(condition.value) is None:
+            raise ValueError(
+                f"Condition on {condition.field!r} with {condition.operator!r} needs a number, "
+                f"got {condition.value!r}"
+            )
+        if condition.operator == "matches":
+            if not isinstance(condition.value, str):
+                raise ValueError("A 'matches' condition needs a regular expression string")
+            if len(condition.value) > MAX_PATTERN_LENGTH:
+                raise ValueError(
+                    f"Regular expression is longer than {MAX_PATTERN_LENGTH} characters"
+                )
+            try:
+                re.compile(condition.value)
+            except re.error as exc:
+                raise ValueError(f"Invalid regular expression: {exc}") from exc
+
+
 class TriggerFire(BaseModel):
     """Record of a trigger firing."""
 
@@ -222,7 +266,8 @@ class TriggerManager:
     def __init__(self, webhook_timeout: int = 10) -> None:
         self.webhook_timeout = webhook_timeout
         self._triggers: dict[str, Trigger] = {}  # trigger_id -> Trigger
-        self._fire_history: list[TriggerFire] = []
+        # Kept in memory only, so cap it: every matching event adds one entry.
+        self._fire_history: deque[TriggerFire] = deque(maxlen=MAX_FIRE_HISTORY)
 
     def register_trigger(self, trigger: Trigger) -> Trigger:
         """Register a new trigger.
@@ -235,6 +280,7 @@ class TriggerManager:
         """
         if trigger.action == TriggerAction.WEBHOOK:
             validate_webhook_url(str(trigger.action_config.get("url") or ""))
+        validate_conditions(trigger.conditions)
         self._triggers[trigger.id] = trigger
         logger.info(
             f"Registered trigger '{trigger.name}' (id={trigger.id}) "
@@ -309,7 +355,13 @@ class TriggerManager:
         ]
 
         for trigger in user_triggers:
-            if self._check_conditions(trigger.conditions, memory_data):
+            # One trigger's bad condition must not stop the user's other triggers.
+            try:
+                matched = self._check_conditions(trigger.conditions, memory_data)
+            except Exception as exc:
+                logger.warning(f"Skipping trigger {trigger.id}: condition check failed: {exc}")
+                continue
+            if matched:
                 fire = self._fire_trigger(trigger, event, memory_data)
                 fires.append(fire)
 
@@ -337,16 +389,22 @@ class TriggerManager:
 
         if operator == "eq":
             return field_value == expected
-        if operator == "gt":
-            return float(field_value) > float(expected)
-        if operator == "lt":
-            return float(field_value) < float(expected)
+        if operator in ("gt", "lt"):
+            # A field that isn't a number (text, tags) simply doesn't match.
+            left = _as_number(field_value)
+            right = _as_number(expected)
+            if left is None or right is None:
+                return False
+            return left > right if operator == "gt" else left < right
         if operator == "contains":
             if isinstance(field_value, list):
                 return expected in field_value
             return str(expected) in str(field_value)
         if operator == "matches":
-            return bool(re.search(str(expected), str(field_value)))
+            try:
+                return bool(re.search(str(expected), str(field_value)))
+            except re.error:
+                return False
 
         logger.warning(f"Unknown operator: {operator}")
         return False
