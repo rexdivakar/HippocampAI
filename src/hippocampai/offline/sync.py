@@ -1,12 +1,11 @@
 """Sync manager for offline operations."""
 
-import inspect
 import logging
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from hippocampai.offline.queue import OfflineQueue, OperationType, QueuedOperation
 
@@ -57,7 +56,6 @@ class SyncManager:
         # pending rows, so only one sync may run at a time or an operation is
         # replayed twice (for remember, that stores the memory twice).
         self._sync_lock = threading.Lock()
-        self._remember_takes_request_id: Optional[bool] = None
 
     def sync(self, batch_size: int = 50) -> SyncStats:
         """Sync pending operations to backend.
@@ -114,38 +112,24 @@ class SyncManager:
         )
         return stats
 
-    def _request_id_kwargs(self, op_id: str) -> dict[str, str]:
-        """Pass the queue row id as ``request_id`` when the client takes one.
-
-        The row id stays the same across retries, so a replay after a crash
-        (the backend stored the memory but the row was never marked done)
-        finds that memory instead of storing it again. Clients whose
-        ``remember`` has no ``request_id`` are called as before.
-        """
-        if self._remember_takes_request_id is None:
-            try:
-                params = inspect.signature(self.client.remember).parameters
-            except (TypeError, ValueError):
-                params = {}  # type: ignore[assignment]
-            self._remember_takes_request_id = "request_id" in params or any(
-                p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
-            )
-        return {"request_id": op_id} if self._remember_takes_request_id else {}
-
     def _execute_operation(self, op: QueuedOperation) -> Any:
         """Execute a queued operation."""
         if op.operation == OperationType.REMEMBER:
-            extra = {key: op.data[key] for key in _REMEMBER_OPTIONAL_ARGS if key in op.data}
-            return self.client.remember(
-                text=op.data["text"],
-                user_id=op.user_id,
-                session_id=op.session_id,
-                type=op.data.get("type", "fact"),
-                importance=op.data.get("importance"),
-                tags=op.data.get("tags", []),
-                **extra,
-                **self._request_id_kwargs(op.id),
-            )
+            kwargs = {
+                "session_id": op.session_id,
+                "type": op.data.get("type", "fact"),
+                "importance": op.data.get("importance"),
+                "tags": op.data.get("tags", []),
+                **{key: op.data[key] for key in _REMEMBER_OPTIONAL_ARGS if key in op.data},
+            }
+            remember_once = getattr(self.client, "_remember_once", None)
+            if callable(remember_once):
+                # The queue row id stays the same across retries, so a replay
+                # after a crash (the backend stored the memory but the row was
+                # never marked done) finds that memory instead of storing it
+                # again. Other clients are called as before.
+                return remember_once(op.id, op.data["text"], op.user_id, **kwargs)
+            return self.client.remember(text=op.data["text"], user_id=op.user_id, **kwargs)
         elif op.operation == OperationType.UPDATE:
             expires_at = op.data.get("expires_at")
             if isinstance(expires_at, str):

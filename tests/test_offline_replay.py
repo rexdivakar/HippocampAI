@@ -261,28 +261,33 @@ def test_offline_update_with_datetime_expiry_can_be_queued(tmp_path: Any) -> Non
 
 
 def test_remember_replay_reuses_the_queue_row_id_across_retries(tmp_path: Any) -> None:
-    client, queue, sync = _setup(tmp_path)
-    attempts = {"n": 0}
-    original = client.remember
+    class OnceClient(FakeClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.request_ids: list[str] = []
 
-    def crash_once(**kwargs: Any) -> dict[str, Any]:
-        attempts["n"] += 1
-        result = original(**kwargs)
-        if attempts["n"] == 1:
-            # The backend stored it, then the reply was lost.
-            raise ConnectionError("lost reply")
-        return result
+        def _remember_once(
+            self, request_id: str, text: str, user_id: str, **kwargs: Any
+        ) -> dict[str, Any]:
+            self.request_ids.append(request_id)
+            if len(self.request_ids) == 1:
+                # The backend stored it, then the reply was lost.
+                raise ConnectionError("lost reply")
+            return self.remember(text=text, user_id=user_id, **kwargs)
 
-    client.remember = crash_once  # type: ignore[method-assign]
-    op_id = queue.enqueue(OperationType.REMEMBER, "alice", {"text": "note"})
+    client = OnceClient()
+    queue = OfflineQueue(str(tmp_path / "queue.db"))
+    sync = SyncManager(client, queue)  # type: ignore[arg-type]
+    op_id = queue.enqueue(OperationType.REMEMBER, "alice", {"text": "note", "ttl_days": 2})
 
     sync.sync()
     sync.sync()
 
-    assert [call["request_id"] for call in client.remembered] == [op_id, op_id]
+    assert client.request_ids == [op_id, op_id]
+    assert client.remembered[0]["ttl_days"] == 2
 
 
-def test_client_without_request_id_is_called_as_before(tmp_path: Any) -> None:
+def test_client_without_remember_once_is_called_as_before(tmp_path: Any) -> None:
     class OldClient:
         def __init__(self) -> None:
             self.calls: list[dict[str, Any]] = []
@@ -323,7 +328,7 @@ def _bare_memory_client(stored: dict[str, Any]) -> Any:
 
         calls.append(kwargs)
         memory = Memory(
-            id=kwargs["memory_id"] or "random",
+            id=kwargs.get("memory_id") or "random",
             text=kwargs["text"],
             user_id=kwargs["user_id"],
             type="fact",
@@ -337,31 +342,32 @@ def _bare_memory_client(stored: dict[str, Any]) -> Any:
     return client
 
 
-def test_remember_with_same_request_id_stores_once() -> None:
+def test_remember_once_with_same_request_id_stores_once() -> None:
     client = _bare_memory_client({})
 
-    first = client.remember("note", "alice", request_id="op-1")
-    second = client.remember("note", "alice", request_id="op-1")
+    first = client._remember_once("op-1", "note", "alice", ttl_days=3)
+    second = client._remember_once("op-1", "note", "alice", ttl_days=3)
 
     assert first.id == second.id
     assert len(client._test_calls) == 1
+    assert client._test_calls[0]["ttl_days"] == 3
 
 
-def test_request_id_is_scoped_to_the_user() -> None:
+def test_remember_once_request_id_is_scoped_to_the_user() -> None:
     client = _bare_memory_client({})
 
-    alice = client.remember("note", "alice", request_id="op-1")
-    bob = client.remember("note", "bob", request_id="op-1")
+    alice = client._remember_once("op-1", "note", "alice")
+    bob = client._remember_once("op-1", "note", "bob")
 
     assert alice.id != bob.id
     assert bob.user_id == "bob"
     assert len(client._test_calls) == 2
 
 
-def test_remember_without_request_id_is_unchanged() -> None:
+def test_public_remember_still_gets_a_fresh_id_each_call() -> None:
     client = _bare_memory_client({})
 
     client.remember("note", "alice")
     client.remember("note", "alice")
 
-    assert [call["memory_id"] for call in client._test_calls] == [None, None]
+    assert [call.get("memory_id") for call in client._test_calls] == [None, None]
