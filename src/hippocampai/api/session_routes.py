@@ -3,7 +3,7 @@
 import logging
 import os
 from datetime import datetime
-from typing import Annotated, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -171,8 +171,13 @@ async def soft_delete_session(request: Request, payload: SoftDeleteRequest) -> S
     deleted_by = _acting_admin_id(request, payload.admin_user_id)
 
     try:
-        # Also soft-delete memories in Qdrant
-        await _soft_delete_qdrant_memories(payload.session_id)
+        session = store.get_session(payload.session_id, include_deleted=True)
+        if session is None:
+            raise ValueError(f"Session {payload.session_id} not found")
+
+        # Also soft-delete this user's memories in Qdrant. Session ids are
+        # chosen by clients ("default", "chat-1"), so match on the owner too.
+        await _soft_delete_qdrant_memories(payload.session_id, session.user_id)
 
         record = store.soft_delete_session(
             session_id=payload.session_id, deleted_by=deleted_by, reason=payload.reason
@@ -221,7 +226,7 @@ async def wipe_user_data(request: Request, payload: WipeUserDataRequest) -> dict
 
         # Soft delete memories in Qdrant for each session
         for session in sessions:
-            await _soft_delete_qdrant_memories(session.session_id)
+            await _soft_delete_qdrant_memories(session.session_id, payload.user_id)
 
         # Soft delete all sessions in DuckDB
         records = store.soft_delete_user_data(
@@ -293,7 +298,7 @@ async def restore_session(request: Request, payload: RestoreSessionRequest) -> S
             raise HTTPException(status_code=400, detail="Record has no session_id")
 
         # Restore memories in Qdrant
-        await _restore_qdrant_memories(record.session_id)
+        await _restore_qdrant_memories(record.session_id, record.user_id)
 
         # Restore session in DuckDB
         session = store.restore_session(payload.record_id, restored_by)
@@ -430,43 +435,77 @@ async def sync_from_qdrant() -> dict:
 # ============================================
 
 
-async def _soft_delete_qdrant_memories(session_id: str) -> int:
-    """Mark memories in Qdrant as soft-deleted by adding is_deleted flag."""
+# Payload key that marks a memory hidden by a session soft delete, so a
+# restore brings back only those and not memories the user deleted on their own.
+SESSION_SOFT_DELETE_MARK = "session_soft_deleted"
+_QDRANT_COLLECTIONS = ["hippocampai_facts", "hippocampai_prefs", "personal_facts"]
+_SCROLL_PAGE = 1000
+
+
+def _qdrant_client() -> Any:
     from qdrant_client import QdrantClient
-    from qdrant_client.models import FieldCondition, Filter, MatchValue, PointIdsList
 
     qdrant_url = os.getenv("QDRANT_URL", "http://localhost:6333")
     qdrant_api_key = os.getenv("QDRANT_API_KEY")
-    client = QdrantClient(url=qdrant_url, api_key=qdrant_api_key)
+    return QdrantClient(url=qdrant_url, api_key=qdrant_api_key)
 
-    collections = ["hippocampai_facts", "hippocampai_prefs", "personal_facts"]
+
+def _session_points(client: Any, collection: str, session_id: str, user_id: str) -> list[Any]:
+    """All points of one user's session, following scroll pages."""
+    from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+    session_filter = Filter(
+        must=[
+            FieldCondition(key="session_id", match=MatchValue(value=session_id)),
+            FieldCondition(key="user_id", match=MatchValue(value=user_id)),
+        ]
+    )
+    points: list[Any] = []
+    offset = None
+    while True:
+        page, offset = client.scroll(
+            collection_name=collection,
+            scroll_filter=session_filter,
+            limit=_SCROLL_PAGE,
+            offset=offset,
+            with_payload=True,
+        )
+        points.extend(page or [])
+        if offset is None or not page:
+            return points
+
+
+async def _soft_delete_qdrant_memories(
+    session_id: str, user_id: str, client: Optional[Any] = None
+) -> int:
+    """Hide one user's session memories in Qdrant by setting is_deleted.
+
+    Memories that are already deleted are left alone, so a later restore
+    doesn't bring back a memory the user deleted on their own.
+    """
+    from qdrant_client.models import PointIdsList
+
+    client = client or _qdrant_client()
     total_updated = 0
 
-    for collection in collections:
+    for collection in _QDRANT_COLLECTIONS:
         try:
             if not client.collection_exists(collection):
                 continue
 
-            # Find all memories with this session_id
-            session_filter = Filter(
-                must=[FieldCondition(key="session_id", match=MatchValue(value=session_id))]
-            )
-
-            # Get all matching points
-            results, _ = client.scroll(
-                collection_name=collection,
-                scroll_filter=session_filter,
-                limit=10000,
-                with_payload=False,
-            )
-
-            if results:
-                point_ids = [p.id for p in results]
-
-                # Set is_deleted flag on all matching points
+            point_ids = [
+                p.id
+                for p in _session_points(client, collection, session_id, user_id)
+                if not (p.payload or {}).get("is_deleted")
+            ]
+            if point_ids:
                 client.set_payload(
                     collection_name=collection,
-                    payload={"is_deleted": True, "deleted_at": datetime.utcnow().isoformat()},
+                    payload={
+                        "is_deleted": True,
+                        "deleted_at": datetime.utcnow().isoformat(),
+                        SESSION_SOFT_DELETE_MARK: True,
+                    },
                     points=PointIdsList(points=point_ids),
                 )
 
@@ -479,45 +518,43 @@ async def _soft_delete_qdrant_memories(session_id: str) -> int:
     return total_updated
 
 
-async def _restore_qdrant_memories(session_id: str) -> int:
-    """Remove soft-delete flag from memories in Qdrant."""
-    from qdrant_client import QdrantClient
-    from qdrant_client.models import FieldCondition, Filter, MatchValue, PointIdsList
+async def _restore_qdrant_memories(
+    session_id: str, user_id: str, client: Optional[Any] = None
+) -> int:
+    """Bring back the memories a session soft delete hid for one user.
 
-    qdrant_url = os.getenv("QDRANT_URL", "http://localhost:6333")
-    qdrant_api_key = os.getenv("QDRANT_API_KEY")
-    client = QdrantClient(url=qdrant_url, api_key=qdrant_api_key)
+    Only points with the session soft-delete mark are restored. Points hidden
+    before the mark existed are recognised by the ``deleted_at`` this route
+    wrote; a memory deleted on its own has ``is_deleted`` but no ``deleted_at``
+    and stays deleted.
+    """
+    from qdrant_client.models import PointIdsList
 
-    collections = ["hippocampai_facts", "hippocampai_prefs", "personal_facts"]
+    client = client or _qdrant_client()
     total_updated = 0
 
-    for collection in collections:
+    for collection in _QDRANT_COLLECTIONS:
         try:
             if not client.collection_exists(collection):
                 continue
 
-            # Find all soft-deleted memories with this session_id
-            session_filter = Filter(
-                must=[
-                    FieldCondition(key="session_id", match=MatchValue(value=session_id)),
-                    FieldCondition(key="is_deleted", match=MatchValue(value=True)),
-                ]
-            )
+            point_ids = []
+            for p in _session_points(client, collection, session_id, user_id):
+                payload = p.payload or {}
+                if not payload.get("is_deleted"):
+                    continue
+                mark = payload.get(SESSION_SOFT_DELETE_MARK)
+                if mark or (mark is None and payload.get("deleted_at")):
+                    point_ids.append(p.id)
 
-            results, _ = client.scroll(
-                collection_name=collection,
-                scroll_filter=session_filter,
-                limit=10000,
-                with_payload=False,
-            )
-
-            if results:
-                point_ids = [p.id for p in results]
-
-                # Remove is_deleted flag
+            if point_ids:
                 client.set_payload(
                     collection_name=collection,
-                    payload={"is_deleted": False, "deleted_at": None},
+                    payload={
+                        "is_deleted": False,
+                        "deleted_at": None,
+                        SESSION_SOFT_DELETE_MARK: False,
+                    },
                     points=PointIdsList(points=point_ids),
                 )
 
