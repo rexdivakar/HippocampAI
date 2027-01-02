@@ -300,18 +300,27 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
     @classmethod
     def _declared_user_ids(cls, value: Any) -> Iterator[Any]:
-        """Yield user-scoping identifiers from a JSON payload."""
-        if isinstance(value, dict):
-            for key, item in value.items():
-                if key == "user_id":
-                    if item is not None:
-                        yield item
-                elif key not in cls._TENANT_SCAN_EXCLUDED_KEYS and isinstance(item, (dict, list)):
-                    yield from cls._declared_user_ids(item)
-        elif isinstance(value, list):
-            for item in value:
-                if isinstance(item, (dict, list)):
-                    yield from cls._declared_user_ids(item)
+        """Yield user-scoping identifiers from a JSON payload.
+
+        Walks the payload with an explicit stack rather than recursion, so a
+        deeply nested body can't raise ``RecursionError`` here.
+        """
+        stack: list[Any] = [value]
+        while stack:
+            current = stack.pop()
+            if isinstance(current, dict):
+                children: list[Any] = []
+                for key, item in current.items():
+                    if key == "user_id":
+                        if item is not None:
+                            yield item
+                    elif key not in cls._TENANT_SCAN_EXCLUDED_KEYS and isinstance(
+                        item, (dict, list)
+                    ):
+                        children.append(item)
+                stack.extend(reversed(children))
+            elif isinstance(current, list):
+                stack.extend(item for item in reversed(current) if isinstance(item, (dict, list)))
 
     async def _enforce_tenant_scope(
         self, request: Request, key_data: dict[str, Any]
@@ -322,7 +331,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return None
 
         actor = str(key_data["user_id"])
-        mutating = request.method.upper() not in {"GET", "HEAD", "OPTIONS"}
         required_scope = self._required_scope(request)
         if required_scope not in (key_data.get("scopes") or []):
             return JSONResponse(
@@ -340,16 +348,30 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if "user_id" in request.path_params:
             declared.append(request.path_params["user_id"])
 
-        content_type = request.headers.get("content-type", "").lower()
-        if mutating and content_type.startswith("application/json"):
-            body = await request.body()
-            if body:
-                try:
-                    payload = json.loads(body)
-                except (ValueError, UnicodeError):
-                    payload = None
-                if payload is not None:
-                    declared.extend(self._declared_user_ids(payload))
+        # Scan any body that parses as JSON, whatever its Content-Type says.
+        # FastAPI also reads the body of application/*+json requests (e.g.
+        # application/merge-patch+json) and, in older releases, of requests
+        # with no Content-Type at all as JSON, so checking only
+        # "application/json" let those requests act for another user.
+        body = await request.body()
+        if body:
+            try:
+                payload = json.loads(body)
+            except (ValueError, UnicodeError):
+                payload = None
+            except RecursionError:
+                # Too deeply nested to decode, so its user ids can't be checked.
+                # No route can parse it either: refuse it cleanly (not a 500).
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={
+                        "detail": "Request body is nested too deeply",
+                        "error": "Bad Request",
+                        "message": "Request body is nested too deeply",
+                    },
+                )
+            if payload is not None:
+                declared.extend(self._declared_user_ids(payload))
 
         for supplied in declared:
             if str(supplied) != actor:

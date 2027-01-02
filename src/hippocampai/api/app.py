@@ -116,9 +116,16 @@ app.add_middleware(
 # Authentication middleware uses the same AuthMiddleware as async_app.py so
 # both server entrypoints go through the same auth path.
 try:
-    from hippocampai.api.middleware import AuthMiddleware, RequestCorrelationMiddleware
+    from hippocampai.api.middleware import (
+        AuthMiddleware,
+        BodySizeLimitMiddleware,
+        RequestCorrelationMiddleware,
+    )
 
     app.add_middleware(AuthMiddleware)
+    # Same order as async_app.py: added after AuthMiddleware so it runs first
+    # and caps bodies before auth/tenant parsing reads them.
+    app.add_middleware(BodySizeLimitMiddleware, max_body_bytes=_config.max_request_body_bytes)
     app.add_middleware(RequestCorrelationMiddleware)
     logger.info("AuthMiddleware registered")
 except ImportError as e:
