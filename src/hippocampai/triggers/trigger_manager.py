@@ -21,10 +21,14 @@ def validate_webhook_url(url: str, allow_private: Optional[bool] = None) -> str:
 
     Allows only explicit HTTP(S) URLs without credentials. Unless private
     webhooks are explicitly opted into via ``allow_private=True`` or
-    ``TRIGGER_WEBHOOK_ALLOW_PRIVATE=true``, localhost/loopback/private/link-local/
-    reserved/multicast/unspecified IP targets are rejected, including hostnames
-    that resolve to them. Redirects and environment proxies are disabled by the
-    HTTP client when firing so internal targets cannot be reached via redirect.
+    ``TRIGGER_WEBHOOK_ALLOW_PRIVATE=true``, localhost and any IP destination
+    that is non-global, private, loopback, link-local, reserved, multicast or
+    unspecified are rejected, whether given as a literal or reached through a
+    hostname that resolves to one. The same check runs again at connect time.
+    Redirects and environment proxies are disabled when firing a webhook.
+
+    The private-target opt-in is meant for operators only and should stay off in
+    hosted deployments.
     """
     if not isinstance(url, str) or not url.strip():
         raise ValueError("Webhook URL must be a non-empty string")
@@ -44,19 +48,6 @@ def validate_webhook_url(url: str, allow_private: Optional[bool] = None) -> str:
     if hostname == "localhost" or hostname.endswith(".localhost"):
         raise ValueError("Webhook URL must not target localhost or private networks")
 
-    def _reject_forbidden(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            raise ValueError("Webhook URL must not target localhost or private networks")
-
     try:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError as exc:
@@ -69,8 +60,11 @@ def validate_webhook_url(url: str, allow_private: Optional[bool] = None) -> str:
 def _is_forbidden_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
+    # ``is_private`` leaves out some special-use ranges that aren't publicly
+    # routable, so also require a global address.
     return bool(
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast
