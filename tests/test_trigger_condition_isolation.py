@@ -81,6 +81,11 @@ def test_one_failing_condition_check_skips_only_that_trigger(monkeypatch):
         ("text", "matches", "(unclosed"),  # invalid regex
         ("text", "matches", 123),  # not a string
         ("text", "matches", "a" * (MAX_PATTERN_LENGTH + 1)),
+        ("importance", "gt", True),  # a boolean isn't a threshold
+        ("importance", "lt", 10**400),  # too big for a float
+        ("type", "eq", None),  # a missing field never matches
+        ("text", "matches", "(a+)+$"),  # nested repeat, exponential backtracking
+        ("text", "matches", r"(\w+\s?)+$"),
     ],
 )
 def test_register_rejects_conditions_that_can_never_be_evaluated(condition):
@@ -125,13 +130,85 @@ def test_route_returns_400_for_invalid_condition():
     assert manager.list_triggers("alice") == []
 
 
-def test_fire_history_is_capped():
+def test_fire_history_is_capped_per_trigger():
     manager = TriggerManager()
     trigger = manager.register_trigger(_trigger("every"))
     for i in range(MAX_FIRE_HISTORY + 5):
         manager.evaluate_triggers(TriggerEvent.ON_REMEMBER, _memory(id=f"m{i}"), "alice")
 
-    assert len(manager._fire_history) == MAX_FIRE_HISTORY
+    assert (
+        len(manager.get_fire_history(trigger.id, limit=10 * MAX_FIRE_HISTORY)) == MAX_FIRE_HISTORY
+    )
     assert trigger.fired_count == MAX_FIRE_HISTORY + 5
     latest = manager.get_fire_history(trigger.id, limit=1)
     assert latest[0].memory_id == f"m{MAX_FIRE_HISTORY + 4}"
+
+
+def test_one_users_fires_do_not_push_out_another_users_history():
+    manager = TriggerManager()
+    bob = manager.register_trigger(_trigger("bob", user_id="bob"))
+    manager.evaluate_triggers(TriggerEvent.ON_REMEMBER, _memory(id="b1"), "bob")
+    alice = manager.register_trigger(_trigger("alice"))
+    for i in range(MAX_FIRE_HISTORY + 5):
+        manager.evaluate_triggers(TriggerEvent.ON_REMEMBER, _memory(id=f"a{i}"), "alice")
+
+    assert [f.memory_id for f in manager.get_fire_history(bob.id)] == ["b1"]
+    assert len(manager.get_fire_history(alice.id, limit=10 * MAX_FIRE_HISTORY)) == MAX_FIRE_HISTORY
+
+
+def test_removing_a_trigger_drops_its_history():
+    manager = TriggerManager()
+    trigger = manager.register_trigger(_trigger("gone"))
+    manager.evaluate_triggers(TriggerEvent.ON_REMEMBER, _memory(), "alice")
+
+    assert manager.remove_trigger(trigger.id, "alice") is True
+    assert manager.get_fire_history(trigger.id) == []
+
+
+def test_history_can_be_read_while_other_threads_fire():
+    import threading
+
+    manager = TriggerManager()
+    trigger = manager.register_trigger(_trigger("busy"))
+    errors: list[Exception] = []
+    stop = threading.Event()
+
+    def fire() -> None:
+        i = 0
+        while not stop.is_set():
+            manager.evaluate_triggers(TriggerEvent.ON_REMEMBER, _memory(id=f"m{i}"), "alice")
+            i += 1
+
+    def read() -> None:
+        try:
+            for _ in range(300):
+                manager.get_fire_history(trigger.id, limit=5)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    writers = [threading.Thread(target=fire) for _ in range(2)]
+    for w in writers:
+        w.start()
+    read()
+    stop.set()
+    for w in writers:
+        w.join()
+
+    assert errors == []
+
+
+def test_matches_only_searches_the_start_of_very_long_text():
+    from hippocampai.triggers.trigger_manager import MAX_MATCH_TEXT
+
+    manager = TriggerManager()
+    manager.register_trigger(_trigger("tail", ("text", "matches", "needle")))
+    text = "x" * MAX_MATCH_TEXT + "needle"
+
+    assert manager.evaluate_triggers(TriggerEvent.ON_REMEMBER, _memory(text=text), "alice") == []
+
+
+def test_simple_patterns_are_still_accepted():
+    manager = TriggerManager()
+    for pattern in [r"\bmom\b", r"[a-z]+@[a-z]+\.com", r"(ab)+", r"a{2,3}b"]:
+        manager.register_trigger(_trigger(pattern, ("text", "matches", pattern)))
+    assert len(manager.list_triggers("alice")) == 4

@@ -6,6 +6,7 @@ import math
 import os
 import re
 import socket
+import threading
 from collections import deque
 from datetime import datetime, timezone
 from enum import Enum
@@ -194,16 +195,19 @@ class TriggerCondition(BaseModel):
 
 CONDITION_OPERATORS = frozenset({"eq", "gt", "lt", "contains", "matches"})
 MAX_PATTERN_LENGTH = 512
-MAX_FIRE_HISTORY = 10_000
+# Fires kept per trigger, so one busy trigger can't push out another's history.
+MAX_FIRE_HISTORY = 1_000
+# Only this much of a field is searched by a "matches" condition.
+MAX_MATCH_TEXT = 10_000
 
 
 def _as_number(value: Any) -> Optional[float]:
     """``value`` as a finite float, or None if it isn't a number."""
-    if value is None or isinstance(value, (list, dict, set, tuple)):
+    if value is None or isinstance(value, (bool, list, dict, set, tuple)):
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if math.isfinite(number) else None
 
@@ -215,6 +219,10 @@ def validate_conditions(conditions: list[TriggerCondition]) -> None:
             raise ValueError(
                 f"Unknown condition operator {condition.operator!r}; "
                 f"expected one of {sorted(CONDITION_OPERATORS)}"
+            )
+        if condition.operator == "eq" and condition.value is None:
+            raise ValueError(
+                f"Condition on {condition.field!r} with 'eq' needs a value; a missing field never matches"
             )
         if condition.operator in ("gt", "lt") and _as_number(condition.value) is None:
             raise ValueError(
@@ -232,6 +240,49 @@ def validate_conditions(conditions: list[TriggerCondition]) -> None:
                 re.compile(condition.value)
             except re.error as exc:
                 raise ValueError(f"Invalid regular expression: {exc}") from exc
+            if _has_nested_repeat(condition.value):
+                raise ValueError(
+                    "Regular expression repeats a group that itself repeats (like (a+)+), "
+                    "which can take exponential time to match"
+                )
+
+
+def _has_nested_repeat(pattern: str) -> bool:
+    """True if a repeated group contains another repeat, the usual shape of
+    catastrophic backtracking such as ``(a+)+`` or ``(a|a*)*``."""
+    try:
+        from re import _parser as sre_parse  # type: ignore[attr-defined]
+    except ImportError:  # Python < 3.11
+        import sre_parse  # type: ignore[no-redef]
+
+    repeat_ops = {sre_parse.MAX_REPEAT, sre_parse.MIN_REPEAT}
+    possessive = getattr(sre_parse, "POSSESSIVE_REPEAT", None)
+    if possessive is not None:
+        repeat_ops.add(possessive)
+
+    def walk(items: Any, inside_repeat: bool) -> bool:
+        for op, arg in items:
+            if op in repeat_ops:
+                low, high, sub = arg
+                if inside_repeat and low != high:
+                    return True
+                if walk(sub, inside_repeat or high > 1):
+                    return True
+            elif op == sre_parse.SUBPATTERN:
+                if walk(arg[-1], inside_repeat):
+                    return True
+            elif op == sre_parse.BRANCH:
+                if any(walk(branch, inside_repeat) for branch in arg[1]):
+                    return True
+            elif op in (sre_parse.ASSERT, sre_parse.ASSERT_NOT):
+                if walk(arg[1], inside_repeat):
+                    return True
+        return False
+
+    try:
+        return walk(sre_parse.parse(pattern), False)
+    except Exception:  # noqa: BLE001 - re.compile already accepted it
+        return False
 
 
 class TriggerFire(BaseModel):
@@ -266,8 +317,10 @@ class TriggerManager:
     def __init__(self, webhook_timeout: int = 10) -> None:
         self.webhook_timeout = webhook_timeout
         self._triggers: dict[str, Trigger] = {}  # trigger_id -> Trigger
-        # Kept in memory only, so cap it: every matching event adds one entry.
-        self._fire_history: deque[TriggerFire] = deque(maxlen=MAX_FIRE_HISTORY)
+        # Kept in memory only, so cap it per trigger: every matching event adds
+        # one entry, and one trigger mustn't push out another user's history.
+        self._fire_history: dict[str, deque[TriggerFire]] = {}
+        self._history_lock = threading.Lock()
 
     def register_trigger(self, trigger: Trigger) -> Trigger:
         """Register a new trigger.
@@ -307,6 +360,8 @@ class TriggerManager:
             )
             return False
         del self._triggers[trigger_id]
+        with self._history_lock:
+            self._fire_history.pop(trigger_id, None)
         logger.info(f"Removed trigger {trigger_id}")
         return True
 
@@ -327,7 +382,8 @@ class TriggerManager:
 
     def get_fire_history(self, trigger_id: str, limit: int = 50) -> list[TriggerFire]:
         """Get fire history for a trigger."""
-        history = [f for f in self._fire_history if f.trigger_id == trigger_id]
+        with self._history_lock:
+            history = list(self._fire_history.get(trigger_id, ()))
         history.sort(key=lambda f: f.fired_at, reverse=True)
         return history[:limit]
 
@@ -402,7 +458,7 @@ class TriggerManager:
             return str(expected) in str(field_value)
         if operator == "matches":
             try:
-                return bool(re.search(str(expected), str(field_value)))
+                return bool(re.search(str(expected), str(field_value)[:MAX_MATCH_TEXT]))
             except re.error:
                 return False
 
@@ -432,15 +488,21 @@ class TriggerManager:
             error = str(e)
             logger.error(f"Trigger {trigger.id} fire failed: {e}")
 
-        trigger.fired_count += 1
-        fire = TriggerFire(
-            trigger_id=trigger.id,
-            memory_id=memory_id,
-            event=event,
-            success=success,
-            error=error,
-        )
-        self._fire_history.append(fire)
+        with self._history_lock:
+            trigger.fired_count += 1
+            # Timestamp and append together, so the history stays in time order.
+            fire = TriggerFire(
+                trigger_id=trigger.id,
+                memory_id=memory_id,
+                event=event,
+                success=success,
+                error=error,
+            )
+            history = self._fire_history.get(trigger.id)
+            if history is None:
+                history = deque(maxlen=MAX_FIRE_HISTORY)
+                self._fire_history[trigger.id] = history
+            history.append(fire)
         return fire
 
     @staticmethod
