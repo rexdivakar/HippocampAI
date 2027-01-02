@@ -318,9 +318,9 @@ def test_client_without_remember_once_is_called_as_before(tmp_path: Any) -> None
 
 
 def _bare_memory_client(stored: dict[str, Any]) -> Any:
-    from hippocampai.client import MemoryClient
-
     from types import SimpleNamespace
+
+    from hippocampai.client import MemoryClient
 
     client = MemoryClient.__new__(MemoryClient)
     calls: list[dict[str, Any]] = []

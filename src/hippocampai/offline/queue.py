@@ -344,10 +344,14 @@ class OfflineQueue:
                 return cursor.rowcount == 1
 
     @staticmethod
-    def _claim_clause(claim_token: Optional[str]) -> tuple[str, tuple[Any, ...]]:
-        if claim_token is None:
-            return "", ()
-        return " AND status = 'in_progress' AND claim_token = ?", (claim_token,)
+    def _claim_args(claim_token: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+        """Parameters for the fixed claim condition used by the queries below.
+
+        ``(? IS NULL OR (status = 'in_progress' AND claim_token = ?))`` is true
+        for any row without a token and only for the live claim with one, so
+        the SQL stays static and the token is always a bound parameter.
+        """
+        return (claim_token, claim_token)
 
     def release(self, op_id: str, claim_token: Optional[str] = None) -> bool:
         """Put a claimed operation back to pending without counting a retry.
@@ -355,16 +359,16 @@ class OfflineQueue:
         With ``claim_token``, only while that claim is still held. Returns True
         if the row was put back.
         """
-        clause, args = self._claim_clause(claim_token)
         with self._lock:
             with sqlite3.connect(self.db_path) as conn:
                 cursor = conn.execute(
                     """
                     UPDATE operations
                     SET status = 'pending', claimed_at = NULL, claim_token = NULL
-                    WHERE id = ? AND status = 'in_progress'"""
-                    + clause,
-                    (op_id, *args),
+                    WHERE id = ? AND status = 'in_progress'
+                      AND (? IS NULL OR (status = 'in_progress' AND claim_token = ?))
+                    """,
+                    (op_id, *self._claim_args(claim_token)),
                 )
                 conn.commit()
                 return cursor.rowcount == 1
@@ -391,7 +395,6 @@ class OfflineQueue:
         nothing if the claim was lost (its lease ran out and another worker
         claimed the row).
         """
-        clause, args = self._claim_clause(claim_token)
         with self._lock:
             with sqlite3.connect(self.db_path) as conn:
                 cursor = conn.execute(
@@ -399,9 +402,10 @@ class OfflineQueue:
                     UPDATE operations
                     SET status = 'completed', completed_at = ?, claimed_at = NULL,
                         claim_token = NULL
-                    WHERE id = ?"""
-                    + clause,
-                    (datetime.now(timezone.utc).isoformat(), op_id, *args),
+                    WHERE id = ?
+                      AND (? IS NULL OR (status = 'in_progress' AND claim_token = ?))
+                    """,
+                    (datetime.now(timezone.utc).isoformat(), op_id, *self._claim_args(claim_token)),
                 )
                 conn.commit()
                 if claim_token is not None and cursor.rowcount != 1:
@@ -416,14 +420,17 @@ class OfflineQueue:
         Returns:
             True if operation should be retried
         """
-        clause, args = self._claim_clause(claim_token)
         with self._lock:
             conn = sqlite3.connect(self.db_path, isolation_level=None)
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute(
-                    "SELECT retry_count, max_retries FROM operations WHERE id = ?" + clause,
-                    (op_id, *args),
+                    """
+                    SELECT retry_count, max_retries FROM operations
+                    WHERE id = ?
+                      AND (? IS NULL OR (status = 'in_progress' AND claim_token = ?))
+                    """,
+                    (op_id, *self._claim_args(claim_token)),
                 ).fetchone()
                 if not row:
                     conn.execute("COMMIT")
